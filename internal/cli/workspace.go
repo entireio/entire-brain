@@ -1036,6 +1036,7 @@ func runWorkspaceRetrieve(cmd *cobra.Command, opts Options, retrieveOpts workspa
 	}
 	dirs, dirsErr := base.ResolvePluginDirs(opts.Env)
 	var results []workspaceRetrieveResult
+	ropts.FactIndex = &retrieval.FactIndexOptions{Context: cmd.Context(), Env: opts.Env}
 	for _, repo := range manifest.Repos {
 		freshness := workspaceRepoFreshnessForRepo(cmd.Context(), opts, repo)
 		result := workspaceRetrieveResult{RepoKey: repo.RepoKey, Name: repo.Name, Freshness: freshness, Results: []unifiedResult{}}
