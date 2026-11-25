@@ -168,6 +168,7 @@ func Run(ctx context.Context, cmd *cobra.Command, cfg Config, query string, mode
 	} else {
 		ropts.GlobalFacts = globalFacts
 	}
+	ropts.FactIndex = &retrieval.FactIndexOptions{Context: ctx, Env: cfg.Options.Env}
 	results, err := cfg.Deps.RetrieveUnified(repoDir, brainDir, resolvedBranch, query, limit, mode, ropts)
 	if err != nil {
 		return err
