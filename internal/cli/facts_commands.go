@@ -27,6 +27,7 @@ func factsCommandConfig(opts Options) facts.Config {
 			UpdateFactSourceManifestRecords: updateFactSourceManifestRecordsLocked,
 			DistillTimeout:                  defaultDistillTimeout,
 			RankFacts:                       rankFacts,
+			RankFactsInStore:                rankFactsInStore,
 			RecordServedFacts:               recordServedFactsReceipt,
 			EmptyResultBlindSpot:            emptyResultBlindSpotWithIntegrity,
 			RunRecallEvidence:               runRecallEvidence,

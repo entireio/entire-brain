@@ -120,6 +120,7 @@ func NewRecall(cfg Config) *cobra.Command {
 				// healthy corpus.
 				storeWarning = integrity.Warning()
 			}
+			indexSource := allFacts
 			// The store is flat; an explicit --branch narrows to records
 			// stamped with that branch, and nothing is implied from the
 			// checked-out branch.
@@ -146,6 +147,9 @@ func NewRecall(cfg Config) *cobra.Command {
 					// the repository's own facts are the answer to most queries.
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: global memories unavailable: %v\n", globalErr)
 				} else {
+					if len(globalFacts) > 0 {
+						indexSource = append(append([]factmerge.Record(nil), indexSource...), globalFacts...)
+					}
 					allFacts, globalIDs = retrieval.MergeGlobalFacts(allFacts, globalFacts)
 				}
 			}
@@ -183,7 +187,15 @@ func NewRecall(cfg Config) *cobra.Command {
 			// satisfied since the semantic arm was removed (trail #278):
 			// ranking is always lexical and no vector cache exists to write.
 			_, _ = noSemantic, readOnlySemanticCache
-			matches := cfg.Deps.RankFacts(facts, effectiveQuery, limit, includeAll)
+			var matches []factmerge.Record
+			if cfg.Deps.RankFactsInStore != nil {
+				matches, err = cfg.Deps.RankFactsInStore(cmd.Context(), cfg.Options.Env, brainDir, indexSource, facts, effectiveQuery, limit, includeAll)
+				if err != nil {
+					return err
+				}
+			} else {
+				matches = cfg.Deps.RankFacts(facts, effectiveQuery, limit, includeAll)
+			}
 			// Locus drift (Phase 2 item 4): flag surfaced facts whose code
 			// locus left the worktree, so the agent knows which to re-verify.
 			drift := retrieval.FactsLocusDrift(repoDir, retrieval.FactsEligibleForLocusDrift(matches, globalIDs))
