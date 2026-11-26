@@ -453,12 +453,10 @@ func publishFactIndexArtifactWithBoundary(ctx context.Context, p *factIndexPinne
 		}
 		start = end
 	}
-	// Flush the complete private image before its single atomic publication.
-	// Canonical memory writers retain their existing durability guarantees.
+	// Close the complete image before its single atomic publication. This
+	// disposable cache need not survive power loss: missing or damaged bytes
+	// are rebuilt from canonical facts, whose durability remains unchanged.
 	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = target.Sync(); err != nil {
 		return err
 	}
 	if err = target.Close(); err != nil {
@@ -476,9 +474,6 @@ func publishFactIndexArtifactWithBoundary(ctx context.Context, p *factIndexPinne
 		return err
 	}
 	if err = replaceFactIndexLeaf(p, name, digest+".lex"); err != nil {
-		return err
-	}
-	if err = brainstore.SyncPinnedDirectory(p.scope); err != nil {
 		return err
 	}
 	if boundary != nil {

@@ -256,3 +256,9 @@ rebuilds it. Do not delete canonical `facts/store.json` or legacy fact sources.
 The cache is unnecessary in backups. Missing, damaged, unavailable or busy cache
 paths fall back to scanning current canonical records. Canonical read failures
 and cancellation keep their existing error behavior.
+
+The derived artifact is atomically published but does not require a durability
+flush. Losing it after power loss is safe: a missing or damaged artifact is
+rejected and rebuilt from current canonical facts. Canonical fact writes retain
+their existing durability guarantees. Process interruption still cannot publish
+a partially written artifact.

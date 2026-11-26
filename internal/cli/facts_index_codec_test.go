@@ -321,3 +321,27 @@ func TestFactIndexCodecCancellationAndInputBounds(t *testing.T) {
 		t.Fatal("accepted oversized lexical input")
 	}
 }
+
+// Pin existing v2 bytes across streaming counts, sparse documents and a varint boundary.
+func TestFactIndexCodecKeepsExistingV2Encoding(t *testing.T) {
+	t.Parallel()
+	records := []factRecord{
+		factIndexTestRecord("first", strings.Repeat("retry ", 129)+"CheckpointOpen 漢字Alpha"),
+		factIndexTestRecord("gap", "unrelated missing"),
+		factIndexTestRecord("repeat", "retry retry checkpoint"),
+		factIndexTestRecord("empty", ""),
+	}
+	records[0].Paths = []string{"architecture.sync.retry"}
+	digest, signatures, err := factIndexSourceRevision(context.Background(), "encoder-v2-compatibility", records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := prepareFactIndex(context.Background(), digest, records, signatures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previous = "bc7b625ac442d0601355c985c5294c7f4f87c358ef754894d89b9946be03e724"
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != previous {
+		t.Fatalf("existing v2 bytes changed: got %s; want %s", got, previous)
+	}
+}

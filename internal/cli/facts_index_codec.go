@@ -143,11 +143,16 @@ func prepareFactIndex(ctx context.Context, digest string, source []factRecord, s
 	if err != nil {
 		return nil, nil, err
 	}
+	// Keep one pending document count per term instead of allocating a count
+	// map for each fact. Encode it when that term reaches the next document.
 	type termPostings struct {
-		data []byte
-		last int
+		data      []byte
+		document  int
+		previous  int
+		frequency int
 	}
-	terms := make(map[string]termPostings)
+	terms := make(map[string]int)
+	var postings []termPostings
 	lengths := make([]int, len(source))
 	postingBytes := 0
 	for i := range source {
@@ -156,26 +161,31 @@ func prepareFactIndex(ctx context.Context, digest string, source []factRecord, s
 		}
 		tokens := factSearchTokens(source[i])
 		lengths[i] = len(tokens)
-		counts := make(map[string]int, len(tokens))
-		for _, token := range tokens {
-			counts[token]++
-		}
-		for term, count := range counts {
+		for _, term := range tokens {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			posting, exists := terms[term]
+			position, exists := terms[term]
 			if !exists {
-				// A unique short token must not retain the whole normalized fact.
+				// A short term must not retain the whole normalized fact.
 				term = strings.Clone(term)
-				posting.last = -1
+				position = len(postings)
+				terms[term] = position
+				postings = append(postings, termPostings{document: -1, previous: -1})
 			}
-			before := len(posting.data)
-			posting.data = binary.AppendUvarint(posting.data, uint64(i-posting.last))
-			posting.data = binary.AppendUvarint(posting.data, uint64(count))
-			posting.last = i
-			postingBytes += len(posting.data) - before
-			terms[term] = posting
+			posting := &postings[position]
+			if posting.document != i {
+				if posting.document >= 0 {
+					before := len(posting.data)
+					posting.data = binary.AppendUvarint(posting.data, uint64(posting.document-posting.previous))
+					posting.data = binary.AppendUvarint(posting.data, uint64(posting.frequency))
+					postingBytes += len(posting.data) - before
+					posting.previous = posting.document
+				}
+				posting.document = i
+				posting.frequency = 0
+			}
+			posting.frequency++
 			if len(terms) > factIndexMaxTerms || int64(postingBytes) > factIndexMaxBytes {
 				return nil, nil, errFactIndexBudget
 			}
@@ -196,7 +206,10 @@ func prepareFactIndex(ctx context.Context, digest string, source []factRecord, s
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		posting := terms[term].data
+		pending := &postings[terms[term]]
+		pending.data = binary.AppendUvarint(pending.data, uint64(pending.document-pending.previous))
+		pending.data = binary.AppendUvarint(pending.data, uint64(pending.frequency))
+		posting := pending.data
 		if int64(len(data)+len(term)+len(posting)+2*binary.MaxVarintLen64+sha256.Size) > factIndexMaxBytes {
 			return nil, nil, errFactIndexBudget
 		}
