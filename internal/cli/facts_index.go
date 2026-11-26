@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
@@ -70,7 +71,7 @@ func rankFactsPreparedAt(ctx context.Context, env base.EntireEnv, scope string, 
 		index, err = openFactPreparedIndex(ctx, env, scope, source)
 		if err == nil {
 			var scores factScores
-			scores, err = prepareIndexedFactScores(ctx, index, eligible, terms, locus)
+			scores, err = prepareIndexedFactScores(ctx, index, source, eligible, terms, locus)
 			if err == nil {
 				return scores
 			}
@@ -87,13 +88,28 @@ func rankFactsPreparedAt(ctx context.Context, env base.EntireEnv, scope string, 
 	return result, nil
 }
 
-func prepareIndexedFactScores(ctx context.Context, index *factPreparedIndex, facts []factRecord, terms, queryLocus []string) (factScores, error) {
+// sameFactIndexOrder proves the selected records have the exact lexical inputs
+// already verified for this revision. Both sequences come from the current
+// canonical load. Payload fields do not participate in lexical preparation.
+func sameFactIndexOrder(source, facts []factRecord) bool {
+	if len(source) != len(facts) {
+		return false
+	}
+	for i := range source {
+		if source[i].Text != facts[i].Text || !slices.Equal(source[i].Paths, facts[i].Paths) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchFactIndexPositions(ctx context.Context, index *factPreparedIndex, facts []factRecord) ([][]int, int, error) {
 	// Keys cover exactly the input to document tokenization. Current payloads
 	// supply all metadata and loci; duplicate selections still count separately.
 	bySignature := make(map[factIndexSignature]int, len(index.lengths))
 	for i, signature := range index.signatures {
 		if index.lengths[i] < 0 {
-			return nil, fmt.Errorf("negative lexical document length")
+			return nil, 0, fmt.Errorf("negative lexical document length")
 		}
 		bySignature[signature] = i
 	}
@@ -101,18 +117,35 @@ func prepareIndexedFactScores(ctx context.Context, index *factPreparedIndex, fac
 	totalLength := 0
 	for i, fact := range facts {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		signature, err := factIndexRecordSignature(fact)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		position, ok := bySignature[signature]
 		if !ok {
-			return nil, fmt.Errorf("selected fact absent from lexical snapshot")
+			return nil, 0, fmt.Errorf("selected fact absent from lexical snapshot")
 		}
 		positions[position] = append(positions[position], i)
 		totalLength += index.lengths[position]
+	}
+	return positions, totalLength, nil
+}
+
+func prepareIndexedFactScores(ctx context.Context, index *factPreparedIndex, source, facts []factRecord, terms, queryLocus []string) (factScores, error) {
+	var positions [][]int
+	totalLength := 0
+	if sameFactIndexOrder(source, facts) {
+		for _, length := range index.lengths {
+			totalLength += length
+		}
+	} else {
+		var err error
+		positions, totalLength, err = matchFactIndexPositions(ctx, index, facts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	average := float64(totalLength) / float64(len(facts))
 	scores := make([]float64, len(facts))
@@ -120,6 +153,14 @@ func prepareIndexedFactScores(ctx context.Context, index *factPreparedIndex, fac
 		postings, err := index.postings(ctx, term)
 		if err != nil {
 			return nil, err
+		}
+		// For the full source, the decoder has already checked the posting
+		// bounds and each posting corresponds to one eligible document.
+		if positions == nil {
+			for _, posting := range postings {
+				scores[posting.Document] += factBM25TermScore(float64(len(facts)), float64(len(postings)), float64(posting.Frequency), float64(index.lengths[posting.Document]), average)
+			}
+			continue
 		}
 		df := 0
 		for _, posting := range postings {

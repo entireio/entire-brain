@@ -64,7 +64,7 @@ func TestFactIndexCancellationDuringPreparation(t *testing.T) {
 		"decoding":          func(ctx context.Context) error { _, err := decodeFactIndex(ctx, data, digest, keys); return err },
 		"postings":          func(ctx context.Context) error { _, err := index.postings(ctx, "retry"); return err },
 		"filtered-statistics": func(ctx context.Context) error {
-			_, err := prepareIndexedFactScores(ctx, index, source, []string{"retry"}, nil)
+			_, err := prepareIndexedFactScores(ctx, index, nil, source, []string{"retry"}, nil)
 			return err
 		},
 	}

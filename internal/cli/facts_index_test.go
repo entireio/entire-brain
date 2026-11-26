@@ -327,8 +327,12 @@ func TestFactIndexPreparedScoresExactlyMatchScanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reordered := append([]factRecord(nil), source...)
+	reordered[0], reordered[3] = reordered[3], reordered[0]
+	duplicate := append([]factRecord(nil), source...)
+	duplicate[0] = duplicate[3]
 	selections := [][]factRecord{
-		source,
+		source, reordered, duplicate,
 		filterFacts(source, "architecture.index", "", time.Time{}),
 		filterFacts(source, "", "gotcha", time.Time{}),
 		{source[1], source[2], source[1], source[4]},
@@ -336,7 +340,7 @@ func TestFactIndexPreparedScoresExactlyMatchScanner(t *testing.T) {
 	for _, selected := range selections {
 		for _, query := range []string{"checkpoint retry", "MySQL HTTPParser", "café Привет", "東京大学 数据库", "facts_query.go cache", "absentzzzz", "retry " + strings.Repeat("absentzzzz ", 100)} {
 			terms, locus := factQueryTerms(query), base.FactLocus(query)
-			got, err := prepareIndexedFactScores(context.Background(), index, selected, terms, locus)
+			got, err := prepareIndexedFactScores(context.Background(), index, source, selected, terms, locus)
 			if err != nil {
 				t.Fatalf("prepare query %q: %v", query, err)
 			}
@@ -434,7 +438,7 @@ func TestFactIndexCurrentMetadataAndIdentitySurvivePreparationReuse(t *testing.T
 					factIndexTestEquivalent(t, env, v.name, current, current, query, 10, all)
 				}
 				terms, locus := factQueryTerms(query), base.FactLocus(query)
-				indexed, err := prepareIndexedFactScores(context.Background(), index, current, terms, locus)
+				indexed, err := prepareIndexedFactScores(context.Background(), index, current, current, terms, locus)
 				if err != nil {
 					t.Fatal(err)
 				}
