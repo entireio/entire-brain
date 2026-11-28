@@ -106,14 +106,14 @@ func TestFactIndexCancellationDuringPreparation(t *testing.T) {
 		if err = lock.Close(); err != nil {
 			t.Fatal(err)
 		}
-		entries, err := factIndexDirectoryEntries(pinned)
+		err = walkFactIndexEntries(context.Background(), pinned, func(entry os.DirEntry) (bool, error) {
+			if entry.Name() == factIndexLockName {
+				return true, nil
+			}
+			return false, fmt.Errorf("canceled preparation left an artifact: %s", entry.Name())
+		})
 		if err != nil {
 			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if entry.Name() != factIndexLockName {
-				t.Fatalf("canceled preparation left an artifact: %s", entry.Name())
-			}
 		}
 	})
 }

@@ -572,6 +572,66 @@ func TestFactIndexStoreProcessDeathKeepsCompleteGenerations(t *testing.T) {
 	}
 }
 
+func TestFactIndexStoreRecoversExcessGenerations(t *testing.T) {
+	t.Parallel()
+	env := factIndexTestEnv(t)
+	scope := "interrupted-revisions"
+	ctx := context.Background()
+	pinned, err := openFactIndexPinnedDirectory(env, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	interrupted := errors.New("interrupted before pruning")
+	for i := range factIndexDirectoryBatchSize + 3 {
+		source := []factRecord{factIndexTestRecord("one", fmt.Sprintf("revision%d retry", i))}
+		digest, signatures, err := factIndexSourceRevision(ctx, scope, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := prepareFactIndex(ctx, digest, source, signatures)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = publishFactIndexArtifactWithBoundary(ctx, pinned, digest, data, func(phase string) error {
+			if phase == "artifact_committed" {
+				return interrupted
+			}
+			return nil
+		})
+		if !errors.Is(err, interrupted) {
+			t.Fatalf("interrupted publication %d: %v", i, err)
+		}
+	}
+	if err := pinned.scope.WriteFile("unrelated", []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	current := []factRecord{factIndexTestRecord("one", "current retry")}
+	if _, err := openFactPreparedIndex(ctx, env, scope, current); err != nil {
+		t.Fatalf("rebuild in over-limit scope: %v", err)
+	}
+	warm, err := openFactPreparedIndex(ctx, env, scope, current)
+	if err != nil || !warm.reused {
+		t.Fatalf("rebuilt snapshot was not reused: %v", err)
+	}
+	var generations int
+	if err := walkFactIndexEntries(ctx, pinned, func(entry os.DirEntry) (bool, error) {
+		if _, ok := factIndexGenerationName(entry.Name(), ".lex"); ok {
+			generations++
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if generations != 2 {
+		t.Fatalf("recovered scope retained %d generations, want 2", generations)
+	}
+	if data, err := pinned.scope.ReadFile("unrelated"); err != nil || string(data) != "keep" {
+		t.Fatalf("unowned file changed during recovery: %q, %v", data, err)
+	}
+}
+
 func TestFactIndexStoreConcurrentCanonicalSnapshots(t *testing.T) {
 	t.Parallel()
 	env := factIndexTestEnv(t)

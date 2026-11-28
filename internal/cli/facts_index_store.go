@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,10 +18,10 @@ import (
 )
 
 const (
-	factIndexNamespace           = "fact-lexical-v2"
-	factIndexLockName            = "write.lock"
-	factIndexPublishPrefix       = ".publish-"
-	factIndexMaxDirectoryEntries = 32
+	factIndexNamespace          = "fact-lexical-v2"
+	factIndexLockName           = "write.lock"
+	factIndexPublishPrefix      = ".publish-"
+	factIndexDirectoryBatchSize = 32
 )
 
 func factIndexDirectory(env base.EntireEnv, scope string) (string, error) {
@@ -266,20 +265,33 @@ func replaceFactIndexLeaf(p *factIndexPinnedDirectory, from, to string) error {
 	return p.scope.Rename(from, to)
 }
 
-func factIndexDirectoryEntries(p *factIndexPinnedDirectory) ([]os.DirEntry, error) {
+func walkFactIndexEntries(ctx context.Context, p *factIndexPinnedDirectory, visit func(os.DirEntry) (bool, error)) error {
 	f, err := p.scope.Open(".")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	entries, err := f.ReadDir(factIndexMaxDirectoryEntries + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries, readErr := f.ReadDir(factIndexDirectoryBatchSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return readErr
+		}
+		for _, entry := range entries {
+			more, err := visit(entry)
+			if err != nil {
+				return err
+			}
+			if !more {
+				return p.validate()
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return p.validate()
+		}
 	}
-	if len(entries) > factIndexMaxDirectoryEntries {
-		return nil, errFactIndexBudget
-	}
-	return entries, p.validate()
 }
 
 func factIndexGenerationName(name, suffix string) (string, bool) {
@@ -309,6 +321,35 @@ func removeFactIndexLeaf(p *factIndexPinnedDirectory, name string) error {
 		return err
 	}
 	return p.scope.Remove(name)
+}
+
+// Close each directory scan before removing a bounded batch so the next scan
+// never depends on offsets from before removal. Ignore unowned filenames.
+func removeFactIndexEntries(ctx context.Context, p *factIndexPinnedDirectory, match func(string) bool) error {
+	batch := make([]string, 0, factIndexDirectoryBatchSize)
+	for {
+		batch = batch[:0]
+		err := walkFactIndexEntries(ctx, p, func(entry os.DirEntry) (bool, error) {
+			if match(entry.Name()) {
+				batch = append(batch, entry.Name())
+			}
+			return len(batch) < factIndexDirectoryBatchSize, nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, name := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := removeFactIndexLeaf(p, name); err != nil {
+				return err
+			}
+		}
+		if len(batch) < factIndexDirectoryBatchSize {
+			return p.validate()
+		}
+	}
 }
 
 func factIndexKnownUnusable(err error) bool {
@@ -460,18 +501,11 @@ func withFactIndexDeletion(ctx context.Context, env base.EntireEnv, scope string
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, lock.Close()) }()
-	entries, err := factIndexDirectoryEntries(pinned)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
+	if err = removeFactIndexEntries(ctx, pinned, func(name string) bool {
 		_, generation := factIndexGenerationName(name, ".lex")
-		if generation || factIndexPublicationName(name) {
-			if err := removeFactIndexLeaf(pinned, name); err != nil {
-				return err
-			}
-		}
+		return generation || factIndexPublicationName(name)
+	}); err != nil {
+		return err
 	}
 	return write()
 }
@@ -555,64 +589,42 @@ func factIndexPublicationName(name string) bool {
 }
 
 func cleanupFactIndexOrphans(ctx context.Context, p *factIndexPinnedDirectory) error {
-	entries, err := factIndexDirectoryEntries(p)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		if factIndexPublicationName(entry.Name()) {
-			if err = removeFactIndexLeaf(p, entry.Name()); err != nil {
-				return err
-			}
-		}
-	}
-	return p.validate()
+	return removeFactIndexEntries(ctx, p, factIndexPublicationName)
 }
 
 func retainFactIndexGenerations(ctx context.Context, p *factIndexPinnedDirectory, current string) error {
-	entries, err := factIndexDirectoryEntries(p)
-	if err != nil {
+	currentName := current + ".lex"
+	isOlder := func(name string) bool {
+		_, ok := factIndexGenerationName(name, ".lex")
+		return ok && name != currentName
+	}
+	var newestName string
+	var newestTime time.Time
+	var olderCount int
+	err := walkFactIndexEntries(ctx, p, func(entry os.DirEntry) (bool, error) {
+		name := entry.Name()
+		if !isOlder(name) {
+			return true, nil
+		}
+		f, info, err := factIndexOpenRegularLeaf(p.scope, name)
+		if err != nil {
+			return false, err
+		}
+		if err := f.Close(); err != nil {
+			return false, err
+		}
+		olderCount++
+		modified := info.ModTime()
+		if newestName == "" || modified.After(newestTime) || modified.Equal(newestTime) && name < newestName {
+			newestName, newestTime = name, modified
+		}
+		return true, nil
+	})
+	if err != nil || olderCount <= 1 {
 		return err
 	}
-	type generation struct {
-		name string
-		info os.FileInfo
-	}
-	older := make([]generation, 0, 2)
-	for _, entry := range entries {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		digest, ok := factIndexGenerationName(entry.Name(), ".lex")
-		if !ok || digest == current {
-			continue
-		}
-		f, info, openErr := factIndexOpenRegularLeaf(p.scope, entry.Name())
-		if openErr != nil {
-			return openErr
-		}
-		if err = f.Close(); err != nil {
-			return err
-		}
-		older = append(older, generation{entry.Name(), info})
-	}
-	sort.Slice(older, func(i, j int) bool {
-		if older[i].info.ModTime().Equal(older[j].info.ModTime()) {
-			return older[i].name < older[j].name
-		}
-		return older[i].info.ModTime().After(older[j].info.ModTime())
-	})
 	// Recency chooses only which disposable generation to retain, never freshness.
-	for _, old := range older[min(1, len(older)):] {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		if err = removeFactIndexLeaf(p, old.name); err != nil {
-			return err
-		}
-	}
-	return p.validate()
+	return removeFactIndexEntries(ctx, p, func(name string) bool {
+		return isOlder(name) && name != newestName
+	})
 }
