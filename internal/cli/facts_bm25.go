@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
@@ -67,6 +68,19 @@ func factSearchTokens(f factRecord) []string {
 // fact's equally long run, and matching silently returns nothing — the old
 // substring scorer handled CJK for free, so BM25 must too.
 func expandCJKBigrams(token string) []string {
+	if token != "" {
+		whole := true
+		for i, r := range token {
+			if r >= utf8.RuneSelf && (isCJKRune(r) || r == utf8.RuneError && !strings.HasPrefix(token[i:], "\uFFFD")) {
+				whole = false
+				break
+			}
+		}
+		if whole {
+			return []string{token}
+		}
+	}
+
 	runes := []rune(token)
 	var out []string
 	var plain []rune
