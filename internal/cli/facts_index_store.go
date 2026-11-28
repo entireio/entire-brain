@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
@@ -346,7 +347,11 @@ func readFactPreparedIndex(ctx context.Context, p *factIndexPinnedDirectory, dig
 
 // The source is the caller's already-loaded canonical snapshot. Optional-cache
 // failures never replace it or authorize a different source/visibility policy.
-func openFactPreparedIndex(ctx context.Context, env base.EntireEnv, scope string, source []factRecord) (result *factPreparedIndex, retErr error) {
+func openFactPreparedIndex(ctx context.Context, env base.EntireEnv, scope string, source []factRecord) (*factPreparedIndex, error) {
+	return openFactPreparedIndexWithGuard(ctx, env, scope, source, nil)
+}
+
+func openFactPreparedIndexWithGuard(ctx context.Context, env base.EntireEnv, scope string, source []factRecord, canPublish func() bool) (result *factPreparedIndex, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -392,6 +397,12 @@ func openFactPreparedIndex(ctx context.Context, env base.EntireEnv, scope string
 	if !factIndexKnownUnusable(err) {
 		return nil, err
 	}
+	// Refresh holds this same lock through cache removal and the canonical
+	// replacement. A query that loaded the old store may scan its snapshot,
+	// but it must not put deleted terms back on disk.
+	if canPublish != nil && !canPublish() {
+		return nil, fmt.Errorf("canonical facts changed before cache publication")
+	}
 	if err = cleanupFactIndexOrphans(ctx, pinned); err != nil {
 		return nil, err
 	}
@@ -416,6 +427,53 @@ func openFactPreparedIndex(ctx context.Context, env base.EntireEnv, scope string
 		return nil, err
 	}
 	return index, ctx.Err()
+}
+
+// withFactIndexDeletion removes all scope artifacts before a canonical
+// deletion. If removal fails, the caller can retry the still-pending deletion.
+func withFactIndexDeletion(ctx context.Context, env base.EntireEnv, scope string, write func() error) (retErr error) {
+	pinned, err := openFactIndexPinnedDirectory(env, scope)
+	if err != nil {
+		return err
+	}
+	defer pinned.Close()
+	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	var lock *brainstore.FileLock
+	for {
+		if err = wait.Err(); err != nil {
+			return err
+		}
+		lock, err = brainstore.TryFileLockIn(pinned.scope, factIndexLockName)
+		if !errors.Is(err, brainstore.ErrFileLockTimeout) {
+			break
+		}
+		select {
+		case <-wait.Done():
+			return wait.Err()
+		case <-ticker.C:
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { retErr = errors.Join(retErr, lock.Close()) }()
+	entries, err := factIndexDirectoryEntries(pinned)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		_, generation := factIndexGenerationName(name, ".lex")
+		if generation || factIndexPublicationName(name) {
+			if err := removeFactIndexLeaf(pinned, name); err != nil {
+				return err
+			}
+		}
+	}
+	return write()
 }
 
 func publishFactIndexArtifact(ctx context.Context, p *factIndexPinnedDirectory, digest string, data []byte) error {

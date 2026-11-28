@@ -111,6 +111,7 @@ func NewRecall(cfg Config) *cobra.Command {
 			} else if manifest != nil && manifest.Sources != nil {
 				factsSource = manifest.Sources.Facts
 			}
+			snapshot := factstore.CaptureRepositorySnapshot(brainDir)
 			allFacts, integrity, err := factstore.LoadWithIntegrity(brainDir, factsSource)
 			if err != nil {
 				return err
@@ -189,7 +190,7 @@ func NewRecall(cfg Config) *cobra.Command {
 			_, _ = noSemantic, readOnlySemanticCache
 			var matches []factmerge.Record
 			if cfg.Deps.RankFactsInStore != nil {
-				matches, err = cfg.Deps.RankFactsInStore(cmd.Context(), cfg.Options.Env, brainDir, indexSource, facts, effectiveQuery, limit, includeAll)
+				matches, err = cfg.Deps.RankFactsInStore(cmd.Context(), cfg.Options.Env, snapshot, indexSource, facts, effectiveQuery, limit, includeAll)
 				if err != nil {
 					return err
 				}

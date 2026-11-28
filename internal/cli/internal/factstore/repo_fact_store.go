@@ -113,6 +113,40 @@ func Load(brainDir string) ([]factmerge.Record, error) {
 	return combined.sorted(), nil
 }
 
+// RepositorySnapshot observes the flat store before a canonical fact read.
+// It is a publication guard for derived data, never a substitute for loading
+// and validating the canonical records. A legacy-only store has no flat file
+// until the checkpoint mirror migrates it, before it can delete any records.
+type RepositorySnapshot struct {
+	BrainDir string
+	info     os.FileInfo
+	valid    bool
+}
+
+func CaptureRepositorySnapshot(brainDir string) RepositorySnapshot {
+	snapshot := RepositorySnapshot{BrainDir: brainDir}
+	if !filepath.IsAbs(brainDir) {
+		return snapshot
+	}
+	info, err := os.Lstat(filepath.Join(brainDir, RepositoryPath))
+	snapshot.info = info
+	// Windows resolves the file ID on the first SameFile comparison. Capture
+	// it now while this path still refers to the snapshot being observed.
+	snapshot.valid = os.IsNotExist(err) || err == nil && info.Mode().IsRegular() && os.SameFile(info, info)
+	return snapshot
+}
+
+func (s RepositorySnapshot) Current() bool {
+	if !s.valid {
+		return false
+	}
+	current := CaptureRepositorySnapshot(s.BrainDir)
+	if !current.valid || s.info == nil || current.info == nil {
+		return current.valid && s.info == nil && current.info == nil
+	}
+	return os.SameFile(s.info, current.info) && s.info.Size() == current.info.Size() && s.info.ModTime().Equal(current.info.ModTime())
+}
+
 // Write replaces the flat store with exactly these records. Callers hold the
 // brain write lock over their load-mutate-write; the store lock additionally
 // serializes snapshot commits.

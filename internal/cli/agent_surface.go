@@ -1643,6 +1643,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 			branch = distillDefaultBranch
 		}
 		factsLoadStarted := profile.start()
+		snapshot := factstore.CaptureRepositorySnapshot(status.Brain.Path)
 		facts, factsErr := factstore.Load(status.Brain.Path)
 		if profile != nil {
 			factsLoadErrors := 0
@@ -1662,7 +1663,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 				facts, briefGlobalIDs = retrieval.MergeGlobalFacts(facts, briefGlobalFacts)
 			}
 			factsRankStarted := profile.start()
-			report.Facts, factsErr = rankFactsInStore(ctx, opts.Env, status.Brain.Path, facts, facts, task, brainBriefFactsCount(briefOpts.limit), false)
+			report.Facts, factsErr = rankFactsInStore(ctx, opts.Env, snapshot, facts, facts, task, brainBriefFactsCount(briefOpts.limit), false)
 			if factsErr != nil {
 				return factsErr
 			}

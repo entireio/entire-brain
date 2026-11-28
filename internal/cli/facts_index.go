@@ -10,8 +10,8 @@ import (
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 )
 
-func rankFactsInStore(ctx context.Context, env base.EntireEnv, scope string, source, candidates []factRecord, query string, limit int, includeAll bool) ([]factRecord, error) {
-	return rankFactsPreparedAt(ctx, env, scope, source, candidates, query, limit, includeAll, time.Now(), true)
+func rankFactsInStore(ctx context.Context, env base.EntireEnv, snapshot factstore.RepositorySnapshot, source, candidates []factRecord, query string, limit int, includeAll bool) ([]factRecord, error) {
+	return rankFactsPreparedAt(ctx, env, snapshot.BrainDir, source, candidates, query, limit, includeAll, time.Now(), true, snapshot.Current)
 }
 
 // rankFactsIndexedAt never supplies record payloads. Its source and candidates
@@ -19,7 +19,7 @@ func rankFactsInStore(ctx context.Context, env base.EntireEnv, scope string, sou
 // surface's existing source/global visibility decisions. Derived-cache failures
 // retain the scanner; cancellation is never converted to a successful fallback.
 func rankFactsIndexedAt(ctx context.Context, env base.EntireEnv, scope string, source, candidates []factRecord, query string, limit int, includeAll bool, now time.Time) ([]factRecord, error) {
-	return rankFactsPreparedAt(ctx, env, scope, source, candidates, query, limit, includeAll, now, false)
+	return rankFactsPreparedAt(ctx, env, scope, source, candidates, query, limit, includeAll, now, false, nil)
 }
 
 // Measurements favor scanning tiny or strongly filtered corpora. Keep the
@@ -51,7 +51,7 @@ func preferFactIndex(source, selected []factRecord) bool {
 	return selectedBytes >= 64<<10 && selectedBytes*4 >= sourceBytes*3
 }
 
-func rankFactsPreparedAt(ctx context.Context, env base.EntireEnv, scope string, source, candidates []factRecord, query string, limit int, includeAll bool, now time.Time, adaptive bool) ([]factRecord, error) {
+func rankFactsPreparedAt(ctx context.Context, env base.EntireEnv, scope string, source, candidates []factRecord, query string, limit int, includeAll bool, now time.Time, adaptive bool, canPublish func() bool) ([]factRecord, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -68,7 +68,7 @@ func rankFactsPreparedAt(ctx context.Context, env base.EntireEnv, scope string, 
 			return prepareScannedFactScores(eligible, terms, locus)
 		}
 		var err error
-		index, err = openFactPreparedIndex(ctx, env, scope, source)
+		index, err = openFactPreparedIndexWithGuard(ctx, env, scope, source, canPublish)
 		if err == nil {
 			var scores factScores
 			scores, err = prepareIndexedFactScores(ctx, index, source, eligible, terms, locus)

@@ -494,7 +494,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 	manifest, _ = bmanifest.Load(brainDir)
 	if manifest != nil && manifest.Sources != nil && manifest.Sources.Sessions != nil {
 		finishMirror := progress.Step("mirror checkpoint catalog")
-		if counts, err := mirrorBrainToCheckpointCatalogContext(ctx, brainDir, opts.Now().UTC()); err != nil {
+		if counts, err := mirrorBrainToCheckpointCatalog(ctx, opts.Env, brainDir, opts.Now().UTC()); err != nil {
 			finishMirror(err)
 			if reportStageAndShouldAbort(brainComponentFacts, err) {
 				return err

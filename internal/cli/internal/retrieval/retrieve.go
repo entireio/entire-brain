@@ -35,7 +35,7 @@ import (
 type Deps struct {
 	// RankFacts ranks facts against a query (BM25), highest score first.
 	RankFacts        func(facts []factmerge.Record, query string, limit int, includeAll bool) []factmerge.Record
-	RankFactsInStore func(context.Context, base.EntireEnv, string, []factmerge.Record, []factmerge.Record, string, int, bool) ([]factmerge.Record, error)
+	RankFactsInStore func(context.Context, base.EntireEnv, factstore.RepositorySnapshot, []factmerge.Record, []factmerge.Record, string, int, bool) ([]factmerge.Record, error)
 	// RankHistoryLexical is the common BM25-only history path: it hydrates its
 	// small result window from the fresh FTS payload table, then merges the
 	// short-term tier. Legacy/stale/corrupt caches fall back through the
@@ -275,7 +275,11 @@ func UnifiedWithOptions(deps Deps, repoDir, brainDir, branch, query string, limi
 	var all []factmerge.Record
 	var globalFactIDs map[string]bool
 	var active []factmerge.Record
+	var snapshot factstore.RepositorySnapshot
 	if includeFacts {
+		if opts.FactIndex != nil {
+			snapshot = factstore.CaptureRepositorySnapshot(brainDir)
+		}
 		var err error
 		all, err = factstore.Load(brainDir)
 		if err != nil {
@@ -307,7 +311,7 @@ func UnifiedWithOptions(deps Deps, repoDir, brainDir, branch, query string, limi
 		var ranked []factmerge.Record
 		if opts.FactIndex != nil && deps.RankFactsInStore != nil {
 			var err error
-			ranked, err = deps.RankFactsInStore(opts.FactIndex.Context, opts.FactIndex.Env, brainDir, all, active, query, factLimit, false)
+			ranked, err = deps.RankFactsInStore(opts.FactIndex.Context, opts.FactIndex.Env, snapshot, all, active, query, factLimit, false)
 			if err != nil {
 				return nil, err
 			}

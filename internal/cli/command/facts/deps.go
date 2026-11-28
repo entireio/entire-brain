@@ -42,7 +42,7 @@ type Deps struct {
 	// RankFacts ranks a branch's facts against a query, BM25 lexical only.
 	RankFacts func(facts []factmerge.Record, query string, limit int, includeAll bool) []factmerge.Record
 	// RankFactsInStore reuses lexical preparation for the exact selected records.
-	RankFactsInStore func(context.Context, base.EntireEnv, string, []factmerge.Record, []factmerge.Record, string, int, bool) ([]factmerge.Record, error)
+	RankFactsInStore func(context.Context, base.EntireEnv, factstore.RepositorySnapshot, []factmerge.Record, []factmerge.Record, string, int, bool) ([]factmerge.Record, error)
 	// RecordServedFacts writes the vitality receipt for facts a read surface
 	// served, resolving the receipt clock and worktree HEAD from opts.
 	RecordServedFacts func(errW io.Writer, ctx context.Context, opts base.Options, brainDir, branch, surface, repoDir, taskText string, served []factmerge.Record)

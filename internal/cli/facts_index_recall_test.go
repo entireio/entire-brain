@@ -168,7 +168,7 @@ func TestFactIndexRuntimeBypassesUnprofitablePreparation(t *testing.T) {
 				}
 			}
 			want := rankFacts(selected, query, 10, false)
-			got, err := rankFactsInStore(context.Background(), opts.Env, brainDir, source, selected, query, 10, false)
+			got, err := rankFactsInStore(context.Background(), opts.Env, factstore.CaptureRepositorySnapshot(brainDir), source, selected, query, 10, false)
 			a, _ := json.Marshal(want)
 			b, _ := json.Marshal(got)
 			if err != nil || !bytes.Equal(a, b) {
