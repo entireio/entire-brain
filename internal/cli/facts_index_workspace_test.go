@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,4 +58,14 @@ func TestFactIndexRuntimeWorkspaceSourceIsolation(t *testing.T) {
 			t.Fatalf("workspace source cache: %v, %v", markers, err)
 		}
 	}
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cmd := NewRootCommand(opts)
+		cmd.SetContext(ctx)
+		out, err := execute(t, cmd, "workspace", "query", "indexed", "orion", "--source", "fact", "--json")
+		if !errors.Is(err, context.Canceled) || strings.Contains(out, `"results"`) {
+			t.Fatalf("workspace cancellation returned %v and output %q", err, out)
+		}
+	})
 }
