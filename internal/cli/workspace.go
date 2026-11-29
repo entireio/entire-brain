@@ -1037,6 +1037,9 @@ func runWorkspaceRetrieve(cmd *cobra.Command, opts Options, retrieveOpts workspa
 	dirs, dirsErr := base.ResolvePluginDirs(opts.Env)
 	var results []workspaceRetrieveResult
 	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ropts.FactIndex = &retrieval.FactIndexOptions{Context: ctx, Env: opts.Env}
 	for _, repo := range manifest.Repos {
 		if err := ctx.Err(); err != nil {
