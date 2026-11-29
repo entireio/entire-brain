@@ -175,13 +175,22 @@ All notable changes to `entire-brain` are recorded here. The format follows
   is what PowerShell's `Set-Content -Encoding utf8` writes, and it stuck to
   the first pattern, which then matched nothing — the path the file asked to
   keep out of the index was indexed silently.
-- Merging a hook into `.claude/settings.json` no longer rewrites `>` and `&`
-  in existing hook commands as `>` and `&`. Setup runs stopped
-  producing noisy diffs in a file the merge promises to preserve.
+- Merging a hook into `.claude/settings.json` no longer HTML-escapes the file:
+  `>` and `&` in existing hook commands came back as the JSON escapes
+  `\u003e` and `\u0026`. Setup runs stopped producing noisy diffs in a file
+  the merge promises to preserve.
 - The brief's precedent section checks transcript anchors with the same
   symlink-rejecting containment guard as the package's other brain-relative
   readers, so a synced anchor pointing through a symlink cannot read files
   outside the brain directory. Pattern file refs also refuse `..` paths.
+
+### Upgrade requirements
+
+- The first refresh after upgrading rescans the whole session history once
+  (the scan cache version moved, #660, #663). This is intended — it restores
+  sessions earlier versions dropped — but it is slow on large repositories.
+- `distill --confidence` is removed. A script that passes it gets an error.
+- Building from source needs Go 1.27.3 or newer.
 
 ## [0.5.1] - 2026-11-04
 
