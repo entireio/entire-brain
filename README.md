@@ -213,8 +213,24 @@ one, pass it yourself: `--path constraints.retry.policy`, shaped
 `project`, `workflow`. Segments use lowercase letters, digits and `_`; a hyphen
 is rejected.
 
-`verify` reports hand-written facts as `unverifiable-here` — they have no source
-anchor in the repository. Expected, not a failure.
+`remember` uses `--session`, then `ENTIRE_BRAIN_SESSION_ID`, then Entire's
+caller-session resolver. It accepts only caller identity, not the most recent
+session in a worktree. Manual notes without a captured session remain valid.
+
+Before hosted sync, Brain checks local checkpoint transcripts for successful
+`remember` results from each memory's recorded session. It uses the shared
+transcript parser for native and compact formats. Matching checkpoints add source
+anchors without replacing existing anchors. Later sync uploads the added links,
+even when the memory was uploaded before checkpoint capture.
+
+Automatic checkpoint linking currently recognizes direct `entire brain remember`
+and `entire-brain remember` shell calls, with text or JSON output. Missing or
+unreadable sources, script-wrapped calls, and separate subagent task transcripts
+remain unlinked. Brain does not infer their origin from the upload trigger.
+Historical memories without session links need separate provenance repair.
+
+`verify` can report manually entered memories as `unverifiable-here` when their
+source is unavailable.
 
 Memory access uses one repository API and one `facts/store.json` file (schema 3).
 Memories are visible across branches. Migration combines copies with the same ID

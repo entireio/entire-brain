@@ -164,6 +164,8 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	srv := &factsync.HTTPServer{BaseURL: target.baseURL, Token: target.token, Version: opts.Version}
 	backendLabel := "hosted (" + strings.TrimRight(target.baseURL, "/") + ")"
 
+	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+
 	counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID)
 	if skipped > 0 {
 		fmt.Fprintf(errW, "warning: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)

@@ -118,6 +118,8 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	}
 	srv := &factsync.HTTPServer{BaseURL: baseURL, Token: token, Version: opts.Version}
 
+	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+
 	rebound := false
 	for {
 		counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID)
