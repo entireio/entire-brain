@@ -4,7 +4,7 @@
 //
 // # Why this is a package and not a helper in one client
 //
-// Two packages build "/api/v1/repos/{repoID}/…" targets and carry a bearer token
+// Two packages build "/api/v1/brain/repos/{repoID}/…" targets and carry a bearer token
 // on them:
 //
 //	internal/factsync     the per-fact sync transport
@@ -32,7 +32,7 @@ import (
 // target apart from a transport or authorization failure.
 var ErrInvalid = errors.New("invalid repo id")
 
-// Validate enforces the only rule that makes "/api/v1/repos/" + id + "/…" safe to
+// Validate enforces the only rule that makes "/api/v1/brain/repos/" + id + "/…" safe to
 // assemble by concatenation: the id must be EXACTLY ONE path segment that survives
 // the trip unchanged.
 //
@@ -40,17 +40,17 @@ var ErrInvalid = errors.New("invalid repo id")
 // unreserved characters, and "." is unreserved — so PathEscape(".") == "." and
 // PathEscape("..") == "..". A repo id of ".." therefore escapes to itself and yields
 //
-//	/api/v1/repos/../brain/mcp
+//	/api/v1/brain/repos/../brain/mcp
 //
 // which any dot-segment-normalizing hop (net/http's ServeMux, nginx, a CDN, RFC 3986
-// §5.2.4 reference resolution) collapses to /api/v1/brain/mcp — a different route,
+// §5.2.4 reference resolution) collapses to /api/v1/brain/brain/mcp — a different route,
 // reached with the caller's bearer token attached. The escape function cannot catch
 // this, and neither can a test that asserts the escape against itself.
 //
 // So this is a rule about the id, checked before the URL exists:
 //
 //  1. non-empty after trimming, so the segment cannot vanish and let the surrounding
-//     slashes fuse ("/api/v1/repos//brain/mcp" -> "/api/v1/repos/brain/mcp");
+//     slashes fuse ("/api/v1/brain/repos//brain/mcp" -> "/api/v1/brain/repos/brain/mcp");
 //  2. no leading/trailing whitespace, since a trimmed and an untrimmed id must not
 //     address the same repo;
 //  3. not "." or ".." or any all-dots run — the dot-segment family above;

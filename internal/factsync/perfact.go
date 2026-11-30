@@ -14,10 +14,10 @@ import (
 )
 
 // This file is the per-fact wire (COR-2126): brainstore's idempotent batch
-// upsert and repo-wide delta feed, published by the cell gateway under the
-// same /api/v1/repos/{id}/brain/* namespace as the branch-head endpoints
-// (verified live: the bare path 404s, /api/v1/brain/v1/health answers with
-// brainstore's health body).
+// upsert and repo-wide delta feed, published by the cell gateway under
+// /api/v1/brain/repos/{id}/brain/*. The pre-prefix bare namespace
+// (/api/v1/repos/{id}/brain/*) stays routable on the gateway as a
+// transitional alias for clients released before the move.
 
 // ErrInvalidPageToken is returned when the feed rejects the stored cursor
 // (400 with a token sent) — the server's keyset epoch moved. The caller
