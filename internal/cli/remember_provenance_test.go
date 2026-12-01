@@ -196,6 +196,110 @@ func TestRememberCheckpointRespectsAnchorAddedAt(t *testing.T) {
 	}
 }
 
+func TestRememberCheckpointLinksRememberAnchorOnDistilledRecord(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	f.writeLocalCheckpoints(t)
+	scriptCheckpointLinking(f)
+	// Re-remembering a distilled memory adds a session anchor but keeps the
+	// distilled origin. The AddedAt stamp marks it as a remember receipt, so it
+	// links like any authored anchor.
+	rec := hostedSyncAnchoredFact("A distilled memory re-remembered by hand", entityFixtureCaptureB.Add(-time.Hour),
+		factmerge.Anchor{SessionID: "distill-source", CheckpointID: "cp-distill"},
+		factmerge.Anchor{SessionID: entityFixtureSession, AddedAt: entityFixtureCaptureB.Add(-time.Hour)})
+	rec.Origin = factstore.OriginDistilled
+	// A distilled session anchor without AddedAt is distillation provenance,
+	// not a remember receipt: it must stay out of linking and pending counts.
+	legacy := hostedSyncAnchoredFact("A distilled memory with plain session provenance", entityFixtureCaptureB.Add(-time.Hour),
+		factmerge.Anchor{SessionID: entityFixtureSession})
+	legacy.Origin = factstore.OriginDistilled
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := factstore.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]factmerge.Record{}
+	for _, r := range stored {
+		byID[r.ID] = r
+	}
+	want := append(rec.Provenance, factmerge.Anchor{SessionID: entityFixtureSession, CheckpointID: entityFixtureCkptB, Commit: entityFixtureCommitB})
+	if !reflect.DeepEqual(byID[rec.ID].Provenance, want) {
+		t.Fatalf("re-remembered distilled links=%+v want %+v", byID[rec.ID].Provenance, want)
+	}
+	if !reflect.DeepEqual(byID[legacy.ID], legacy) {
+		t.Fatalf("legacy distilled record changed: %+v", byID[legacy.ID])
+	}
+	if n := len(pendingRememberSessions(legacy)); n != 0 {
+		t.Fatalf("legacy distilled record counted pending: %d", n)
+	}
+}
+
+// scriptLinkScanTips scripts the two cheap tip reads the no-match marker
+// fingerprints: the per-checkpoint ref listing and the v1 branch tip.
+func scriptLinkScanTips(f *entityIndexFixture) {
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)%00%(objectname)", checkpointRefPrefix)] = fakeCommandResponse{stdout: checkpointRefPrefix + "01/" + entityFixtureCkptA + "\x00aaaa\n"}
+	f.runner.responses[fakeCommandKey("git", "rev-parse", "--verify", v1MainRef)] = fakeCommandResponse{stdout: "v1tip\n"}
+}
+
+func (f *entityIndexFixture) gitCallsSince(start int, sub string) int {
+	count := 0
+	for _, call := range f.runner.calls[start:] {
+		if call.name == "git" && strings.Contains(strings.Join(call.args, " "), sub) {
+			count++
+		}
+	}
+	return count
+}
+
+func TestRememberCheckpointSkipsRescanWhenNothingChanged(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	f.writeLocalCheckpoints(t)
+	scriptCheckpointLinking(f)
+	scriptLinkScanTips(f)
+	stuck := hostedSyncAnchoredFact("A memory whose capture never happened here", f.opts.Now(), factmerge.Anchor{SessionID: entityFixtureSession})
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{stuck}); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	if f.gitCallsSince(0, "ls-tree") == 0 {
+		t.Fatal("first pass must scan the snapshot")
+	}
+	calls := len(f.runner.calls)
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.gitCallsSince(calls, "ls-tree"); n != 0 {
+		t.Fatalf("unchanged state rescanned the snapshot (%d ls-tree calls)", n)
+	}
+	// A new capture changes the ref listing, so the next pass scans again.
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)%00%(objectname)", checkpointRefPrefix)] = fakeCommandResponse{stdout: checkpointRefPrefix + "01/" + entityFixtureCkptA + "\x00aaaa\n" + checkpointRefPrefix + "03/" + entityFixtureCkptB + "\x00bbbb\n"}
+	calls = len(f.runner.calls)
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	if f.gitCallsSince(calls, "ls-tree") == 0 {
+		t.Fatal("changed checkpoint refs must rescan")
+	}
+	// A new pending memory changes the floors, so the next pass scans again.
+	fresh := hostedSyncAnchoredFact("Another pending memory", f.opts.Now(), factmerge.Anchor{SessionID: "fresh-session"})
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{stuck, fresh}); err != nil {
+		t.Fatal(err)
+	}
+	calls = len(f.runner.calls)
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	if f.gitCallsSince(calls, "ls-tree") == 0 {
+		t.Fatal("changed pending floors must rescan")
+	}
+}
+
 func TestRememberCheckpointDoesNotOverwriteConcurrentChange(t *testing.T) {
 	f := newEntityIndexFixture(t)
 	rec := hostedSyncTestFact("A concurrent retirement must survive", f.opts.Now())

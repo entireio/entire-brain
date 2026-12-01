@@ -2,12 +2,17 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
@@ -42,21 +47,30 @@ func reportPendingProvenance(w io.Writer, pending int) {
 	}
 }
 
-// pendingRememberSessions maps each checkpoint-less session anchor of an
-// authored record to its capture-time floor: the anchor's AddedAt, or the
-// record's CreatedAt for anchors written before AddedAt existed. A checkpoint
+// pendingRememberSessions maps each checkpoint-less remember anchor of a
+// record to its capture-time floor: the anchor's AddedAt, or the record's
+// CreatedAt for authored anchors written before AddedAt existed. A checkpoint
 // captured before the floor predates the remember and is never evidence of it.
+//
+// Only remember stamps AddedAt, so on a non-authored record (a distilled
+// memory re-remembered by hand keeps its distilled origin through Upsert) an
+// unstamped session anchor is distillation provenance, not a remember receipt,
+// and stays out of linking and pending counts.
 func pendingRememberSessions(record factmerge.Record) map[string]time.Time {
 	pending := map[string]time.Time{}
-	if record.Origin != factstore.OriginAuthored || record.Status != factmerge.StatusActive {
+	if record.Status != factmerge.StatusActive {
 		return pending
 	}
+	authored := record.Origin == factstore.OriginAuthored
 	for _, anchor := range record.Provenance {
 		if anchor.SessionID == "" {
 			continue
 		}
 		floor := anchor.AddedAt
 		if floor.IsZero() {
+			if !authored {
+				continue
+			}
 			floor = record.CreatedAt
 		}
 		if current, ok := pending[anchor.SessionID]; !ok || floor.Before(current) {
@@ -85,11 +99,6 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	if err != nil {
 		return err
 	}
-	// ponytail: any pending session — including a teammate's pulled memory whose
-	// session was captured on another machine — loads the local checkpoint
-	// snapshot on every sync, and this path reads the metadata cache without
-	// persisting it, so uncached checkpoints re-read from git each time. If that
-	// gets hot, cache a per-generation no-match marker instead of rescanning.
 	pendingByID := map[string]map[string]time.Time{}
 	sessions := map[string]bool{}
 	for _, record := range records {
@@ -103,6 +112,16 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 		}
 	}
 	if len(sessions) == 0 {
+		return nil
+	}
+	// A permanently pending session — a teammate's memory captured on another
+	// machine, or a capture that never happens — would otherwise pay the full
+	// snapshot scan on every sync. Skip it while nothing that feeds the scan has
+	// changed; any new capture changes the ref tips and any remember, retract,
+	// or link changes the floors, so the marker can only defer work.
+	markerPath := filepath.Join(brainDir, filepath.FromSlash(linkScanMarkerPath))
+	fingerprint, fingerprintOK := linkScanFingerprint(ctx, opts, repoDir, pendingByID)
+	if fingerprintOK && fingerprint == readLinkScanMarker(markerPath) {
 		return nil
 	}
 	cache := loadCheckpointMetadataCache(filepath.Join(brainDir, filepath.FromSlash(checkpointMetadataCachePath)))
@@ -125,6 +144,9 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 		}
 	}
 	if len(selected) == 0 {
+		if fingerprintOK {
+			writeLinkScanMarker(markerPath, fingerprint)
+		}
 		return nil
 	}
 	sort.Slice(selected, func(i, j int) bool {
@@ -155,9 +177,72 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 		}
 	}
 	if len(additions) == 0 {
+		if fingerprintOK {
+			writeLinkScanMarker(markerPath, fingerprint)
+		}
 		return nil
 	}
 	return saveRememberedCheckpoints(ctx, opts, brainDir, records, additions)
+}
+
+// linkScanMarkerPath stores the fingerprint of the last link scan that
+// attached nothing, so an unchanged repeat can skip the snapshot load.
+const linkScanMarkerPath = "export/remember-link-scan.json"
+
+type linkScanMarker struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+// linkScanFingerprint hashes everything the link scan's outcome depends on:
+// the checkpoint ref tips (two cheap local git reads) and the pending
+// (record, session, floor) set. ok is false when the tips cannot be read, in
+// which case the caller must scan.
+func linkScanFingerprint(ctx context.Context, opts Options, repoDir string, pendingByID map[string]map[string]time.Time) (string, bool) {
+	refs, _, err := runCheckpointGitWithPolicy(ctx, opts.Runner, repoDir, true, "for-each-ref", "--format=%(refname)%00%(objectname)", checkpointRefPrefix)
+	if err != nil {
+		return "", false
+	}
+	// The v1 branch keeps one ref name whose content moves, so its tip is read
+	// separately; an absent ref is a valid, stable state.
+	v1 := "absent"
+	if tip, _, tipErr := runCheckpointGitWithPolicy(ctx, opts.Runner, repoDir, true, "rev-parse", "--verify", v1MainRef); tipErr == nil {
+		v1 = strings.TrimSpace(string(tip))
+	}
+	lines := make([]string, 0, len(pendingByID))
+	for id, pending := range pendingByID {
+		for session, floor := range pending {
+			lines = append(lines, id+"\x00"+session+"\x00"+floor.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	sort.Strings(lines)
+	digest := sha256.New()
+	digest.Write(refs)
+	fmt.Fprintf(digest, "\x00%s\x00%s", v1, strings.Join(lines, "\x1e"))
+	return hex.EncodeToString(digest.Sum(nil)), true
+}
+
+func readLinkScanMarker(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var marker linkScanMarker
+	if json.Unmarshal(data, &marker) != nil {
+		return ""
+	}
+	return marker.Fingerprint
+}
+
+// writeLinkScanMarker is best-effort: a lost marker only costs one rescan.
+func writeLinkScanMarker(path, fingerprint string) {
+	data, err := json.Marshal(linkScanMarker{Fingerprint: fingerprint})
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o755) != nil {
+		return
+	}
+	_ = os.WriteFile(path, data, 0o600)
 }
 
 func saveRememberedCheckpoints(ctx context.Context, opts Options, brainDir string, observed []factmerge.Record, additions map[string][]factmerge.Anchor) error {

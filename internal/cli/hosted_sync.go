@@ -118,7 +118,10 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	}
 	srv := &factsync.HTTPServer{BaseURL: baseURL, Token: token, Version: opts.Version}
 
-	reportPendingProvenance(errW, prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir))
+	// Link before the push, but keep the pending count out of background and
+	// setup syncs: it can include teammates' memories this machine can never
+	// link, so only the interactive `memories sync` reports it.
+	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
 	rebound := false
 	for {

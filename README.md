@@ -227,8 +227,10 @@ transcript, so the creation conversation stays retrievable. The rule reads no
 transcripts, so script wrappers and subagent shells link the same way.
 
 A memory stays pending while its session has no qualifying captured
-checkpoint, and sync reports the pending count (which can include teammates'
-memories whose sessions were captured on another machine). Brain never infers origin
+checkpoint. `memories sync` reports the pending count, which can include
+teammates' memories captured on another machine; background syncs link
+without printing it, and they skip the checkpoint scan entirely while the
+checkpoint refs and the pending set are unchanged. Brain never infers origin
 from the upload trigger, worktree recency, or an earlier checkpoint.
 Historical memories without session links need separate provenance repair.
 
