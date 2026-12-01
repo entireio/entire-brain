@@ -74,5 +74,5 @@ type Anchor struct {
 	// later session must not link that session's earlier checkpoints, and the
 	// record's CreatedAt cannot say so. Zero on anchors written before the
 	// field existed; readers fall back to the record's CreatedAt.
-	AddedAt time.Time `json:"added_at,omitempty"`
+	AddedAt time.Time `json:"added_at,omitzero"`
 }
