@@ -176,6 +176,9 @@ func saveRememberedCheckpoints(ctx context.Context, opts Options, brainDir strin
 			if len(additions[record.ID]) == 0 || !reflect.DeepEqual(*record, originals[record.ID]) {
 				continue
 			}
+			// Not redundant with the DeepEqual guard: one session can select a
+			// checkpoint per branch, so additions can carry two anchors for the
+			// same session. Deleting from pending below keeps only the first.
 			pending := pendingRememberSessions(*record)
 			for _, anchor := range additions[record.ID] {
 				if _, ok := pending[anchor.SessionID]; !ok {
