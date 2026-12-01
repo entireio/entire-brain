@@ -22,14 +22,18 @@ import (
 
 // Complete source links before either manual or event-driven upload. An upload
 // can contain several sessions; its trigger is not the source of every record.
-//
-// Returns how many authored records still lack a checkpoint link. The count can
-// include teammates' pulled memories whose sessions were captured on another
-// machine and may never appear here; the caller decides how to report it.
-func prepareAuthoredProvenance(ctx context.Context, errW io.Writer, opts Options, repoDir, brainDir string) int {
+func prepareAuthoredProvenance(ctx context.Context, errW io.Writer, opts Options, repoDir, brainDir string) {
 	if err := linkRememberedCheckpoints(ctx, opts, repoDir, brainDir); err != nil {
 		fmt.Fprintf(errW, "memory source links pending: %v\n", err)
 	}
+}
+
+// countPendingProvenance reports how many records still lack a checkpoint
+// link. Count after the sync's pull: it can add teammates' pending memories,
+// retire records, or deliver anchors. The count can include memories whose
+// sessions were captured on another machine; the caller decides how to report
+// it.
+func countPendingProvenance(brainDir string) int {
 	pending := 0
 	if records, err := factstore.Load(brainDir); err == nil {
 		for _, record := range records {
@@ -117,8 +121,9 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	// A permanently pending session — a teammate's memory captured on another
 	// machine, or a capture that never happens — would otherwise pay the full
 	// snapshot scan on every sync. Skip it while nothing that feeds the scan has
-	// changed; any new capture changes the ref tips and any remember, retract,
-	// or link changes the floors, so the marker can only defer work.
+	// changed; a capture or fetch moves a per-checkpoint ref or an aggregate tip
+	// the reader consults, and any remember, retract, or link changes the
+	// floors, so the marker can only defer work.
 	markerPath := filepath.Join(brainDir, filepath.FromSlash(linkScanMarkerPath))
 	fingerprint, fingerprintOK := linkScanFingerprint(ctx, opts, repoDir, pendingByID)
 	if fingerprintOK && fingerprint == readLinkScanMarker(markerPath) {
@@ -202,11 +207,18 @@ func linkScanFingerprint(ctx context.Context, opts Options, repoDir string, pend
 	if err != nil {
 		return "", false
 	}
-	// The v1 branch keeps one ref name whose content moves, so its tip is read
-	// separately; an absent ref is a valid, stable state.
-	v1 := "absent"
-	if tip, _, tipErr := runCheckpointGitWithPolicy(ctx, opts.Runner, repoDir, true, "rev-parse", "--verify", v1MainRef); tipErr == nil {
-		v1 = strings.TrimSpace(string(tip))
+	digest := sha256.New()
+	digest.Write(refs)
+	// Aggregate refs keep fixed names whose content moves, so each tip is read
+	// separately — the same local and remote-tracking candidates the snapshot
+	// reader consults, so a fetched teammate checkpoint invalidates the marker.
+	// An absent ref is a valid, stable state.
+	for _, ref := range aggregateCheckpointRefs(ctx, opts.Runner, repoDir, true) {
+		tip := "absent"
+		if out, _, tipErr := runCheckpointGitWithPolicy(ctx, opts.Runner, repoDir, true, "rev-parse", "--verify", ref); tipErr == nil {
+			tip = strings.TrimSpace(string(out))
+		}
+		fmt.Fprintf(digest, "\x00%s\x00%s", ref, tip)
 	}
 	lines := make([]string, 0, len(pendingByID))
 	for id, pending := range pendingByID {
@@ -215,9 +227,7 @@ func linkScanFingerprint(ctx context.Context, opts Options, repoDir string, pend
 		}
 	}
 	sort.Strings(lines)
-	digest := sha256.New()
-	digest.Write(refs)
-	fmt.Fprintf(digest, "\x00%s\x00%s", v1, strings.Join(lines, "\x1e"))
+	fmt.Fprintf(digest, "\x00%s", strings.Join(lines, "\x1e"))
 	return hex.EncodeToString(digest.Sum(nil)), true
 }
 

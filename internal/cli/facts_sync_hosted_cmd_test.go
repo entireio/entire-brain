@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 )
@@ -247,6 +248,10 @@ func TestMemoriesSyncReportsGlobalMemoriesItLeavesOnThisMachine(t *testing.T) {
 	now := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
 	localFact := hostedSyncTestFact("local fact A", now)
 	fake := &hostedFake{}
+	// A teammate's checkpoint-less memory arrives via the pull of this same
+	// sync, so the reported pending count must be computed after the pull.
+	teammate := hostedSyncAnchoredFact("Teammate memory captured elsewhere", now, factmerge.Anchor{SessionID: "teammate-session"})
+	fake.seed(teammate, "trail-keeps-it", "acct_teammate", "teammate")
 	f, _ := newHostedSyncCmdFixture(t, fake)
 	f.writeFacts(t, "main", []factRecord{localFact})
 	kept := rememberGlobal(t, f.opts, "I prefer table-driven tests.")
@@ -267,8 +272,8 @@ func TestMemoriesSyncReportsGlobalMemoriesItLeavesOnThisMachine(t *testing.T) {
 	if got := payload["global_not_synced"]; got != float64(1) {
 		t.Fatalf("global_not_synced = %v, want 1 (one active global memory, one retracted)\n%s", got, jsonOut)
 	}
-	if got := payload["provenance_pending"]; got != float64(1) {
-		t.Fatalf("provenance_pending = %v, want 1 (localFact's session has no checkpoint link)\n%s", got, jsonOut)
+	if got := payload["provenance_pending"]; got != float64(2) {
+		t.Fatalf("provenance_pending = %v, want 2 (localFact plus the teammate memory this sync just pulled)\n%s", got, jsonOut)
 	}
 	if !fake.has(localFact.ID) {
 		t.Fatal("the repository's own memory must still upload")

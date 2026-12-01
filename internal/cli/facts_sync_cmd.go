@@ -164,7 +164,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	srv := &factsync.HTTPServer{BaseURL: target.baseURL, Token: target.token, Version: opts.Version}
 	backendLabel := "hosted (" + strings.TrimRight(target.baseURL, "/") + ")"
 
-	pendingProvenance := prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
 	counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID)
 	if skipped > 0 {
@@ -202,6 +202,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	if globalErr != nil {
 		fmt.Fprintf(errW, "warning: could not read the global memory store to count what stays on this machine: %v\n", globalErr)
 	}
+	pendingProvenance := countPendingProvenance(storage.BrainDir)
 
 	if syncOpts.jsonOut {
 		payload := map[string]any{

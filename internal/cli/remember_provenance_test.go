@@ -277,6 +277,16 @@ func TestRememberCheckpointSkipsRescanWhenNothingChanged(t *testing.T) {
 	if n := f.gitCallsSince(calls, "ls-tree"); n != 0 {
 		t.Fatalf("unchanged state rescanned the snapshot (%d ls-tree calls)", n)
 	}
+	// A fetched teammate checkpoint moves a remote-tracking aggregate tip the
+	// snapshot reader consults, so the next pass scans again.
+	f.runner.responses[fakeCommandKey("git", "rev-parse", "--verify", "refs/remotes/origin/entire/checkpoints/v1")] = fakeCommandResponse{stdout: "fetched-tip\n"}
+	calls = len(f.runner.calls)
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	if f.gitCallsSince(calls, "ls-tree") == 0 {
+		t.Fatal("fetched remote-tracking checkpoint ref must rescan")
+	}
 	// A new capture changes the ref listing, so the next pass scans again.
 	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)%00%(objectname)", checkpointRefPrefix)] = fakeCommandResponse{stdout: checkpointRefPrefix + "01/" + entityFixtureCkptA + "\x00aaaa\n" + checkpointRefPrefix + "03/" + entityFixtureCkptB + "\x00bbbb\n"}
 	calls = len(f.runner.calls)
