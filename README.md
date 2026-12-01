@@ -217,16 +217,18 @@ is rejected.
 caller-session resolver. It accepts only caller identity, not the most recent
 session in a worktree. Manual notes without a captured session remain valid.
 
-Before hosted sync, Brain checks local checkpoint transcripts for successful
-`remember` results from each memory's recorded session. It uses the shared
-transcript parser for native and compact formats. Matching checkpoints add source
-anchors without replacing existing anchors. Later sync uploads the added links,
-even when the memory was uploaded before checkpoint capture.
+Before hosted sync, Brain links authored memories to checkpoints by capture
+time: when the memory's recorded session has a captured checkpoint at or after
+the memory's creation, that checkpoint is added as a source anchor, without
+replacing existing anchors. Later sync uploads the added links, even when the
+memory was uploaded before checkpoint capture. The anchor can name a later
+checkpoint of the same session; every checkpoint carries the session's full
+transcript, so the creation conversation stays retrievable. The rule reads no
+transcripts, so script wrappers and subagent shells link the same way.
 
-Automatic checkpoint linking currently recognizes direct `entire brain remember`
-and `entire-brain remember` shell calls, with text or JSON output. Missing or
-unreadable sources, script-wrapped calls, and separate subagent task transcripts
-remain unlinked. Brain does not infer their origin from the upload trigger.
+A memory stays pending while its session has no captured checkpoint at or
+after creation, and sync reports the pending count. Brain never infers origin
+from the upload trigger, worktree recency, or an earlier checkpoint.
 Historical memories without session links need separate provenance repair.
 
 `verify` can report manually entered memories as `unverifiable-here` when their
