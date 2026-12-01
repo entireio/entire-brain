@@ -38,6 +38,9 @@ func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 			if got := records[0].Provenance[0]; got.SessionID != want || got.CheckpointID != "" {
 				t.Fatalf("anchor=%+v want session=%q and no previous checkpoint", got, want)
 			}
+			if got := records[0].Provenance[0]; got.SessionID != "" && !got.AddedAt.Equal(fixture.opts.Now()) {
+				t.Fatalf("session anchor AddedAt=%v want %v", got.AddedAt, fixture.opts.Now())
+			}
 		})
 	}
 }
@@ -84,11 +87,11 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 				_, err := execute(t, newMemoryPushWorkCommand(f.opts), "--branch", branch)
 				return err
 			}
-			var stderr string
+			var syncOut string
 			if mode == "checkpoint" {
 				f.run(t, "memory", "notify", "--event", "checkpoint", "--session", "upload-trigger-session", "--branch", "main")
 			} else {
-				_, stderr = f.run(t, "memories", "sync")
+				syncOut, _ = f.run(t, "memories", "sync")
 			}
 			for _, rec := range []factmerge.Record{original, equal} {
 				got := fake.items[fake.index[rec.ID]].Record
@@ -104,8 +107,8 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 					t.Fatalf("unrelated memory linked: %q %+v", rec.Text, fake.items[fake.index[rec.ID]].Record.Provenance)
 				}
 			}
-			if mode == "manual" && !strings.Contains(stderr, "awaiting checkpoint capture: 2") {
-				t.Fatalf("pending provenance not reported, stderr=%q", stderr)
+			if mode == "manual" && !strings.Contains(syncOut, "without checkpoint links: 2") {
+				t.Fatalf("pending provenance not reported, stdout=%q", syncOut)
 			}
 			// A repeated pass adds nothing and a repeated push uploads nothing.
 			if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
@@ -160,6 +163,29 @@ func TestRememberCheckpointPartialSessionLinks(t *testing.T) {
 	}
 	if !reflect.DeepEqual(again[0].Provenance, want) {
 		t.Fatalf("second pass changed links: %+v", again[0].Provenance)
+	}
+}
+
+func TestRememberCheckpointRespectsAnchorAddedAt(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	f.writeLocalCheckpoints(t)
+	scriptCheckpointLinking(f)
+	// Re-remembered in this session after checkpoint B's capture: B predates
+	// the remember, so it is not evidence of it and must not be linked.
+	rec := hostedSyncAnchoredFact("A memory re-remembered after capture", entityFixtureCaptureB.Add(-2*time.Hour),
+		factmerge.Anchor{SessionID: entityFixtureSession, AddedAt: entityFixtureCaptureB.Add(time.Hour)})
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := factstore.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored[0].Provenance, rec.Provenance) {
+		t.Fatalf("linked a checkpoint captured before the anchor was added: %+v", stored[0].Provenance)
 	}
 }
 

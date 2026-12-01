@@ -164,7 +164,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	srv := &factsync.HTTPServer{BaseURL: target.baseURL, Token: target.token, Version: opts.Version}
 	backendLabel := "hosted (" + strings.TrimRight(target.baseURL, "/") + ")"
 
-	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+	pendingProvenance := prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
 	counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID)
 	if skipped > 0 {
@@ -214,6 +214,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 			"feed_facts":            total,
 			"feed_kept":             kept,
 			"global_not_synced":     globalLocal,
+			"provenance_pending":    pendingProvenance,
 		}
 		if globalErr != nil {
 			payload["global_not_synced"] = nil
@@ -227,6 +228,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	if globalLocal > 0 {
 		fmt.Fprintf(out, "not synced: %d global memory(ies); %s\n", globalLocal, globalFactsStayLocalNote())
 	}
+	reportPendingProvenance(out, pendingProvenance)
 	return nil
 }
 

@@ -212,6 +212,9 @@ func RunRemember(ctx context.Context, cmd *cobra.Command, cfg Config, rememberOp
 	// repository's session into every repository's recall.
 	if !global {
 		anchor.SessionID = resolveRememberSession(ctx, cfg.Options, repoDir, rememberOpts)
+		if anchor.SessionID != "" {
+			anchor.AddedAt = now
+		}
 		if commit, ok := rememberAnchorCommit(ctx, cfg.Options, repoDir, branch, strings.TrimSpace(rememberOpts.Branch) != ""); ok {
 			anchor.Commit = commit
 		}

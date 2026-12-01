@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
@@ -16,31 +17,50 @@ import (
 
 // Complete source links before either manual or event-driven upload. An upload
 // can contain several sessions; its trigger is not the source of every record.
-func prepareAuthoredProvenance(ctx context.Context, errW io.Writer, opts Options, repoDir, brainDir string) {
+//
+// Returns how many authored records still lack a checkpoint link. The count can
+// include teammates' pulled memories whose sessions were captured on another
+// machine and may never appear here; the caller decides how to report it.
+func prepareAuthoredProvenance(ctx context.Context, errW io.Writer, opts Options, repoDir, brainDir string) int {
 	if err := linkRememberedCheckpoints(ctx, opts, repoDir, brainDir); err != nil {
 		fmt.Fprintf(errW, "memory source links pending: %v\n", err)
 	}
+	pending := 0
 	if records, err := factstore.Load(brainDir); err == nil {
-		pending := 0
 		for _, record := range records {
 			if len(pendingRememberSessions(record)) > 0 {
 				pending++
 			}
 		}
-		if pending > 0 {
-			fmt.Fprintf(errW, "authored memories awaiting checkpoint capture: %d\n", pending)
-		}
+	}
+	return pending
+}
+
+func reportPendingProvenance(w io.Writer, pending int) {
+	if pending > 0 {
+		fmt.Fprintf(w, "authored memories without checkpoint links: %d (capture pending or on another machine)\n", pending)
 	}
 }
 
-func pendingRememberSessions(record factmerge.Record) map[string]bool {
-	pending := map[string]bool{}
+// pendingRememberSessions maps each checkpoint-less session anchor of an
+// authored record to its capture-time floor: the anchor's AddedAt, or the
+// record's CreatedAt for anchors written before AddedAt existed. A checkpoint
+// captured before the floor predates the remember and is never evidence of it.
+func pendingRememberSessions(record factmerge.Record) map[string]time.Time {
+	pending := map[string]time.Time{}
 	if record.Origin != factstore.OriginAuthored || record.Status != factmerge.StatusActive {
 		return pending
 	}
 	for _, anchor := range record.Provenance {
-		if anchor.SessionID != "" {
-			pending[anchor.SessionID] = true
+		if anchor.SessionID == "" {
+			continue
+		}
+		floor := anchor.AddedAt
+		if floor.IsZero() {
+			floor = record.CreatedAt
+		}
+		if current, ok := pending[anchor.SessionID]; !ok || floor.Before(current) {
+			pending[anchor.SessionID] = floor
 		}
 	}
 	for _, anchor := range record.Provenance {
@@ -65,6 +85,10 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	if err != nil {
 		return err
 	}
+	// ponytail: any pending session — including a teammate's pulled memory whose
+	// session was captured on another machine — loads the local checkpoint
+	// snapshot on every sync. If that gets hot, cache a per-generation no-match
+	// marker instead of rescanning.
 	sessions := map[string]bool{}
 	for _, record := range records {
 		for session := range pendingRememberSessions(record) {
@@ -93,6 +117,9 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 			selected = append(selected, session)
 		}
 	}
+	if len(selected) == 0 {
+		return nil
+	}
 	sort.Slice(selected, func(i, j int) bool {
 		if selected[i].CheckpointID != selected[j].CheckpointID {
 			return selected[i].CheckpointID < selected[j].CheckpointID
@@ -103,10 +130,8 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	resolver := newCheckpointCommitResolver(ctx, opts, repoDir)
 	for _, session := range selected {
 		for _, record := range records {
-			if !pendingRememberSessions(record)[session.SessionID] {
-				continue
-			}
-			if session.CreatedAt.Before(record.CreatedAt) {
+			floor, pending := pendingRememberSessions(record)[session.SessionID]
+			if !pending || session.CreatedAt.Before(floor) {
 				continue
 			}
 			additions[record.ID] = append(additions[record.ID], factmerge.Anchor{
@@ -139,7 +164,7 @@ func saveRememberedCheckpoints(ctx context.Context, opts Options, brainDir strin
 			}
 			pending := pendingRememberSessions(*record)
 			for _, anchor := range additions[record.ID] {
-				if !pending[anchor.SessionID] {
+				if _, ok := pending[anchor.SessionID]; !ok {
 					continue
 				}
 				record.Provenance = append(record.Provenance, anchor)

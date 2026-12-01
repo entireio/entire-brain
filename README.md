@@ -218,16 +218,17 @@ caller-session resolver. It accepts only caller identity, not the most recent
 session in a worktree. Manual notes without a captured session remain valid.
 
 Before hosted sync, Brain links authored memories to checkpoints by capture
-time: when the memory's recorded session has a captured checkpoint at or after
-the memory's creation, that checkpoint is added as a source anchor, without
-replacing existing anchors. Later sync uploads the added links, even when the
+time: when a recorded session has a captured checkpoint at or after the
+`remember` call that added that session, the checkpoint is added as a source
+anchor, without replacing existing anchors. Later sync uploads the added links, even when the
 memory was uploaded before checkpoint capture. The anchor can name a later
 checkpoint of the same session; every checkpoint carries the session's full
 transcript, so the creation conversation stays retrievable. The rule reads no
 transcripts, so script wrappers and subagent shells link the same way.
 
-A memory stays pending while its session has no captured checkpoint at or
-after creation, and sync reports the pending count. Brain never infers origin
+A memory stays pending while its session has no qualifying captured
+checkpoint, and sync reports the pending count (which can include teammates'
+memories whose sessions were captured on another machine). Brain never infers origin
 from the upload trigger, worktree recency, or an earlier checkpoint.
 Historical memories without session links need separate provenance repair.
 

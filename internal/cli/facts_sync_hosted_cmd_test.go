@@ -267,6 +267,9 @@ func TestMemoriesSyncReportsGlobalMemoriesItLeavesOnThisMachine(t *testing.T) {
 	if got := payload["global_not_synced"]; got != float64(1) {
 		t.Fatalf("global_not_synced = %v, want 1 (one active global memory, one retracted)\n%s", got, jsonOut)
 	}
+	if got := payload["provenance_pending"]; got != float64(1) {
+		t.Fatalf("provenance_pending = %v, want 1 (localFact's session has no checkpoint link)\n%s", got, jsonOut)
+	}
 	if !fake.has(localFact.ID) {
 		t.Fatal("the repository's own memory must still upload")
 	}
