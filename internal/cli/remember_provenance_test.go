@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -10,13 +9,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/entireio/cli/transcript"
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/command/facts"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	"github.com/entireio/entire-brain/internal/factsync"
 )
+
+// entityFixtureCaptureB mirrors writeLocalCheckpoints: checkpoint B of
+// entityFixtureSession is captured at this instant.
+var entityFixtureCaptureB = time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
 
 func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 	for _, resolution := range []string{"caller-env", "ancestry", "worktree", "other-worktree", "caller-ambiguous", "", "future-resolution"} {
@@ -40,96 +42,26 @@ func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 	}
 }
 
-func rememberTranscript(t *testing.T, command, output, status string) []byte {
-	t.Helper()
-	data, err := json.Marshal(map[string]any{"v": 1, "type": "assistant", "agent": "claude-code", "id": "turn1", "content": []any{map[string]any{"type": "tool_use", "id": "call1", "name": "Bash", "input": map[string]any{"command": command}, "result": map[string]any{"output": output, "status": status}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func TestRememberCheckpointRequiresCreationResult(t *testing.T) {
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	record := hostedSyncTestFact("Keep all source conditions.", now)
-	record.Origin = factstore.OriginAuthored
-	record.Provenance = []factmerge.Anchor{{SessionID: "s1"}}
-	saved, _ := json.MarshalIndent(record, "", "  ")
-	plain := fmt.Sprintf("remembered %s [%s] %s on %s\n", record.ID, factstore.KindOrInferred(record), strings.Join(record.Paths, ","), record.Branch)
-	for _, tc := range []struct {
-		name, command, output, status string
-		want                          bool
-	}{
-		{"json", "entire brain remember --json 'Keep all source conditions.'", string(saved), "success", true},
-		{"text", "/tmp/entire-brain remember 'Keep all source conditions.'", plain, "success", true},
-		{"shell envelope", "entire brain remember --json 'Keep all source conditions.'", "Process exited with code 0\nOutput:\n" + string(saved), "success", true},
-		{"failed tool", "entire brain remember 'Keep all source conditions.'", plain, "error", false},
-		{"recall output", "entire brain get " + record.ID, string(saved), "success", false},
-		{"quoted command", "echo entire brain remember", plain, "success", false},
-		{"other memory", "entire brain remember other", "remembered fact:other [decision] architecture.data.flow on main", "success", false},
-		{"missing output", "entire brain remember x", "", "success", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			lines, err := transcript.Parse(rememberTranscript(t, tc.command, tc.output, tc.status), transcript.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := transcriptRemembersRecord(lines, record, "s1"); got != tc.want {
-				t.Fatalf("match=%v want %v", got, tc.want)
-			}
-		})
-	}
-	for _, agent := range []string{"claude-code", "codex", "pi"} {
-		t.Run(agent, func(t *testing.T) {
-			command := "entire brain remember --json 'Keep all source conditions.'"
-			var raw string
-			switch agent {
-			case "claude-code":
-				input, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "call1", "name": "Bash", "input": map[string]any{"command": command}}}}})
-				result, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "call1", "content": string(saved)}}}})
-				raw = string(input) + "\n" + string(result)
-			case "codex":
-				args, _ := json.Marshal(map[string]string{"cmd": command})
-				input, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call1", "arguments": string(args)}})
-				result, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "call_id": "call1", "output": string(saved)}})
-				raw = `{"type":"session_meta","payload":{"id":"s1"}}` + "\n" + string(input) + "\n" + string(result)
-			case "pi":
-				input, _ := json.Marshal(map[string]any{"type": "message", "id": "m1", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call1", "name": "bash", "arguments": map[string]any{"command": command}}}}})
-				result, _ := json.Marshal(map[string]any{"type": "message", "id": "m2", "message": map[string]any{"role": "toolResult", "toolCallId": "call1", "toolName": "bash", "isError": false, "content": []any{map[string]any{"type": "text", "text": string(saved)}}}})
-				raw = `{"type":"session","id":"s1","version":3}` + "\n" + string(input) + "\n" + string(result)
-			}
-			lines, err := transcript.Parse([]byte(raw), transcript.Options{Agent: agent})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !transcriptRemembersRecord(lines, record, "s1") {
-				t.Fatalf("native %s source not recognized: %+v", agent, lines)
-			}
-		})
-	}
+// scriptCheckpointLinking gives the fixture everything linking needs beyond
+// writeLocalCheckpoints: the snapshot discovery commands and the resolver's
+// checkpoint-to-commit mapping for checkpoint B on main.
+func scriptCheckpointLinking(f *entityIndexFixture) {
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
+	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
+	f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\x002026-07-02T10:00:00Z\x00Entire-Checkpoint: " + entityFixtureCkptB + "\x1e"}
+	f.runner.responses[fakeCommandKey("git", "rev-list", "main")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\n"}
 }
 
 func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 	for _, mode := range []string{"checkpoint", "manual"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv(facts.RememberSessionEnv, "")
 			f := newEntityIndexFixture(t)
-			f.runner.responses[fakeCommandKey("entire", "session", "current", "--json")] = fakeCommandResponse{stdout: `{"session_id":"session-abc","resolution":"ancestry"}`}
-			output, _ := f.run(t, "remember", "--json", "--path", "architecture.data.flow", "Remembered memories retain their origin.")
-			var original factmerge.Record
-			if err := json.Unmarshal([]byte(output), &original); err != nil {
-				t.Fatal(err)
-			}
-			if original.Provenance[0].SessionID != entityFixtureSession {
-				t.Fatalf("no caller session: %+v", original.Provenance)
-			}
-			other := hostedSyncTestFact("Another session's pending memory", f.opts.Now())
-			other.Origin = factstore.OriginAuthored
-			other.Provenance = []factmerge.Anchor{{SessionID: "other-session"}}
-			noSession := hostedSyncTestFact("A terminal note without a session", f.opts.Now())
-			noSession.Origin = factstore.OriginAuthored
-			noSession.Provenance = []factmerge.Anchor{{Commit: entityFixtureCommitA}}
-			if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{original, other, noSession}); err != nil {
+			original := hostedSyncAnchoredFact("A memory created before capture", entityFixtureCaptureB.Add(-time.Hour), factmerge.Anchor{SessionID: entityFixtureSession})
+			equal := hostedSyncAnchoredFact("A memory created at the capture instant", entityFixtureCaptureB, factmerge.Anchor{SessionID: entityFixtureSession})
+			late := hostedSyncAnchoredFact("A memory created after every capture", f.opts.Now(), factmerge.Anchor{SessionID: entityFixtureSession})
+			other := hostedSyncAnchoredFact("Another session's pending memory", entityFixtureCaptureB.Add(-time.Hour), factmerge.Anchor{SessionID: "other-session"})
+			noSession := hostedSyncAnchoredFact("A terminal note without a session", f.opts.Now(), factmerge.Anchor{Commit: entityFixtureCommitA})
+			if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{original, equal, late, other, noSession}); err != nil {
 				t.Fatal(err)
 			}
 			fake := &hostedFake{}
@@ -140,24 +72,7 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.writeLocalCheckpoints(t)
-			f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
-			f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
-			sourcePath := checkpointPath(entityFixtureCkptB) + "/0/" + v1TranscriptFileName
-			if mode == "manual" {
-				root := checkpointPath(entityFixtureCkptB)
-				sourcePath = root + "/0/transcript.jsonl"
-				treeKey := fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef)
-				tree := f.runner.responses[treeKey]
-				tree.stdout += sourcePath + "\n"
-				f.runner.responses[treeKey] = tree
-				f.runner.responses[fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/metadata.json")] = fakeCommandResponse{stdout: `{"branch":"main","sessions":[{"metadata":"` + root + `/0/metadata.json","transcript":"` + root + `/0/full.jsonl","compact_transcript":"` + sourcePath + `"}]}`}
-				f.runner.responses[fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/0/full.jsonl")] = fakeCommandResponse{err: errors.New("raw source unavailable; compact source must be used")}
-			}
-			sourceKey := fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+sourcePath)
-			source := rememberTranscript(t, "entire brain remember --json 'Remembered memories retain their origin.'", output, "success")
-			f.runner.responses[sourceKey] = fakeCommandResponse{stdout: string(source)}
-			f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\x002026-07-02T10:00:00Z\x00Entire-Checkpoint: " + entityFixtureCkptB + "\x1e"}
-			f.runner.responses[fakeCommandKey("git", "rev-list", "main")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\n"}
+			scriptCheckpointLinking(f)
 			if err := brainstore.WriteHostedRepoBinding(f.storage.BrainDir, brainstore.HostedRepoBinding{RepoID: "repo1", BaseURL: server.URL}); err != nil {
 				t.Fatal(err)
 			}
@@ -169,30 +84,40 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 				_, err := execute(t, newMemoryPushWorkCommand(f.opts), "--branch", branch)
 				return err
 			}
+			var stderr string
 			if mode == "checkpoint" {
 				f.run(t, "memory", "notify", "--event", "checkpoint", "--session", "upload-trigger-session", "--branch", "main")
 			} else {
-				f.run(t, "memories", "sync")
+				_, stderr = f.run(t, "memories", "sync")
 			}
-			got := fake.items[fake.index[original.ID]].Record
-			if len(got.Provenance) != 2 || got.Provenance[1].CheckpointID != entityFixtureCkptB || got.Provenance[1].SessionID != entityFixtureSession || got.Provenance[1].Commit != entityFixtureCommitB {
-				t.Fatalf("uploaded links=%+v", got.Provenance)
-			}
-			if !reflect.DeepEqual(got.Provenance[0], original.Provenance[0]) {
-				t.Fatal("original anchor changed")
-			}
-			for _, rec := range []factmerge.Record{other, noSession} {
-				if !reflect.DeepEqual(fake.items[fake.index[rec.ID]].Record.Provenance, rec.Provenance) {
-					t.Fatal("unrelated memory linked")
+			for _, rec := range []factmerge.Record{original, equal} {
+				got := fake.items[fake.index[rec.ID]].Record
+				if len(got.Provenance) != 2 || got.Provenance[1].CheckpointID != entityFixtureCkptB || got.Provenance[1].SessionID != entityFixtureSession || got.Provenance[1].Commit != entityFixtureCommitB {
+					t.Fatalf("uploaded links for %q = %+v", rec.Text, got.Provenance)
+				}
+				if !reflect.DeepEqual(got.Provenance[0], rec.Provenance[0]) {
+					t.Fatal("original anchor changed")
 				}
 			}
-			calls := len(f.runner.calls)
+			for _, rec := range []factmerge.Record{late, other, noSession} {
+				if !reflect.DeepEqual(fake.items[fake.index[rec.ID]].Record.Provenance, rec.Provenance) {
+					t.Fatalf("unrelated memory linked: %q %+v", rec.Text, fake.items[fake.index[rec.ID]].Record.Provenance)
+				}
+			}
+			if mode == "manual" && !strings.Contains(stderr, "awaiting checkpoint capture: 2") {
+				t.Fatalf("pending provenance not reported, stderr=%q", stderr)
+			}
+			// A repeated pass adds nothing and a repeated push uploads nothing.
 			if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
 				t.Fatal(err)
 			}
-			for _, call := range f.runner.calls[calls:] {
-				if call.name == "git" && strings.Contains(strings.Join(call.args, " "), "full.jsonl") {
-					t.Fatal("already linked source read again")
+			stored, err := factstore.Load(f.storage.BrainDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range stored {
+				if len(rec.Provenance) > 2 {
+					t.Fatalf("duplicate links: %q %+v", rec.Text, rec.Provenance)
 				}
 			}
 			if _, _, err := pushHostedFacts(context.Background(), f.storage, client, "repo1"); err != nil {
@@ -202,6 +127,39 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 				t.Fatalf("repeated upload not idempotent: %d", fake.upsertCount())
 			}
 		})
+	}
+}
+
+func TestRememberCheckpointPartialSessionLinks(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	f.writeLocalCheckpoints(t)
+	scriptCheckpointLinking(f)
+	rec := hostedSyncAnchoredFact("A memory remembered in two sessions", entityFixtureCaptureB.Add(-time.Hour),
+		factmerge.Anchor{SessionID: entityFixtureSession},
+		factmerge.Anchor{SessionID: "elsewhere", CheckpointID: "cp-x"})
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := factstore.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(rec.Provenance, factmerge.Anchor{SessionID: entityFixtureSession, CheckpointID: entityFixtureCkptB, Commit: entityFixtureCommitB})
+	if !reflect.DeepEqual(stored[0].Provenance, want) {
+		t.Fatalf("links=%+v want %+v", stored[0].Provenance, want)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	again, err := factstore.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(again[0].Provenance, want) {
+		t.Fatalf("second pass changed links: %+v", again[0].Provenance)
 	}
 }
 
@@ -227,40 +185,26 @@ func TestRememberCheckpointDoesNotOverwriteConcurrentChange(t *testing.T) {
 	}
 }
 
-func TestRememberCheckpointLeavesUnavailableSourcePending(t *testing.T) {
-	for _, source := range []string{"missing", "malformed", "unrelated"} {
-		t.Run(source, func(t *testing.T) {
-			f := newEntityIndexFixture(t)
-			f.writeLocalCheckpoints(t)
-			f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
-			f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
-			rec := hostedSyncTestFact("A pending memory", f.opts.Now())
-			rec.Origin = factstore.OriginAuthored
-			rec.Provenance = []factmerge.Anchor{{SessionID: entityFixtureSession}}
-			if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec}); err != nil {
-				t.Fatal(err)
-			}
-			key := fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+checkpointPath(entityFixtureCkptB)+"/0/"+v1TranscriptFileName)
-			switch source {
-			case "missing":
-				f.runner.responses[key] = fakeCommandResponse{err: errors.New("missing blob")}
-			case "malformed":
-				f.runner.responses[key] = fakeCommandResponse{stdout: `{"v":1,"type":"assistant","agent":42,"content":[]}`}
-			case "unrelated":
-				f.runner.responses[key] = fakeCommandResponse{stdout: `{"v":1,"type":"user","content":"unrelated conversation"}`}
-			}
-			err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir)
-			if source == "missing" && err == nil {
-				t.Fatal("source failure not reported")
-			}
-			stored, loadErr := factstore.Load(f.storage.BrainDir)
-			if loadErr != nil {
-				t.Fatal(loadErr)
-			}
-			if !reflect.DeepEqual(stored, []factmerge.Record{rec}) {
-				t.Fatalf("invented source: %+v", stored)
-			}
-		})
+func TestRememberCheckpointUnavailableSnapshotStaysPending(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	// No local checkpoint store at all: the catalog is empty, the snapshot is
+	// unavailable, and linking must wait without failing the sync.
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
+	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
+	f.runner.responses[fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef)] = fakeCommandResponse{err: stubExitError{code: 128}}
+	rec := hostedSyncAnchoredFact("A pending memory", entityFixtureCaptureB.Add(-time.Hour), factmerge.Anchor{SessionID: entityFixtureSession})
+	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRememberedCheckpoints(context.Background(), f.opts, f.repoDir, f.storage.BrainDir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := factstore.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored, []factmerge.Record{rec}) {
+		t.Fatalf("invented link while unavailable: %+v", stored)
 	}
 }
 

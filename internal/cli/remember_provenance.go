@@ -2,16 +2,13 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strings"
 
-	"github.com/entireio/cli/transcript"
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
@@ -22,6 +19,17 @@ import (
 func prepareAuthoredProvenance(ctx context.Context, errW io.Writer, opts Options, repoDir, brainDir string) {
 	if err := linkRememberedCheckpoints(ctx, opts, repoDir, brainDir); err != nil {
 		fmt.Fprintf(errW, "memory source links pending: %v\n", err)
+	}
+	if records, err := factstore.Load(brainDir); err == nil {
+		pending := 0
+		for _, record := range records {
+			if len(pendingRememberSessions(record)) > 0 {
+				pending++
+			}
+		}
+		if pending > 0 {
+			fmt.Fprintf(errW, "authored memories awaiting checkpoint capture: %d\n", pending)
+		}
 	}
 }
 
@@ -43,6 +51,15 @@ func pendingRememberSessions(record factmerge.Record) map[string]bool {
 	return pending
 }
 
+// linkRememberedCheckpoints attaches a checkpoint anchor to each authored
+// record whose session anchor is still checkpoint-less.
+//
+// The rule is capture time, not transcript content: a checkpoint captured at
+// or after the record's creation contains the creation conversation, because
+// a capture writes the session's transcript up to that moment and every
+// checkpoint of a session carries the full transcript (entireio/cli,
+// `entire checkpoint delete --help`). A capture before creation cannot, so it
+// is never used; the record stays pending until a qualifying capture exists.
 func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brainDir string) error {
 	records, err := factstore.Load(brainDir)
 	if err != nil {
@@ -68,7 +85,6 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 		return err
 	}
 	defer snapshot.Cleanup()
-	snapshot.ReadPinned = true
 	// Only current snapshots for sessions with pending authored links. Historical
 	// recovery is separate; do not scan every past checkpoint on each upload.
 	selected := make([]selectedSession, 0, len(sessions))
@@ -85,27 +101,12 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	})
 	additions := map[string][]factmerge.Anchor{}
 	resolver := newCheckpointCommitResolver(ctx, opts, repoDir)
-	var sourceErrors []error
 	for _, session := range selected {
-		sourcePath := session.SourceTranscriptPath
-		if session.CompactTranscriptPath != "" {
-			sourcePath = session.CompactTranscriptPath
-		}
-		data, readErr := readSnapshotTranscriptFromSource(ctx, opts.Runner, snapshot, session.SourceKey, sourcePath)
-		if readErr != nil {
-			sourceErrors = append(sourceErrors, fmt.Errorf("checkpoint %s session %s: %w", session.CheckpointID, session.SessionID, readErr))
-			continue
-		}
-		lines, parseErr := transcript.Parse(data, transcript.Options{Agent: session.Agent})
-		if parseErr != nil {
-			sourceErrors = append(sourceErrors, fmt.Errorf("checkpoint %s session %s: %w", session.CheckpointID, session.SessionID, parseErr))
-			continue
-		}
 		for _, record := range records {
 			if !pendingRememberSessions(record)[session.SessionID] {
 				continue
 			}
-			if !transcriptRemembersRecord(lines, record, session.SessionID) {
+			if session.CreatedAt.Before(record.CreatedAt) {
 				continue
 			}
 			additions[record.ID] = append(additions[record.ID], factmerge.Anchor{
@@ -114,72 +115,10 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 			})
 		}
 	}
-	if len(additions) > 0 {
-		sourceErrors = append(sourceErrors, saveRememberedCheckpoints(ctx, opts, brainDir, records, additions))
+	if len(additions) == 0 {
+		return nil
 	}
-	return errors.Join(sourceErrors...)
-}
-
-// The shared transcript parser pairs native/compact tool calls with their
-// results. A mention in user/assistant prose is never a creation receipt.
-func transcriptRemembersRecord(lines []transcript.Line, record factmerge.Record, sessionID string) bool {
-	for _, line := range lines {
-		if line.Type != transcript.TypeAssistant {
-			continue
-		}
-		for _, use := range etfToolUses(&line) {
-			if use.status != transcript.ToolStatusSuccess {
-				continue
-			}
-			command := shellCommandFromInput(use.name, use.input)
-			if !isRememberCommand(command) {
-				continue
-			}
-			expected := fmt.Sprintf("remembered %s [%s] %s on %s", record.ID, factstore.KindOrInferred(record), strings.Join(record.Paths, ","), record.Branch)
-			for _, outputLine := range strings.Split(use.output, "\n") {
-				if strings.TrimSpace(outputLine) == expected {
-					return true
-				}
-			}
-			// Shell tools can wrap stdout in a status envelope. Decode from a JSON
-			// object boundary and verify the complete record, not an id substring.
-			for offset := 0; offset < len(use.output); {
-				start := strings.IndexByte(use.output[offset:], '{')
-				if start < 0 {
-					break
-				}
-				offset += start
-				var saved factmerge.Record
-				err := json.NewDecoder(strings.NewReader(use.output[offset:])).Decode(&saved)
-				if err == nil && saved.ID == record.ID && saved.Text == record.Text && saved.Origin == factstore.OriginAuthored && saved.CreatedAt.Equal(record.CreatedAt) {
-					for _, anchor := range saved.Provenance {
-						if anchor.SessionID == sessionID {
-							return true
-						}
-					}
-				}
-				offset++
-			}
-		}
-	}
-	return false
-}
-
-// Accept direct CLI calls, including an absolute executable path. Shell scripts
-// and wrappers remain unlinked when their execution cannot be established.
-func isRememberCommand(command string) bool {
-	fields := strings.Fields(command)
-	if len(fields) < 2 {
-		return false
-	}
-	switch commandBasename(fields[0]) {
-	case "entire":
-		return len(fields) >= 3 && fields[1] == "brain" && fields[2] == "remember"
-	case "entire-brain":
-		return fields[1] == "remember"
-	default:
-		return false
-	}
+	return saveRememberedCheckpoints(ctx, opts, brainDir, records, additions)
 }
 
 func saveRememberedCheckpoints(ctx context.Context, opts Options, brainDir string, observed []factmerge.Record, additions map[string][]factmerge.Anchor) error {
