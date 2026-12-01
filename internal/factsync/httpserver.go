@@ -152,10 +152,8 @@ func isTransientLocalDialError(err error) bool {
 // Returning an error (rather than a string) is deliberate: it forces every call site
 // to refuse BEFORE http.NewRequest exists, so a rejected id costs zero egress.
 //
-// The /brain segment is the gateway's published prefix for the brainstore
-// surface. Gateways keep routing the previous bare /api/v1/repos/{id}/brain/*
-// paths as a transitional, unpublished alias for clients released before the
-// move, so this client version must only ship once gateways publish /brain.
+// The /brain segment is the gateway's published brainstore prefix; the
+// rollout contract is the file-level note in perfact.go.
 func repoBasePath(repoID string) (string, error) {
 	if err := repoid.Validate(repoID); err != nil {
 		return "", fmt.Errorf("factsync: %w", err)

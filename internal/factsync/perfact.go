@@ -17,7 +17,8 @@ import (
 // upsert and repo-wide delta feed, published by the cell gateway under
 // /api/v1/brain/repos/{id}/brain/*. The pre-prefix bare namespace
 // (/api/v1/repos/{id}/brain/*) stays routable on the gateway as a
-// transitional alias for clients released before the move.
+// transitional alias for clients released before the move, so do not cut a
+// release from this package until every gateway publishes /brain.
 
 // ErrInvalidPageToken is returned when the feed rejects the stored cursor
 // (400 with a token sent) — the server's keyset epoch moved. The caller
