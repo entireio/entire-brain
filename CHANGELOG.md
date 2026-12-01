@@ -13,7 +13,34 @@ All notable changes to `entire-brain` are recorded here. The format follows
   already skip that sweep; an external scheduler had no way to ask for the
   same (#568).
 
+### Fixed
+
+- `memories sync --branch NAME` now syncs that branch. Before, the flag only
+  changed the branch named in the output: the pull still judged teammate
+  memories against the checkout's HEAD, so a worker syncing a branch it had
+  not checked out adopted the wrong set. The branch is resolved to its commit
+  before the token mint or any upload, and a name with no local branch fails
+  instead of falling back to HEAD. A plain `memories sync` is unchanged (#568).
+
+## [0.6.0] - 2026-11-29
+
+### Added
+
+- Windows support. Releases ship a `windows/amd64` binary that the release
+  workflow tests and smoke-runs before publishing (`windows/arm64` is
+  cross-compiled only). A standalone `entire-brain.exe` now resolves its data
+  directory the way the host CLI does on Windows (`%LOCALAPPDATA%`, not XDG),
+  so both see the same store; detached background work survives closing the
+  terminal; shell scripts and Go sources are pinned to LF so a Windows clone
+  builds and runs. `docs/limits.md` records the `core.longpaths` clone
+  requirement and the path-length ceiling.
+
 ### Changed
+
+- The in-repo trail runner definitions (`.entire/runners/*.json`) are removed.
+  Review and monitoring on new entire-brain Changes come from the entireio
+  project-level agents, which already covered the same ground, so the in-repo
+  runners only duplicated reviews (#662).
 
 - Dead-code sweep (COR-2317). Removed: the retired semantic-relevance
   calibration, the experimental compact brief serializers (no CLI flag ever
@@ -145,13 +172,42 @@ All notable changes to `entire-brain` are recorded here. The format follows
   paths. The error names the rejected path and the rule: `category.subcategory.type`,
   lowercase letters, digits and `_`, no hyphens. `remember --help` and the agent
   guide written by `setup` now state the rule too.
+- A transcript line over the 1 MiB read limit no longer drops the whole
+  session from history. The reader skips the oversized line and keeps the
+  completed exchanges around it; recall rejects saved ranges that cross a
+  skipped line, and raw inspect reports the skipped-line count and marks the
+  result partial. The history scan cache version moves, so every repo rescans
+  its history once on the first refresh after upgrading — slow on large
+  repos, and it restores sessions earlier versions dropped (#660).
+- Oversized Codex `compacted` and `event_msg/item_completed` records no
+  longer end a conversation exchange: these records are classified from a
+  bounded leading prefix, so the turns around them survive. Unknown record
+  types, oversized genuine requests, and ambiguous Claude records still end
+  exchanges (#663).
+- A transcript that fails to scan is retried only after its content or the
+  extractor changes, instead of on every delta build. `doctor` and the
+  foreground delta report the retained failures, and watch logs each failure
+  identity once instead of scheduling futile repairs (#661).
+- A `.brainignore` that starts with a UTF-8 byte-order mark now parses. A BOM
+  is what PowerShell's `Set-Content -Encoding utf8` writes, and it stuck to
+  the first pattern, which then matched nothing — the path the file asked to
+  keep out of the index was indexed silently.
+- Merging a hook into `.claude/settings.json` no longer HTML-escapes the file:
+  `>` and `&` in existing hook commands came back as the JSON escapes
+  `\u003e` and `\u0026`. Setup runs stopped producing noisy diffs in a file
+  the merge promises to preserve.
+- The brief's precedent section checks transcript anchors with the same
+  symlink-rejecting containment guard as the package's other brain-relative
+  readers, so a synced anchor pointing through a symlink cannot read files
+  outside the brain directory. Pattern file refs also refuse `..` paths.
 
-- `memories sync --branch NAME` now syncs that branch. Before, the flag only
-  changed the branch named in the output: the pull still judged teammate
-  memories against the checkout's HEAD, so a worker syncing a branch it had
-  not checked out adopted the wrong set. The branch is resolved to its commit
-  before the token mint or any upload, and a name with no local branch fails
-  instead of falling back to HEAD. A plain `memories sync` is unchanged (#568).
+### Upgrade requirements
+
+- The first refresh after upgrading rescans the whole session history once
+  (the scan cache version moved, #660, #663). This is intended — it restores
+  sessions earlier versions dropped — but it is slow on large repositories.
+- `distill --confidence` is removed. A script that passes it gets an error.
+- Building from source needs Go 1.27.3 or newer.
 
 ## [0.5.1] - 2026-11-04
 
