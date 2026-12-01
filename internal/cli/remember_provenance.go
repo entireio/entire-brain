@@ -87,11 +87,18 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 	}
 	// ponytail: any pending session — including a teammate's pulled memory whose
 	// session was captured on another machine — loads the local checkpoint
-	// snapshot on every sync. If that gets hot, cache a per-generation no-match
-	// marker instead of rescanning.
+	// snapshot on every sync, and this path reads the metadata cache without
+	// persisting it, so uncached checkpoints re-read from git each time. If that
+	// gets hot, cache a per-generation no-match marker instead of rescanning.
+	pendingByID := map[string]map[string]time.Time{}
 	sessions := map[string]bool{}
 	for _, record := range records {
-		for session := range pendingRememberSessions(record) {
+		pending := pendingRememberSessions(record)
+		if len(pending) == 0 {
+			continue
+		}
+		pendingByID[record.ID] = pending
+		for session := range pending {
 			sessions[session] = true
 		}
 	}
@@ -126,13 +133,20 @@ func linkRememberedCheckpoints(ctx context.Context, opts Options, repoDir, brain
 		}
 		return selected[i].SessionID < selected[j].SessionID
 	})
+	// The resolver walks the whole git history, so build it only once a link is
+	// actually being made — a stuck pending session with an old checkpoint would
+	// otherwise pay for that walk on every sync.
+	var resolver *checkpointCommitResolver
+	resolverBuilt := false
 	additions := map[string][]factmerge.Anchor{}
-	resolver := newCheckpointCommitResolver(ctx, opts, repoDir)
 	for _, session := range selected {
 		for _, record := range records {
-			floor, pending := pendingRememberSessions(record)[session.SessionID]
+			floor, pending := pendingByID[record.ID][session.SessionID]
 			if !pending || session.CreatedAt.Before(floor) {
 				continue
+			}
+			if !resolverBuilt {
+				resolver, resolverBuilt = newCheckpointCommitResolver(ctx, opts, repoDir), true
 			}
 			additions[record.ID] = append(additions[record.ID], factmerge.Anchor{
 				SessionID: session.SessionID, CheckpointID: session.CheckpointID,

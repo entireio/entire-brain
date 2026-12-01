@@ -16,9 +16,16 @@ import (
 	"github.com/entireio/entire-brain/internal/factsync"
 )
 
-// entityFixtureCaptureB mirrors writeLocalCheckpoints: checkpoint B of
-// entityFixtureSession is captured at this instant.
-var entityFixtureCaptureB = time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
+// entityFixtureCaptureB is when writeLocalCheckpoints captures checkpoint B of
+// entityFixtureSession, taken from the fixture itself so the boundary tests
+// cannot drift from it.
+var entityFixtureCaptureB = func() time.Time {
+	captured, err := time.Parse(time.RFC3339, entityFixtureCommits[1].at)
+	if err != nil {
+		panic(err)
+	}
+	return captured
+}()
 
 func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 	for _, resolution := range []string{"caller-env", "ancestry", "worktree", "other-worktree", "caller-ambiguous", "", "future-resolution"} {
@@ -51,7 +58,7 @@ func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 func scriptCheckpointLinking(f *entityIndexFixture) {
 	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
 	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
-	f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\x002026-07-02T10:00:00Z\x00Entire-Checkpoint: " + entityFixtureCkptB + "\x1e"}
+	f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommits[1].sha + gitLogFieldSeparator + entityFixtureCommits[1].at + gitLogFieldSeparator + entityFixtureMessage(1) + gitLogRecordSeparator}
 	f.runner.responses[fakeCommandKey("git", "rev-list", "main")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\n"}
 }
 
@@ -215,8 +222,7 @@ func TestRememberCheckpointUnavailableSnapshotStaysPending(t *testing.T) {
 	f := newEntityIndexFixture(t)
 	// No local checkpoint store at all: the catalog is empty, the snapshot is
 	// unavailable, and linking must wait without failing the sync.
-	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
-	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
+	scriptCheckpointLinking(f)
 	f.runner.responses[fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef)] = fakeCommandResponse{err: stubExitError{code: 128}}
 	rec := hostedSyncAnchoredFact("A pending memory", entityFixtureCaptureB.Add(-time.Hour), factmerge.Anchor{SessionID: entityFixtureSession})
 	if err := factstore.Write(f.storage.BrainDir, []factmerge.Record{rec}); err != nil {
