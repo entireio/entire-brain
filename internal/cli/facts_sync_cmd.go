@@ -164,6 +164,8 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	srv := &factsync.HTTPServer{BaseURL: target.baseURL, Token: target.token, Version: opts.Version}
 	backendLabel := "hosted (" + strings.TrimRight(target.baseURL, "/") + ")"
 
+	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+
 	counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID)
 	if skipped > 0 {
 		fmt.Fprintf(errW, "warning: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
@@ -200,6 +202,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	if globalErr != nil {
 		fmt.Fprintf(errW, "warning: could not read the global memory store to count what stays on this machine: %v\n", globalErr)
 	}
+	pendingProvenance := countPendingProvenance(storage.BrainDir)
 
 	if syncOpts.jsonOut {
 		payload := map[string]any{
@@ -212,6 +215,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 			"feed_facts":            total,
 			"feed_kept":             kept,
 			"global_not_synced":     globalLocal,
+			"provenance_pending":    pendingProvenance,
 		}
 		if globalErr != nil {
 			payload["global_not_synced"] = nil
@@ -225,6 +229,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 	if globalLocal > 0 {
 		fmt.Fprintf(out, "not synced: %d global memory(ies); %s\n", globalLocal, globalFactsStayLocalNote())
 	}
+	reportPendingProvenance(out, pendingProvenance)
 	return nil
 }
 
