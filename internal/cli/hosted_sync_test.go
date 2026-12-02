@@ -23,11 +23,13 @@ import (
 	"github.com/entireio/entire-brain/internal/cli/internal/clitest"
 )
 
-// hostedFake is an in-memory brainstore speaking the per-fact wire:
-// POST …/brain/facts (identity-verified NDJSON batch, counts reply)
-// and GET …/brain/facts (insert-ordered keyset feed, index page tokens,
-// empty page terminal). Upserted records join the feed with the caller's
-// server-stamped attribution, like the real store.
+// hostedFake is an in-memory brainstore speaking the per-fact wire on the
+// flat gateway paths: POST …/repos/{id}/facts (identity-verified NDJSON
+// batch, counts reply) and GET …/repos/{id}/facts (insert-ordered keyset
+// feed, index page tokens, empty page terminal). A legacy inner-/brain
+// request shape gets a 404, so these tests keep the client flat (COR-2401).
+// Upserted records join the feed with the caller's server-stamped
+// attribution, like the real store.
 type hostedFake struct {
 	mu           sync.Mutex
 	items        []factsync.FeedItem
@@ -117,7 +119,7 @@ func newHostedFakeServer(t *testing.T, fake *hostedFake) *httptest.Server {
 			return
 		}
 		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/brain/facts"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/facts") && !strings.HasSuffix(r.URL.Path, "/brain/facts"):
 			fake.upsertCalls++
 			if fake.denyPush {
 				w.WriteHeader(http.StatusForbidden)
@@ -138,7 +140,7 @@ func newHostedFakeServer(t *testing.T, fake *hostedFake) *httptest.Server {
 				fake.put(factsync.FeedItem{Record: rec, CreatedBy: fake.callerBy, CreatedByHandle: fake.callerHandle, UpdatedAt: "2026-10-07T12:00:00.000Z"})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]int{"added": added, "changed": changed, "unchanged": 0})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/brain/facts"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/facts") && !strings.HasSuffix(r.URL.Path, "/brain/facts"):
 			if fake.denyFeed {
 				w.WriteHeader(http.StatusInternalServerError)
 				return

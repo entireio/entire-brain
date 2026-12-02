@@ -14,11 +14,13 @@ import (
 )
 
 // This file is the per-fact wire (COR-2126): brainstore's idempotent batch
-// upsert and repo-wide delta feed, published by the cell gateway under
-// /api/v1/brain/repos/{id}/brain/*. The pre-prefix bare namespace
-// (/api/v1/repos/{id}/brain/*) stays routable on the gateway as a
-// transitional alias for clients released before the move, so do not cut a
-// release from this package until every gateway publishes /brain.
+// upsert and repo-wide delta feed, published by the cell gateway under the
+// flat /api/v1/brain/repos/{id}/* namespace (COR-2401; live on every cell
+// 2026-12-02). The pre-prefix bare namespace (/api/v1/repos/{id}/brain/*)
+// stays routable on the gateway as a transitional alias for clients released
+// before the move; it drains via COR-2399 and the server's legacy twins are
+// deleted in COR-2407. Do not cut a release from this package until every
+// gateway publishes the flat paths.
 
 // ErrInvalidPageToken is returned when the feed rejects the stored cursor
 // (400 with a token sent) — the server's keyset epoch moved. The caller
@@ -57,21 +59,11 @@ type FeedPage struct {
 	NextPageToken *string    `json:"nextPageToken"`
 }
 
-// brainPath builds the per-fact route base on repoBasePath, the package's
-// single point where a repo id becomes part of a request target.
-func brainPath(repoID string) (string, error) {
-	base, err := repoBasePath(repoID)
-	if err != nil {
-		return "", err
-	}
-	return base + "/brain", nil
-}
-
 // UpsertFacts posts one NDJSON batch to the idempotent per-fact upsert. The
 // caller chunks to the server's batch cap and verifies identities first —
 // one bad record rejects the whole batch server-side.
 func (h *HTTPServer) UpsertFacts(ctx context.Context, repoID string, ndjson []byte) (UpsertCounts, error) {
-	base, err := brainPath(repoID)
+	base, err := repoBasePath(repoID)
 	if err != nil {
 		return UpsertCounts{}, err
 	}
@@ -103,7 +95,7 @@ func (h *HTTPServer) UpsertFacts(ctx context.Context, repoID string, ndjson []by
 // FactsFeedPage reads one page of the repo-wide delta feed. pageToken ""
 // starts from the beginning; pageSize is clamped server-side.
 func (h *HTTPServer) FactsFeedPage(ctx context.Context, repoID, pageToken string, pageSize int) (FeedPage, error) {
-	base, err := brainPath(repoID)
+	base, err := repoBasePath(repoID)
 	if err != nil {
 		return FeedPage{}, err
 	}

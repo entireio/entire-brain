@@ -142,9 +142,9 @@ func isTransientLocalDialError(err error) bool {
 // newRequest attaches the member's bearer token to it. Escaping does not achieve
 // that — "." and ".." are RFC 3986 unreserved, so url.PathEscape("..") == "..", and
 //
-//	/api/v1/brain/repos/../brain/facts
+//	/api/v1/brain/repos/../facts
 //
-// collapses at any normalizing hop to /api/v1/brain/brain/facts, a route the caller
+// collapses at any normalizing hop to /api/v1/brain/facts, a route the caller
 // never asked for. repoid.Validate states the rule instead; because it also requires
 // the id to equal its own escaped form, the id is concatenated raw here — PathEscape
 // would be a no-op and hiding the check behind it is what made this look safe before.

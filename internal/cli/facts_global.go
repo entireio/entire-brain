@@ -94,7 +94,7 @@ func describeFactScope(fact factRecord, globalIDs map[string]bool) string {
 
 // Global facts stay on the machine that recorded them.
 //
-// Hosted sync is repository-scoped: its wire is /api/v1/brain/repos/{id}/brain/facts,
+// Hosted sync is repository-scoped: its wire is /api/v1/brain/repos/{id}/facts,
 // and the store it pushes is the repository's. There is no account-scoped
 // hosted store for global facts to go to, and pushing them into a repository's
 // store instead would hand them to the whole team: they carry no anchor, and

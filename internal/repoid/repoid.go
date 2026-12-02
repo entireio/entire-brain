@@ -8,7 +8,7 @@
 // on them:
 //
 //	internal/factsync     the per-fact sync transport
-//	                      /brain/facts (upsert + feed)
+//	                      /facts (upsert + feed)
 //	internal/cli          manual hosted-target resolution (memories sync)
 //
 // They cannot share the rule through each other: internal/cli sits above the
@@ -40,17 +40,17 @@ var ErrInvalid = errors.New("invalid repo id")
 // unreserved characters, and "." is unreserved — so PathEscape(".") == "." and
 // PathEscape("..") == "..". A repo id of ".." therefore escapes to itself and yields
 //
-//	/api/v1/brain/repos/../brain/mcp
+//	/api/v1/brain/repos/../facts
 //
 // which any dot-segment-normalizing hop (net/http's ServeMux, nginx, a CDN, RFC 3986
-// §5.2.4 reference resolution) collapses to /api/v1/brain/brain/mcp — a different route,
+// §5.2.4 reference resolution) collapses to /api/v1/brain/facts — a different route,
 // reached with the caller's bearer token attached. The escape function cannot catch
 // this, and neither can a test that asserts the escape against itself.
 //
 // So this is a rule about the id, checked before the URL exists:
 //
 //  1. non-empty after trimming, so the segment cannot vanish and let the surrounding
-//     slashes fuse ("/api/v1/brain/repos//brain/mcp" -> "/api/v1/brain/repos/brain/mcp");
+//     slashes fuse ("/api/v1/brain/repos//facts" -> "/api/v1/brain/repos/facts");
 //  2. no leading/trailing whitespace, since a trimmed and an untrimmed id must not
 //     address the same repo;
 //  3. not "." or ".." or any all-dots run — the dot-segment family above;
