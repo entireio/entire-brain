@@ -4,12 +4,12 @@
 //
 // # Why this is a package and not a helper in one client
 //
-// Two packages build "/api/v1/brain/repos/{repoID}/…" targets and carry a bearer token
-// on them:
+// Two packages put a repo id on a bearer-carrying hosted request:
 //
-//	internal/factsync     the per-fact sync transport
-//	                      /facts (upsert + feed)
-//	internal/cli          manual hosted-target resolution (memories sync)
+//	internal/factsync     builds the "/api/v1/brain/repos/{repoID}/…" wire
+//	                      targets (facts upsert + feed)
+//	internal/cli          validates ids during manual hosted-target
+//	                      resolution (memories sync)
 //
 // They cannot share the rule through each other: internal/cli sits above the
 // transport, so putting it there is upside down.

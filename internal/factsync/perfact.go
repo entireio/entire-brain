@@ -63,13 +63,13 @@ type FeedPage struct {
 // caller chunks to the server's batch cap and verifies identities first —
 // one bad record rejects the whole batch server-side.
 func (h *HTTPServer) UpsertFacts(ctx context.Context, repoID string, ndjson []byte) (UpsertCounts, error) {
-	base, err := repoBasePath(repoID)
+	path, err := factsPath(repoID)
 	if err != nil {
 		return UpsertCounts{}, err
 	}
 	// POST on the facts collection is the batch upsert (COR-2212 replaced the
 	// facts:upsert colon path); requires a brainstore that serves it.
-	req, err := h.newRequest(ctx, http.MethodPost, base+"/facts", bytes.NewReader(ndjson))
+	req, err := h.newRequest(ctx, http.MethodPost, path, bytes.NewReader(ndjson))
 	if err != nil {
 		return UpsertCounts{}, err
 	}
@@ -95,7 +95,7 @@ func (h *HTTPServer) UpsertFacts(ctx context.Context, repoID string, ndjson []by
 // FactsFeedPage reads one page of the repo-wide delta feed. pageToken ""
 // starts from the beginning; pageSize is clamped server-side.
 func (h *HTTPServer) FactsFeedPage(ctx context.Context, repoID, pageToken string, pageSize int) (FeedPage, error) {
-	base, err := repoBasePath(repoID)
+	path, err := factsPath(repoID)
 	if err != nil {
 		return FeedPage{}, err
 	}
@@ -106,7 +106,6 @@ func (h *HTTPServer) FactsFeedPage(ctx context.Context, repoID, pageToken string
 	if pageSize > 0 {
 		query.Set("pageSize", strconv.Itoa(pageSize))
 	}
-	path := base + "/facts"
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}

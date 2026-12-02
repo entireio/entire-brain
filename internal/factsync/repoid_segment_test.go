@@ -143,8 +143,9 @@ func TestUpsertLandsOnTheIntendedPath(t *testing.T) {
 
 // TestFactsyncRepoIDCannotReachAnotherRoute is the end-to-end consequence, served by
 // a real http.ServeMux — which performs the dot-segment cleanup a bare handler does
-// not. Without the segment rule, repo id ".." lands outside the repos prefix on the
-// /api/v1/brain/ surface with the member's bearer token attached; with it, nothing is sent at all.
+// not. Without the segment rule, repo id ".." lands outside the repos prefix on
+// the /api/v1/brain/ surface with the member's bearer token attached; with it,
+// nothing is sent at all.
 func TestFactsyncRepoIDCannotReachAnotherRoute(t *testing.T) {
 	reached := make(chan string, 8)
 	mux := http.NewServeMux()

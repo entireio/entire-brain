@@ -26,12 +26,11 @@ import (
 // hostedFake is an in-memory brainstore speaking the per-fact wire: POST
 // …/facts (identity-verified NDJSON batch, counts reply) and GET …/facts
 // (insert-ordered keyset feed, index page tokens, empty page terminal). Like
-// the real gateway it serves both the flat paths and the legacy inner-/brain
-// shape — the released-binary compat test drives a legacy client against
-// this fake (COR-2401; the alias drains via COR-2399). The CURRENT client's
-// flat-only wire is pinned by the factsync transport tests, not here.
-// Upserted records join the feed with the caller's server-stamped
-// attribution, like the real store.
+// the real gateway it serves both the flat and legacy inner-/brain path
+// shapes, because the released-binary compat suite drives stable clients
+// against it (rollout story: internal/factsync/perfact.go). Upserted records
+// join the feed with the caller's server-stamped attribution, like the real
+// store.
 type hostedFake struct {
 	mu           sync.Mutex
 	items        []factsync.FeedItem

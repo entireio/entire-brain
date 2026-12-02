@@ -133,9 +133,9 @@ func isTransientLocalDialError(err error) bool {
 	return strings.Contains(opErr.Err.Error(), "assign requested address")
 }
 
-// repoBasePath is the single point at which a repo id becomes part of a request
-// target in this package. Every per-fact endpoint (perfact.go) is built on top
-// of it, so the segment rule is applied once rather than once per endpoint.
+// factsPath is the single point at which a repo id becomes part of a request
+// target in this package. Both per-fact endpoints (perfact.go) use it, so the
+// segment rule is applied once rather than once per endpoint.
 //
 // The id is interpolated by concatenation, so it has to be exactly one safe path
 // segment: a "/", a "?" or a dot segment would otherwise re-address the request while
@@ -151,14 +151,11 @@ func isTransientLocalDialError(err error) bool {
 //
 // Returning an error (rather than a string) is deliberate: it forces every call site
 // to refuse BEFORE http.NewRequest exists, so a rejected id costs zero egress.
-//
-// The /brain segment is the gateway's published brainstore prefix; the
-// rollout contract is the file-level note in perfact.go.
-func repoBasePath(repoID string) (string, error) {
+func factsPath(repoID string) (string, error) {
 	if err := repoid.Validate(repoID); err != nil {
 		return "", fmt.Errorf("factsync: %w", err)
 	}
-	return "/api/v1/brain/repos/" + repoID, nil
+	return "/api/v1/brain/repos/" + repoID + "/facts", nil
 }
 
 // detail renders the server's objection with this client's own bearer token removed.
