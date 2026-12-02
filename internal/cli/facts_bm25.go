@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
@@ -37,8 +38,12 @@ const (
 // the history normalizer produces ("my sql"), so a query matches whichever
 // shape the asker types. The plain form is what the shipped-decision eval
 // measured (trail #278); the camel-split additions only widen reachability.
+func factSearchText(f factRecord) string {
+	return f.Text + " " + strings.ReplaceAll(strings.Join(f.Paths, " "), ".", " ")
+}
+
 func factSearchTokens(f factRecord) []string {
-	haystack := f.Text + " " + strings.ReplaceAll(strings.Join(f.Paths, " "), ".", " ")
+	haystack := factSearchText(f)
 	tokens := factPlainTokens(haystack)
 	seen := make(map[string]struct{}, len(tokens)*2)
 	for _, t := range tokens {
@@ -63,6 +68,19 @@ func factSearchTokens(f factRecord) []string {
 // fact's equally long run, and matching silently returns nothing — the old
 // substring scorer handled CJK for free, so BM25 must too.
 func expandCJKBigrams(token string) []string {
+	if token != "" {
+		whole := true
+		for i, r := range token {
+			if r >= utf8.RuneSelf && (isCJKRune(r) || r == utf8.RuneError && !strings.HasPrefix(token[i:], "\uFFFD")) {
+				whole = false
+				break
+			}
+		}
+		if whole {
+			return []string{token}
+		}
+	}
+
 	runes := []rune(token)
 	var out []string
 	var plain []rune
@@ -190,11 +208,16 @@ func (c bm25Corpus) bm25Score(i int, terms []string) float64 {
 		if f == 0 {
 			continue
 		}
-		idf := math.Log((n-float64(c.df[term])+0.5)/(float64(c.df[term])+0.5) + 1)
-		norm := 1 - bm25B + bm25B*float64(len(tokens))/c.avgLen
-		score += idf * f * (bm25K1 + 1) / (f + bm25K1*norm)
+		score += factBM25TermScore(n, float64(c.df[term]), f, float64(len(tokens)), c.avgLen)
 	}
 	return score
+}
+
+// Both corpus representations use the same arithmetic and query-term order.
+func factBM25TermScore(n, df, frequency, length, average float64) float64 {
+	idf := math.Log((n-df+0.5)/(df+0.5) + 1)
+	norm := 1 - bm25B + bm25B*length/average
+	return idf * frequency * (bm25K1 + 1) / (frequency + bm25K1*norm)
 }
 
 // factBM25Score is the full facts ranking score: BM25 text relevance plus the
@@ -206,8 +229,10 @@ func factBM25Score(f factRecord, c bm25Corpus, i int, terms []string, queryLocus
 	if score <= 0 {
 		return 0
 	}
-	if overlap := factstore.LocusOverlapTokens(queryLocus, base.FactLocusOf(f)); overlap > 0 {
-		score += float64(overlap) * bm25LocusBoost
+	if len(queryLocus) > 0 {
+		if overlap := factstore.LocusOverlapTokens(queryLocus, base.FactLocusOf(f)); overlap > 0 {
+			score += float64(overlap) * bm25LocusBoost
+		}
 	}
 	return score
 }

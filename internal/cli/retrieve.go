@@ -26,6 +26,7 @@ import (
 func retrievalEngineDeps() retrieval.Deps {
 	return retrieval.Deps{
 		RankFacts:                        rankFacts,
+		RankFactsInStore:                 rankFactsInStore,
 		RankHistoryLexical:               rankHistoryLexicalForRetrieval,
 		RankDocs:                         rankDocsForRetrieval,
 		InspectDeclaredIndex:             inspectBrainDeclaredIndex,

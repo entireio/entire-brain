@@ -56,6 +56,22 @@ func rankFacts(facts []factRecord, query string, limit int, includeAll bool) []f
 // rankFactsAt is rankFacts with an explicit clock for the recency prior, so
 // ranking tests are not a race with the wall clock.
 func rankFactsAt(facts []factRecord, query string, limit int, includeAll bool, now time.Time) []factRecord {
+	return rankFactsAtWithScores(facts, query, limit, includeAll, now, prepareScannedFactScores)
+}
+
+// factScores prepares lexical scores for the exact eligible candidate sequence.
+// Keeping selection and final ordering here makes the scanner the cache's oracle.
+type factScores func(int, factRecord) float64
+type prepareFactScores func([]factRecord, []string, []string) factScores
+
+func prepareScannedFactScores(facts []factRecord, terms, locus []string) factScores {
+	corpus := newBM25Corpus(facts)
+	return func(i int, fact factRecord) float64 {
+		return factBM25Score(fact, corpus, i, terms, locus)
+	}
+}
+
+func rankFactsAtWithScores(facts []factRecord, query string, limit int, includeAll bool, now time.Time, prepare prepareFactScores) []factRecord {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -79,10 +95,10 @@ func rankFactsAt(facts []factRecord, query string, limit int, includeAll bool, n
 
 	queryLocus := base.FactLocus(query)
 	terms := factQueryTerms(query)
-	corpus := newBM25Corpus(candidates)
+	scores := prepare(candidates, terms, queryLocus)
 	scored := make([]scoredFact, 0, len(candidates))
 	for i, f := range candidates {
-		if score := factBM25Score(f, corpus, i, terms, queryLocus); score > 0 {
+		if score := scores(i, f); score > 0 {
 			// Recency prior (COR-2311): a soft multiplier, never a filter — it
 			// reorders neighbours and breaks stale-vs-current ties; a dateless
 			// fact stays neutral. Applied after the >0 match check so time
