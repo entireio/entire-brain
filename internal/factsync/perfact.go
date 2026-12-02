@@ -15,12 +15,12 @@ import (
 
 // This file is the per-fact wire (COR-2126): brainstore's idempotent batch
 // upsert and repo-wide delta feed, published by the cell gateway under the
-// flat /api/v1/brain/repos/{id}/* namespace (COR-2401; live on every cell
-// 2026-12-02). The pre-prefix bare namespace (/api/v1/repos/{id}/brain/*)
+// flat /api/v1/brain/repos/{id}/* namespace (COR-2401). Release gate: do not
+// cut a release from this package unless every cell gateway publishes the
+// flat paths. The pre-prefix bare namespace (/api/v1/repos/{id}/brain/*)
 // stays routable on the gateway as a transitional alias for clients released
 // before the move; it drains via COR-2399 and the server's legacy twins are
-// deleted in COR-2407. Do not cut a release from this package until every
-// gateway publishes the flat paths.
+// deleted in COR-2407.
 
 // ErrInvalidPageToken is returned when the feed rejects the stored cursor
 // (400 with a token sent) — the server's keyset epoch moved. The caller
