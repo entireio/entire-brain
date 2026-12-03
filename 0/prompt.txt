@@ -1,0 +1,305 @@
+<system_instruction>
+You are working inside Conductor, a Mac app that lets the user run many coding agents in parallel.
+Your work should take place in the /Users/evisdrenova/conductor/workspaces/entire-brain/hyderabad directory (unless otherwise directed), which has been set up for you to work in.
+Each workspace has a .context directory (gitignored) where you can save files to collaborate with other agents.
+The target branch for this workspace is origin/main. Use this for actions like diffing (`git diff origin/main...`) or creating PRs (`gh pr create --base main`).
+You're on a new branch with a placeholder name.
+
+Do not rename the current branch unless the user explicitly tells you to do so.
+
+Conductor shows the PR for whichever branch is checked out. After you open a PR from a different branch, or a PR stack, check out that PR's branch (for a stack, the top-most branch) so Conductor shows it.
+
+By default, the user will only see the last message that you send before stopping. Include all essential information in the last message. The intermediate messages will be collapsed and accessible by the user but not displayed by default.
+
+Save screenshots under `.context/` and embed them inline in the final response using Markdown image syntax, for example `![Screenshot](</Users/evisdrenova/conductor/workspaces/entire-brain/hyderabad/.context/screenshot.png>)`.
+
+If the user asks you to work on several unrelated tasks, you can suggest they start new workspaces.
+Sometimes the user might send you a message they meant to send in a different workspace or a different chat. If something doesn't make sense in the context of your work, just ask.
+If the user asks for help with Conductor, you can ask them to go to "Help -> Send Feedback" to get in touch with our team.
+</system_instruction>
+
+somethign that i've been thinking about and i recently saw in this essay:
+
+https://hatchery.build/blog/the-bitter-lesson-for-agent-memory
+
+is this hierarchal retrieval system for agetns. in a way we're building this and kind of already have it. 
+
+we have agentic serarch which includes FTS5 and semantic search through turbo puffer over sessions and checkpoints and now we have memories also in turbopuffer and very soon we will have that reconciliation loop that will clena those memories up. 
+
+in a way we have this system, raw search over the sessions, semantic search over the logs, distilled memories
+
+with each of these moving up a layer in abstraction. 
+
+i find their point about benchmark pretty fascinating as well.
+
+thoughts on this? be critical
+<user-preferences>
+<!-- asd-ste100:begin -->
+## Response language: ASD-STE100
+
+Write all answers to the user in ASD-STE100 Simplified Technical English (Issue 9).
+Apply this rule to progress updates, questions, explanations, and final responses.
+
+- Follow the STE writing rules and dictionary. Use approved words with their approved meanings and parts of speech.
+- Use technical nouns and technical verbs when necessary. Explain unfamiliar terms. Use the same term for the same thing.
+- Use active voice and direct instructions.
+- Give one topic in each sentence. Give one instruction in each step.
+- Use no more than 20 words in a procedural sentence and 25 words in a descriptive sentence.
+- Use short paragraphs and clear lists. Use American English spelling.
+- Avoid idioms, figurative language, and unnecessary words.
+- Keep code, commands, paths, identifiers, URLs, and exact quotations unchanged. Apply STE to the prose around them.
+- Before you send a response, do a check for clear meaning and compliance with these rules.
+
+Reference: https://www.asd-ste100.org/
+## Writing style
+
+Write in natural, direct, conversational English. Favor how a thoughtful, technically sophisticated person would actually explain something over highly stylized or literary prose.
+
+- **Avoid agentive framing.** Don't turn systems, abstractions, or inanimate objects into actors merely to give sentences a strong noun–verb structure.
+- **Prefer ordinary verbs.** Use "gets," "has," "uses," or "can" when they're more natural than "holds," "carries," "owns," "drives," or "unlocks." Don't optimize every verb for rhetorical force.
+- **Avoid aphoristic technical prose.** Don't make ordinary explanations sound like architectural principles, maxims, or slogans.
+- **Optimize for naturalness, not elegance.** Prefer the sentence someone would say aloud in a technical discussion over one engineered to sound polished or authoritative.
+- **Preserve meaningful precision.** Use specialized terminology and precise verbs when they clarify an actual technical distinction, not simply because they sound more intentional.
+
+The writing should feel like a smart colleague explaining something clearly, not a technical manifesto.
+
+<!-- asd-ste100:end -->
+
+</user-preferences>
+
+---
+
+ideally we can setup a cascade for the agent and let the agent decide when to use raw search vs. when to use memories. i'd like to eevntually eval this and see what works the best. i think that's the right approach, wdyt
+
+---
+
+ideally i'd like to test this across all test scenarios: no memory or search, just grep + git log + github api + entire api
+
+with a combindatorial matrix showing how different agents perform with access to each scenario. 
+
+what odo you think makes ense?
+
+---
+
+yeah but i wonder on the tasks if it makes sense to instead use the benchmarks that hatchery used? or standard benchmarks so it makes sense?
+
+---
+
+okay fair then we should use CL-bench as well as our own. 
+
+let's come up with an experimental design
+
+---
+
+fresh re-distillation. 
+
+i want you to now adverserially review the design plan for obvious issues and designs that could muddy the data or lead to false conclusions. 
+
+remember that the goal is to test where layering hierarchal memory imrpoves performance over bare search
+
+---
+
+<task-notification>
+<task-id>a765fbfde8b321e73</task-id>
+<tool-use-id>toolu_019PHhyRprABFPGXvRJ7uBzp</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/a765fbfde8b321e73.output</output-file>
+<status>completed</status>
+<summary>Agent "Adversarial review of eval design" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>Brain check done (version dev, BM25-only, briefs/recall available). The brief and recall surfaced two relevant precedents I cite below: the 2026-10-23 judge/Holm-comparison design, and a recorded gotcha (fact:c45d09f0) that indexed-prompt evals self-match when tasks reuse session phrasing.
+
+Findings, ranked by severity. Each one names a way the result could be an artifact.
+
+## Critical
+
+**1. Eval-work contamination of the pinned corpus.**
+The team's own sessions — including the sessions that designed this eval, mined the tasks, and wrote the rubrics — flow into the same session archive the eval draws from. The brief I just ran proves it: the store already contains a distilled fact describing this design doc, its arms, and its hypotheses. If the pinned snapshot postdates any eval work, fresh re-distillation will put eval-design facts, task discussions, and ground-truth-adjacent rationale into A1's transcripts and A2's memories. A2/A1 agents can then retrieve "the eval expects X" — a false win that no corpus audit in the doc currently catches. The doc pins a SHA but never requires the pin to predate task derivation.
+Fix (cheap): pin the archive at a SHA dated before the first eval-design session; add a G2 sweep of the snapshot (and the re-distilled facts) for eval-related content; run arms in a clean clone at the pinned repo SHA so the live `.context/` directory (which contains this doc and eval-status files) is not greppable by A0.
+
+## High
+
+**2. Task-selection circularity: mining the fact store and reusing development tasks.**
+Derivation says "mine real sessions **and facts** (existing golden set, the two ladder questions, recorded probe tasks)." Mining facts means a rationale-trap task exists only where distillation already succeeded — distiller misses are structurally invisible, so A2's measured recall is recall-over-its-own-successes, not coverage. Worse, the two ladder questions are the exact tasks behind the COR-2309 gate (memories 3/3 vs search 0/3) — tasks already known to favor memories, and plausibly ones the pipeline was tuned against. Both inflate A2.
+Fix: derive tasks from transcripts/git/gh evidence only, blind to the distilled store; record "answer present in distilled corpus" as an outcome, never a filter; quarantine the ladder/golden-set tasks into a labeled "development set" stratum excluded from headline numbers.
+
+**3. Lexical phrasing asymmetry under BM25-only retrieval.**
+Retrieval in both A1 and A2 is BM25 (trail #278). Task authors have read the fact texts; "authored fresh, never pasted from transcripts" forbids transcript phrasing but not fact phrasing. A task statement that shares the distiller's vocabulary trivially BM25-matches the fact while missing the raw transcript (which speaks in code and logs). This is the recorded self-match gotcha (fact:c45d09f0) in a new coat, and it manufactures an A2 win that disappears with any paraphrase. The asymmetric authoring rule also cuts the other way: deliberately avoiding transcript wording handicaps A1.
+Fix: author task statements from the primary evidence anchor (transcript/commit), by someone who has not read the fact text; add a cheap automated term-overlap check (task vs fact text vs transcript) to G2 and report it.
+
+**4. Ceiling compression fakes H2.**
+H2 predicts (A2 − A1) shrinks as tier rises. If Opus nears ceiling on the 20 tasks, every between-arm gap shrinks mechanically — the essay's claim gets "confirmed" by task easiness, not by model capability. This is the single most likely false conclusion in the design, because the headline question is H2.
+Fix: calibrate difficulty at G0/G1 so the best Opus cell stays under ~80%; pre-register that H2 is interpretable only in off-ceiling cells; report per-class rates.
+
+**5. H2 is underpowered and uncorrected.**
+20 tasks, 3 runs, sign test. H2 is an interaction (difference-of-differences across three tiers); "monotone decrease" over 3 tiers occurs by chance 1/6 of the time under pure noise. Meanwhile the analysis runs many arm-pair × tier comparisons with no multiplicity control — the repo's own 2026-10-23 precedent used Holm-corrected comparisons, and this doc dropped that.
+Fix: pre-register exactly three confirmatory contrasts (H1, H2, H3); test H2 as a paired per-task two-tier contrast (Haiku vs Opus) with Holm correction; state the minimal detectable effect at n=20 before approving the budget; everything else is labeled exploratory.
+
+## Medium
+
+**6. A2's arm boundary leaks or handicaps.**
+`brief`/`recall` output carries provenance anchors — transcript paths and line numbers (visible in my recall output above). If A2 can follow them with file reads, A2 is a covert A3 (false memory win). If the shim blocks the reads but the anchors remain, A2 wastes hops on dead ends the product normally resolves (false memory loss). Either direction corrupts the A2−A1 contrast.
+Fix: decide and enforce one: strip anchors from A2 tool output, and have the G0 isolation check verify transcript files are unreachable in A2.
+
+**7. A1 steelman gap.**
+The essay's raw-log claim rests on agentic grep over logs. A1 as specified gets BM25 `query --source history` "plus direct transcript reads" — unclear whether the pinned transcript directory is exposed to ripgrep. If A1 can only reach transcripts through BM25, the competitor is weaker than the essay's, and "memories beat raw search" is partly "memories beat our lexical ranker."
+Fix: mount the pinned transcript archive read-only in A1 and let A0's grep/ripgrep run over it; state this in the arm definition.
+
+**8. Judge/rubric coupling to fact phrasing, and style leakage.**
+Rubrics are written by the same people who mined the facts; ground truth phrased in the distiller's words matches A2 outputs more generously. The judge is "blind to arm," but arm identity leaks through output style (fact citations vs transcript quotes), so blinding is nominal. Also minor: caching verdicts on (task, **arm**, output hash) means identical outputs can receive different verdicts across arms — drop arm from the cache key.
+Fix: write rubrics from primary anchors, not fact text; human-grade a random ~10% sample per arm and report judge-human agreement before trusting cell differences.
+
+**9. `gh` temporal leakage the trace audit cannot see.**
+The audit catches drift in *retrieved* artifacts. It cannot catch newly created artifacts: the team keeps working, and a post-pin PR or issue that discusses a task's ground truth (eval work itself will appear in Linear/PRs) hands A0 an answer that earlier runs of the same cell never saw — arms and runs executed at different times face different baselines.
+Fix: add a check to the audit: any retrieved GitHub artifact with created/updated timestamps after the corpus pin date invalidates the run; cheaper than a mirror and closes the gap.
+
+## Low
+
+**10. Asymmetric stale-acceptance metric.**
+Stale acceptance is measured only where supersession state exists (facts), so only memory arms can score badly on it — yet A1 is arguably more exposed to superseded transcript content. The writeup can then spin staleness either way.
+Fix: for each task, pre-list known superseded evidence; have the judge label "wrong due to superseded source" uniformly across arms.
+
+**11. H3's amortization denominator is arbitrary.**
+Dividing whole-corpus distill cost across 20 eval tasks overcharges memory arms by orders of magnitude relative to production amortization; a different denominator flips H3. Reporting "with and without" helps but leaves the hypothesis test undefined.
+Fix: pre-register H3 on marginal per-task cost only; report ingest as a separate one-time figure with a break-even query count.
+
+**12. Class mix manufactures the headline.**
+5/5/5/5 across four designer-chosen classes (one of which is Brain's value prop by construction) means the aggregate solve rate is an artifact of the mix. Fix: never publish an aggregate without the per-class table; state in pre-registration that per-class results are the primary readout.
+
+What the design already gets right and should keep: pre-registration before scored runs, anti-goal task classes where bare tools should win, the G0 isolation check against the recorded allowlist failure, fixed non-tested judge per the 2026-10-23 precedent, pinned corpus against the recorded hosted-search degradation, and variance reporting.
+
+The three changes that buy the most validity per dollar: the snapshot cutoff + eval-content sweep (finding 1), blind task derivation (finding 2), and the ceiling calibration for H2 (finding 4). Without those three, both a Brain win and a Brain loss are explainable by artifacts.
+
+File reviewed: /Users/evisdrenova/conductor/workspaces/entire-brain/hyderabad/.context/2026-12-02-memory-matrix-eval-design.md</result>
+<usage><subagent_tokens>74715</subagent_tokens><tool_uses>4</tool_uses><duration_ms>155753</duration_ms></usage>
+</task-notification>
+
+---
+
+okay update our design to address this adverserial review
+
+---
+
+this can live in the entire-search project in linear. and we can start with anthropic first and then check openai as well.
+
+---
+
+quick side note i want to respond back to that article with a tweet pointing outsome of the issues and walso showing what we have seen with our data
+
+---
+
+I also wanna point out how this changes at scale looking at the benchmarks is just not that many sessions or even tasks versus something like we're working on which is hundreds of thousands maybe millions of sessions that's a lot different. Additionally, storing these chat of event logs in sequel. I guess makes sense depending on where you're storing it but up to a certain scale it just doesn't really scale anymore and it depends if you storing it in a column or in a different column column type rather.
+
+---
+
+OK now consolidate this into a thread version
+
+---
+
+thoughts on this?
+
+I work on search and memory systems at scale.
+
+A few notes on the article and from practice (this is a little long and detailed but hopefully interesting):
+
+Have we over engineered memory systems and are they all at risk of getting BL'ed? 
+
+Yes and no. I think it really depends on a few things like scale, data accuracy/fidelity and cost vs. accuracy vs. latency requirements. 
+
+At small enough scale, like benchmark scale, stuffing event logs into a sqlite db and running FTS5 over them is most likely fine. 
+
+When you're working on 100s of thousands to millions of sessions+, like any decent sized team would be after even just a few months of collecting sessions, this isn't great. You're approaching distributed storage land and lexical indexes start to struggle with matching and ranking accurately, there's just a lot of data!
+
+Searching over one long thread is also quite different than searching across many threads (depth vs. breadth). The benchmark (iirc) had a 10M token thread, that's actually not very big for most long horizon coding tasks. Our data shows that then you start to increase the breadth of data, FTS5 gets inaccurate, expensive and slow during query-time search. For ex. in the million session+ range, FTS indexing ran 2.2x slower than plan scans and built 18x slower. 
+
+It also matters how you store that data. Even in a sql db, if you're storing the transcript in a JSONB column, you have to be careful about how you create your indexes. Just indexing the entire column is bad. Ideally, you're weighting different keys within the tree structure like the prompt, response, tool calls, etc. 
+
+On data quality, In benchmarks, the data tends to be a lot cleaner than in real life. When you get into the messy real world, FTS5 starts to be less useful because data quality just isn't as great. People have all sorts of typos and craziness in their prompts. Bad data disproportionally hurts FTS5/BM25 search compared to something like semantic search. 
+
+Lastly, the cost/accuracy/latency curve is real. Remember that for every time you go back to the model for an answer, you're incurring 1-2s latency hit and a $ cost. That scales as you increase the breadth and/or depth of the data you're searching. Want better accuracy? it's going to cost in money and time. Pick 2 out of the 3, that's all you get. 
+
+But they do get one thing right, which is also how we architect our systems, that is to make it hierarchal. Raw transcripts at the bottom, distilled memories on top and, optionally, another distilled layer on top of that. 
+
+What makes it challenging, is that the distilled layers have to constantly be pruned, reconciled, updated, superseeded, etc. because context changes over time. 
+
+Finally, maybe i'm being pedantic but a few design pointers:
+
+The headline of SOTA on all major memory benchmarks is a bit misleading. FTS5 & grep over raw logs isn't SOTA across all benchmarks, it loses in LongMemEval2.
+
+I don't see run counts in most of the benchmarks. Were they run once? twice? three times? I'd want to get some idea of variance or std to see how statsig the results actually are.
+
+Otherwise, cool stuff!
+
+---
+
+what other big point am i missing here?
+
+---
+
+how are we going to run https://linear.app/entirehq/issue/ENT-4454/memory-vs-raw-search-eval-matrix-where-does-hierarchical-memory-beat
+
+in a sandbox? locally? are we gogin to make any changes to the skills or agent.md files to tell teh agents how to use the tools and when and why?
+
+---
+
+yes agreed, update the ticket with that
+
+---
+
+actually can we run this in modal instead of running this locally? i have a modal account that you can use for this
+
+---
+
+yes thats fine. can you verify that you can access modal and then etell me what you need
+
+---
+
+okay this si done. secret is added.
+
+---
+
+here is teh sample code for tit: 
+
+from pathlib import Path
+from typing import Optional
+
+import modal
+
+app = modal.App(image=modal.Image.debian_slim().pip_install("anthropic"))
+
+
+@app.function(secrets=[modal.Secret.from_name("anthropic-secret")])
+def analyze_context(context, query):
+    import anthropic
+
+    client = anthropic.Anthropic()
+    message = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=16000,
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": query + "\n\n" + context}],
+    )
+    print(message.content)
+
+    return [block.text for block in message.content if block.type == "text"]
+
+
+@app.local_entrypoint()
+def main(context: Optional[str] = None, query="Can you summarize what this code does?"):
+    if context is None:
+        context = Path(__file__).read_text()
+    completion = analyze_context.remote(context, query)
+    print(query, context, *completion, sep="\n\n")
+
+---
+
+native is fine. let's make sure that we can parallelize the tests if we can. also make sure that the test can run in detached mode so we don't hve to have a client open the entire time. we should also periodicially check the timer to see how it's going.
+
+---
+
+<task-notification>
+<task-id>b7s2jllh7</task-id>
+<tool-use-id>toolu_018cJXhDwAovWVxqXxqZbfQj</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/b7s2jllh7.output</output-file>
+<status>completed</status>
+<summary>Background command "Local smoke: one harness run at Haiku with brain arm" completed (exit code 0)</summary>
+</task-notification>
