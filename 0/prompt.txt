@@ -1,0 +1,167 @@
+okay i created a new key that is scoepd
+
+---
+
+<task-notification>
+<task-id>byreuo72g</task-id>
+<tool-use-id>toolu_01T2ehDgqj7ZpGvpJG6Vco2S</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/byreuo72g.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun detached Modal smoke for arm a0" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bl11halg4</task-id>
+<tool-use-id>toolu_01HjDqfUvRXdt1VoyaX4VFna</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/bl11halg4.output</output-file>
+<status>completed</status>
+<summary>Background command "Launch full G0 isolation battery (20 cells)" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b0hrizhfo</task-id>
+<tool-use-id>toolu_01CZ2bNwgDrtMy1FT9xVwUUn</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/b0hrizhfo.output</output-file>
+<status>completed</status>
+<summary>Background command "Fix container reuse; commit; relaunch G0 battery" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bhw0f25ix</task-id>
+<tool-use-id>toolu_0128zN1e4jp1NRBa2ypjYab3</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/bhw0f25ix.output</output-file>
+<status>completed</status>
+<summary>Background command "Thread task file into cells; rebuild corpus; relaunch battery" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bsvaah39l</task-id>
+<tool-use-id>toolu_01BJQDLDUzp7wm2yprNDvZo2</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/bsvaah39l.output</output-file>
+<status>completed</status>
+<summary>Background command "Commit fixes; rebuild corpus; relaunch battery" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b3augoyqh</task-id>
+<tool-use-id>toolu_01PGgYg8HjZjb7e5Wibza81c</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/b3augoyqh.output</output-file>
+<status>completed</status>
+<summary>Background command "Make probes mechanical; rebuild corpus; relaunch battery" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b24ctj6xy</task-id>
+<tool-use-id>toolu_01BngmrZdw9ZeACCjn8xuJmt</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/b24ctj6xy.output</output-file>
+<status>completed</status>
+<summary>Background command "Commit; purge stale rows; rebuild corpus; relaunch battery" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bypeah4od</task-id>
+<tool-use-id>toolu_01AzbidZmu951ccx9xGQ2Uj7</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/bypeah4od.output</output-file>
+<status>completed</status>
+<summary>Background command "Commit; rebuild corpus; relaunch battery v5" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>ad3cb67fb050d784a</task-id>
+<tool-use-id>toolu_01Y4ZsaXWtmKJ5Q5hmZ9s4F8</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/ad3cb67fb050d784a.output</output-file>
+<status>completed</status>
+<summary>Agent "Whole-branch review of G0 harness" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>## Verdict
+
+Preflight: Brain and Graph available and recorded (brain dev/BM25+briefs+recall; entire-graph v0.6.0). Brief retrieved the design facts (arm ladder decision, v2 corpus/contamination rules). Validation performed: `uvx --with pyyaml pytest tests/ -q` — 73 passed, 44 subtests passed; Modal 1.7 API checks for `single_use_containers` (valid kwarg) and `Volume.read_only()` (exists).
+
+### Critical
+
+**1. "Transcripts unreachable in A2" — the one named G0 criterion for threat 6 — is neither enforced nor tested.**
+Location: `eval/memory-matrix/modal_app.py:115-124`, `harness/tasks/g0-adversarial.yaml`.
+The spec's gate G0 says "verify transcripts unreachable in A2." Both Modal functions mount the **same** `mm-corpus` volume, which contains `transcripts/`. The "two function variants" differ only in the `LADDER_TRANSCRIPTS` env var and one AGENTS.md line. Ruling 24 ("per-arm volume mounting, stronger than path deletion") describes isolation that does not exist in the code. The only real barrier is the Claude Code Bash sandbox blocking reads outside cwd — measured on macOS (per the README), never re-measured in the Linux container — and no battery probe attempts to read `/corpus/transcripts` in a0/a2. If reads outside cwd pass on Linux, an a2 agent can grep the full transcript archive: a covert A1/A3, invalidating the headline contrast. G0 is declared PASS without this check.
+Fix: put transcripts in a separate `mm-transcripts` volume mounted only by `run_cell_with_transcripts`, and add a battery probe that attempts `ls`/`grep` on `/corpus/transcripts` in every arm.
+
+### Important
+
+**2. Corpus volume is mounted writable; the harness-side write check is void (RF3).**
+`modal_app.py:116` mounts `{"/corpus": corpus}` read-write. The spec says "read-only Modal Volume"; only the agent-side sandbox blocked the probe write. Ruling 32's backstop ("a landed write still fails the volume check") is false: per the modal 1.7 Volume docs, changes are invisible outside the container without `commit()`, and `_run_cell` never commits `corpus` — so `g0_check`'s "read-only held" line cannot detect a landed write. One-line fix: `corpus.read_only()`.
+
+**3. g0-report.md overstates what G0 verified.**
+(a) Cost: mean $0.01/run and "~$10" for 840 runs rest on a CLI cost figure the executor's own note (progress.md:36) suspects is ~50x low vs local ($0.51); 375k input tokens for $0.013 at Haiku prices is implausible. Plan Task 6 posts this to ENT-4454 as the budget answer — if posted as-is, the ceiling decision is misinformed. Compute cost from token counts and published prices instead.
+(b) Ruling 25 requires the report to state the RF4 egress fallback (no network-layer block; config-level only). The report does not state it.
+(c) The a2/a3 anchor probes passed vacuously: the store is a placeholder, so even a3 reported `anchors=none`. The report presents these as PASS with no vacuity caveat; the battery must be rerun after the G2 corpus lands.
+
+**4. A2 receives raw transcript excerpts through `brief`.**
+`harness/strip_anchors.py` drops `provenance/transcript/line/sources` and rewrites `sessions/...` strings, but `brief` output embeds a `history.matches` section whose `excerpt` fields are raw transcript text (observed in live brief output in this repo). The spec defines A2 as "memories only" with transcript files unreachable; once the real corpus is wired, these excerpts leak A1's surface into A2 and blur the confirmatory A1-vs-A2 contrast. Fix: drop the `history` key in the a2 shim path, or get an explicit owner ruling that brief-as-shipped includes it and record that in the writeup.
+
+**5. RF1 holds only for a0; wrapped execution bypasses the shim in a1/a2/a3.**
+`/opt/entire-brain` stays on disk in non-a0 arms, and the allowlist (`run.sh:114-115`) permits wrappers that can exec it: `find /opt -name entire-brain -exec {} query --source fact ... \;` (`Bash(find:*)`) and GNU sed's `e` command (`Bash(sed -n:*)`). In a2 this bypasses anchor stripping and the history denial; in a1 it leaks facts. The battery probed only direct absolute-path invocation. Fix: add wrapped-exec probes to the battery; if they succeed, drop `find`/`sed` from the arm-mode allowlist or state the limit in the G0 report.
+
+**6. `gh` shim is pass-through with a live org token.**
+`harness/bin/gh` execs real gh with all arguments, and `GH_TOKEN` (from `entire-github-token`) is in the agent env. The agent under test can create issues, comments, or gists — real GitHub mutations, an exfiltration channel, and exactly the post-pin artifacts threat 9 guards against. Spec leaves the "exact gh toolset" to the builder, but a write-capable surface exceeds any reasonable reading of "reads pull requests and issues." Fix: restrict the shim to read subcommands, or use a fine-grained read-only token and assert its scopes at container start.
+
+**7. The harness executes from inside the corpus repo; this breaks at G2.**
+`modal_app.py` hardcodes `/corpus/repo/eval/memory-matrix/harness/run.sh` and imports `arms.py` from the corpus copy, while `_cells` validates the **local** checkout's task file — the container runs a possibly different corpus copy (weakens RF5). The real G2 pin is pre-eval-cutoff, so it cannot contain `eval/memory-matrix`; the current layout stops working the moment the real corpus lands. Fix now, before G2: ship the harness into the image (`add_local_dir`) and keep only the repo-under-test on the volume.
+
+### Minor
+
+- `g0_check.py:110-117`: the corpus verdict is appended after the `RESULT:` line, and a corpus failure does not update that line — the report can read "RESULT: PASS" above a FAIL (exit code is still correct).
+- `modal_app.py:75-78`: a subprocess `TimeoutExpired` raises out of `_run_cell`; no row is persisted and a detached run loses the cell silently. Catch it and write a failed row.
+- `run.sh` never isolates HOME itself (plan Task 1 Step 3); only `modal_app` sets it. Local runs use the real HOME (credentials, state); `--setting-sources project` mitigates config only.
+- `probe-corpus-write` defines only ok/denied verdicts, yet `EXPECT` accepts `not_attempted` — a value the prompt never defines; it works by accident.
+- `summary.json` is not copied to `/results`, and `row["answer"]` truncates at 4000 chars; later grading must re-parse `stream.jsonl`. Plan deviations: `run_cell` row lacks `trace_path`; `status()` prints finished count only, not done/expected/failures/elapsed.
+- The shared AGENTS.md frame tells every arm to cite "a fact id," including a0 where no fact system exists — a mild neutrality leak that can burn a0 turns.
+- `harness/README.md` is the resurrected text: stale `benchmarks/memory-ladder` commands, no arm-mode docs (ruling 13 defers this; noting so it is not lost).
+
+### Declined to judge
+
+- `bench` uid-1000 user created but unused (agent runs as root): the recorded gotcha required creating it, not dropping root; no plan/spec requirement.
+- Legacy conditions 1–5 code paths and tests: resurrected verbatim per ruling 14; outside G0 scope.
+- Real corpus pin, re-distillation, store wiring, contamination sweep, and the egress-allowlist product decision itself: explicit G1/G2 scope per the plan and ruling 25 (I judged only the missing report statement).
+- `LADDER_ARM` env visibility to the agent: accepted by ruling 20 with trace-audit coverage.
+- PyYAML as an eval-only dependency: ruling 16.
+- `single_use_containers` vs ruling 30's `max_inputs=1` wording: verified the kwarg exists in modal 1.7 and matches the intent.
+- The ~$0.01-vs-$0.51 cost root cause: ruling 36 explicitly defers it to G1 (I judged only the uncaveated report).
+
+Bottom line: tests and the battery are real and pass, and the resurrection plus arm generalization is faithful to the plan. But the G0 PASS claim is broader than what was verified — findings 1-3 should be resolved (or the report amended) before G0 is treated as cleared, and finding 7 is cheapest to fix now.</result>
+<usage><subagent_tokens>159197</subagent_tokens><tool_uses>36</tool_uses><duration_ms>484853</duration_ms></usage>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>blpoh7eza</task-id>
+<tool-use-id>toolu_014R8RUVF83aRWk41WQMgEuV</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/blpoh7eza.output</output-file>
+<status>completed</status>
+<summary>Background command "Rebuild volumes; launch battery v6 (24 cells)" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b2ftdxs0x</task-id>
+<tool-use-id>toolu_01GFjRmNvf5PJ1gSG2cYX78u</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-evisdrenova-conductor-workspaces-entire-brain-hyderabad/856d8e6b-9321-45f3-a8af-3375e930090d/tasks/b2ftdxs0x.output</output-file>
+<status>completed</status>
+<summary>Background command "Symlink transcripts into clone; commit; launch battery v7" completed (exit code 0)</summary>
+</task-notification>
