@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01J4vYioWb9SAZ7SUc6c6Vdd",
+  "agent_id": "a9426b4247e7e2fc8",
+  "subagent_type": "general-purpose",
+  "task_description": "CL-Bench lane setup recon",
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 101610,
+    "cache_read_tokens": 1849524,
+    "output_tokens": 13633,
+    "api_call_count": 23
+  },
+  "started_at": "2026-12-03T14:43:41.735569-08:00",
+  "completed_at": "2026-12-03T14:49:25.272672-08:00"
+}
