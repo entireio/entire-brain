@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Y4ZsaXWtmKJ5Q5hmZ9s4F8",
+  "agent_id": "ad3cb67fb050d784a",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of G0 harness",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 152546,
+    "cache_read_tokens": 1307236,
+    "output_tokens": 33036,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-03T13:09:53.299493-08:00",
+  "completed_at": "2026-12-03T13:17:58.017654-08:00"
+}
