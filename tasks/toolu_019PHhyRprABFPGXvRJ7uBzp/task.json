@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019PHhyRprABFPGXvRJ7uBzp",
+  "agent_id": "a765fbfde8b321e73",
+  "subagent_type": "general-purpose",
+  "task_description": "Adversarial review of eval design",
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 65543,
+    "cache_read_tokens": 106706,
+    "output_tokens": 10229,
+    "api_call_count": 3
+  },
+  "started_at": "2026-12-02T17:27:56.193102-08:00",
+  "completed_at": "2026-12-02T17:30:31.863106-08:00"
+}
