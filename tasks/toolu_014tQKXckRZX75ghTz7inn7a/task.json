@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_014tQKXckRZX75ghTz7inn7a",
+  "agent_id": "a48746249fb37ecac",
+  "subagent_type": "general-purpose",
+  "task_description": "Session-anchored trap derivation",
+  "token_usage": {
+    "input_tokens": 238,
+    "cache_creation_tokens": 335716,
+    "cache_read_tokens": 25254470,
+    "output_tokens": 88813,
+    "api_call_count": 119
+  },
+  "started_at": "2026-12-03T15:00:21.818147-08:00",
+  "completed_at": "2026-12-03T15:33:04.291615-08:00"
+}
