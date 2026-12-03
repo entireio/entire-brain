@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M8YS9JEGKQTC87366NFQW8E4",
+  "strategy": "manual-commit",
+  "branch": "evisdren/agent-hierarchical-memory-essay-discussion",
+  "checkpoints_count": 10,
+  "files_touched": [
+    "eval/memory-matrix/tests/test_agentsmd.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 8939,
+    "cache_read_tokens": 1939211,
+    "output_tokens": 7251,
+    "api_call_count": 6
+  },
+  "redaction": {
+    "replacements": 23,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 6,
+      "key_context": 17,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
