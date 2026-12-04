@@ -1,0 +1,54 @@
+Goal: entire-brain's memory worker must stop retrying a checkpoint failure that cannot fix itself. Today it retries forever, silently, and every retry runs `entire checkpoint explain`, which makes about 4 SSH connections per checkpoint, so 1Password asks for approval every few minutes.
+
+How it was found (my own machine, 2026-12-04, entire-brain 0.5.1):
+- Launch agent ~/Library/LaunchAgents/io.entire.brain-watch.a2d3fd66.plist runs `entire-brain workspace watch --distill` (KeepAlive, RunAtLoad). Log: ~/.local/state/entire/logs/watch.log.
+- `memory worker --once` jobs back off 1m, 4m, 8m, 30m, then start again.
+- watch.log showed `checkpoint_scope_incomplete` for the same 3 checkpoints (01M1483Q7K0WHJES9ECME7KB6K, 01M14KV5X4ZCST7ERS80X97B1H, 01M14VW18PAFFC6EW5ZJEJWZ9A) 51 times each since 2026-11-30, for repo gh/muskanpaliwal/cli (repo_root ~/Work/open-source/entire/cli/main).
+- The underlying error was `entire checkpoint explain` returning "checkpoint not found": the checkpoint's files were missing locally and the CLI fetched them from the wrong remote. That CLI bug is being fixed in a separate session; do not change CLI code here. It has been worked around on my machine, so those 3 checkpoints now succeed.
+- Grep starting point: `checkpoint_scope_incomplete` is in internal/cli/export.go and its tests.
+- Also in the log, unrelated: "this brain uses an old layout; run `entire-brain refresh index` with entire-brain 0.2.0" for gh/muskanpaliwal/cli and byk/muskanpaliwal/hub, failing every tick since 2026-11-23. The advice names a version older than the installed one. Report what you find about it, but keep it out of this change unless it is the same root cause.
+
+Done means:
+- Failures are classified: permanent ones (checkpoint not found, unreadable metadata, auth denied) are not retried on a timer; temporary ones (network) still back off.
+- The worker continues with the checkpoints it can read instead of refusing the whole scope.
+- The user is told once, in a place they will see (for example `entire-brain status` or setup status), what failed and what to do, rather than the log repeating it.
+- A failed checkpoint is not refetched on every tick; it is retried only when something changes (new checkpoint data, a manual refresh).
+- Tests that reproduce the endless retry first, through the real worker path, then pass.
+
+Read `entire brain brief` and the Entire lookups first, per AGENTS.md. Open questions for me: where the user-facing notice should live, if the code has no obvious place. Do not push or ship until I say so.
+
+---
+
+Yeah, I think the notice should live where the other notices were given till now probably Yeah, I don't understand the auth denied as permanent should not be a permanent thing right
+
+---
+
+Go with the middle option, start with the tests
+
+---
+
+<task-notification>
+<task-id>b4qs6m2co</task-id>
+<tool-use-id>toolu_01VZftmg238FW5oSED4c2y8Q</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/b4qs6m2co.output</output-file>
+<status>completed</status>
+<summary>Background command "Run full repository check" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bb4p204ag</task-id>
+<tool-use-id>toolu_011fpZo8FHL4toWfKHjUNxPp</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/bb4p204ag.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun full repository check on stable tree" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes, show me the commit message
+
+---
+
+yes, commit it
