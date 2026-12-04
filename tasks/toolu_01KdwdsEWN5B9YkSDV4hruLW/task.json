@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KdwdsEWN5B9YkSDV4hruLW",
+  "agent_id": "ad99c6673cd0842e4",
+  "subagent_type": "general-purpose",
+  "task_description": "Security + idiomatic Go review",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 93891,
+    "cache_read_tokens": 1637770,
+    "output_tokens": 13746,
+    "api_call_count": 22
+  },
+  "started_at": "2026-12-04T20:45:44.120465+05:30",
+  "completed_at": "2026-12-04T20:48:09.491858+05:30"
+}

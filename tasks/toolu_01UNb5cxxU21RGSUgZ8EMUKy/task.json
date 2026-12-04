@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01UNb5cxxU21RGSUgZ8EMUKy",
+  "agent_id": "a307972ccc07dbf07",
+  "subagent_type": "general-purpose",
+  "task_description": "Principal+regressions review",
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 115286,
+    "cache_read_tokens": 2385677,
+    "output_tokens": 16556,
+    "api_call_count": 27
+  },
+  "started_at": "2026-12-04T20:45:44.007267+05:30",
+  "completed_at": "2026-12-04T20:48:51.364456+05:30"
+}

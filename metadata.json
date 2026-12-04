@@ -3,7 +3,7 @@
   "checkpoint_id": "01M90TZBJ7BWNTKB3A1PGPBCPB",
   "strategy": "manual-commit",
   "branch": "muskan/stop-retrying-checkpoint-failures-that-cannot-fix-themselves",
-  "checkpoints_count": 17,
+  "checkpoints_count": 21,
   "files_touched": [
     "internal/cli/brain.go",
     "internal/cli/checkpoint_unreadable.go",
@@ -17,14 +17,28 @@
       "compact_transcript": "/0/transcript.jsonl",
       "content_hash": "/0/content_hash.txt",
       "prompt": "/0/prompt.txt"
+    },
+    {
+      "metadata": "/1/metadata.json",
+      "transcript": "/1/full.jsonl",
+      "compact_transcript": "/1/transcript.jsonl",
+      "content_hash": "/1/content_hash.txt",
+      "prompt": "/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 236,
-    "cache_creation_tokens": 216542,
-    "cache_read_tokens": 23242607,
-    "output_tokens": 77289,
-    "api_call_count": 98
+    "input_tokens": 300,
+    "cache_creation_tokens": 331199,
+    "cache_read_tokens": 26175739,
+    "output_tokens": 100073,
+    "api_call_count": 127,
+    "subagent_tokens": {
+      "input_tokens": 98,
+      "cache_creation_tokens": 209177,
+      "cache_read_tokens": 4023447,
+      "output_tokens": 30302,
+      "api_call_count": 49
+    }
   },
   "redaction": {
     "replacements": 19,
