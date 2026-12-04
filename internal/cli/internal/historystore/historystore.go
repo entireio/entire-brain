@@ -333,16 +333,21 @@ func decodeIndexRecords(dec *json.Decoder, current []Record) ([]Record, error) {
 	if tok != json.Delim('[') {
 		return nil, fmt.Errorf("history index records is not a JSON array")
 	}
+	// Decode in place like json.Unmarshal does: a repeated records key reuses
+	// the earlier elements, so fields the later array omits keep their values.
 	records := current[:0]
 	if records == nil {
 		records = []Record{}
 	}
 	for dec.More() {
-		var record Record
-		if err := dec.Decode(&record); err != nil {
+		if len(records) < cap(records) {
+			records = records[:len(records)+1]
+		} else {
+			records = append(records, Record{})
+		}
+		if err := dec.Decode(&records[len(records)-1]); err != nil {
 			return nil, err
 		}
-		records = append(records, record)
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err

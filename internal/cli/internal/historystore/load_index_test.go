@@ -28,14 +28,17 @@ func writeTestIndex(t *testing.T, content string) (string, *bmanifest.HistorySou
 
 func TestLoadIndexStreamingMatchesUnmarshal(t *testing.T) {
 	cases := map[string]string{
-		"full":                   `{"generated_at":"2026-12-04T03:00:00Z","records":[{"id":"a","kind":"turn","path":"p.jsonl","line":3,"summary":"s","terms":["x","y"],"tool_names":["Bash"]},{"id":"b","kind":"turn","path":"q.jsonl","line":9,"summary":"t"}],"warnings":["w1"]}`,
-		"unknown keys skipped":   `{"future":{"nested":[1,2,3]},"records":[{"id":"a"}],"extra":"x"}`,
-		"case-insensitive keys":  `{"RECORDS":[{"id":"a"}],"Generated_At":"2026-12-04T03:00:00Z"}`,
-		"last duplicate wins":    `{"records":[{"id":"a"},{"id":"b"}],"records":[{"id":"c"}]}`,
-		"null records":           `{"records":null}`,
-		"empty records":          "{\"records\":[]}\n",
-		"top-level null":         `null`,
-		"surrounding whitespace": " \n{\"records\":[{\"id\":\"a\"}]}\n\t ",
+		"full":                    `{"generated_at":"2026-12-04T03:00:00Z","records":[{"id":"a","kind":"turn","path":"p.jsonl","line":3,"summary":"s","terms":["x","y"],"tool_names":["Bash"]},{"id":"b","kind":"turn","path":"q.jsonl","line":9,"summary":"t"}],"warnings":["w1"]}`,
+		"unknown keys skipped":    `{"future":{"nested":[1,2,3]},"records":[{"id":"a"}],"extra":"x"}`,
+		"case-insensitive keys":   `{"RECORDS":[{"id":"a"}],"Generated_At":"2026-12-04T03:00:00Z"}`,
+		"last duplicate wins":     `{"records":[{"id":"a"},{"id":"b"}],"records":[{"id":"c"}]}`,
+		"duplicate keeps omitted": `{"records":[{"id":"a","path":"p","terms":["t"],"line":5}],"records":[{"id":"b"}]}`,
+		"duplicate null element":  `{"records":[{"id":"a","path":"p"}],"records":[null]}`,
+		"folded duplicate":        `{"RECORDS":[{"id":"b"}],"Records":[{}]}`,
+		"null records":            `{"records":null}`,
+		"empty records":           "{\"records\":[]}\n",
+		"top-level null":          `null`,
+		"surrounding whitespace":  " \n{\"records\":[{\"id\":\"a\"}]}\n\t ",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
