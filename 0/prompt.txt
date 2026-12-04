@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bpoacyst9</task-id>
+<tool-use-id>toolu_011g6ue8mVZEysjZCuuD3dCC</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-suhaan-devenv/631132fd-5b30-4155-a12e-cb217b9487b2/tasks/bpoacyst9.output</output-file>
+<status>completed</status>
+<summary>Background command "Weakening sweep including a reproduction of the original defect" completed (exit code 0)</summary>
+</task-notification>
