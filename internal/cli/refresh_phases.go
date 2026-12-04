@@ -12,7 +12,9 @@ func runRefreshExportPhase(ctx context.Context, opts Options, refresh refreshCom
 	cmd := &cobra.Command{Use: "export"}
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
-	exportOpts := exportCommandOptions{outputDir: defaultExportDir, outputExplicit: outputExplicit, checkpointLimit: refresh.checkpointLimit, entireBinary: refresh.entireBinary, rawTranscript: refresh.rawTranscript, scope: refresh.scope, progress: progress, skipTranscriptSweep: refresh.skipTranscriptSweep}
+	exportOpts := exportCommandOptions{outputDir: defaultExportDir, outputExplicit: outputExplicit, checkpointLimit: refresh.checkpointLimit, entireBinary: refresh.entireBinary, rawTranscript: refresh.rawTranscript, scope: refresh.scope, progress: progress, skipTranscriptSweep: refresh.skipTranscriptSweep,
+		// Unattended exactly when the sweep is skipped: the watch tick.
+		skipKnownUnreadable: refresh.skipTranscriptSweep}
 	if outputExplicit {
 		exportOpts.outputDir = refresh.outputDir
 	}
