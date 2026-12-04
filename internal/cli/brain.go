@@ -67,7 +67,7 @@ func errRepositoryGone(err error) bool {
 // each pending retry is a live sleeping process, not a timer. Spending that on
 // a condition fixed only by a human is the defect this classifies away.
 func errDurablePrepassFailure(err error) bool {
-	return bmanifest.IsRetiredFieldError(err) || errRepositoryGone(err) || errors.Is(err, errCheckpointsUnreadable)
+	return bmanifest.IsRetiredFieldError(err) || errRepositoryGone(err)
 }
 
 // durablePrepassMessage states the failure and what to do about it.

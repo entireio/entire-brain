@@ -241,6 +241,11 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		warnings = append(warnings, errCheckpointCatalogEmpty.Error())
 		selected = map[string]selectedSession{}
 	}
+	// carriedUnavailable are published sessions from checkpoints Entire could
+	// not read this time; routedDiscovery says whether the record of those
+	// checkpoints is this export's to keep.
+	var carriedUnavailable []bmanifest.UnavailableSession
+	routedDiscovery := selected == nil
 	if selected == nil {
 		if clibase.BrainNoEgressMode() {
 			if exportOpts.scope == exportScopeBranch {
@@ -314,18 +319,19 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		// Explicit one-shot exports may still publish the readable subset.
 		//
 		// Checkpoints Entire answered for but could not read are the exception:
-		// no retry changes them, and refusing kept every unattended pass
-		// re-asking about them forever. The readable rest is published, and
-		// what the brain already held from them is carried forward below.
+		// asking again before new checkpoint data arrives gets the same
+		// answer, and refusing kept every unattended pass re-asking about them
+		// forever. The readable rest is published, and the sessions the brain
+		// already held from them stay catalog members below.
 		if !outputExplicit && (retryable || !metadataComplete) {
 			return routedMetadataRefusal(breaker.opened(), routedWarnings)
 		}
-		if ids := unreadable.ids(failures); !outputExplicit && len(ids) > 0 {
-			carried := unreadable.carryForward(routedSelected, ids)
+		if ids := unreadable.ids(); !outputExplicit && len(ids) > 0 {
 			if len(routedSelected) == 0 {
-				return fmt.Errorf("%w: %s: none of the %d checkpoints Entire listed could be read and the brain holds nothing from them; see why with `%s checkpoint explain %s`", errCheckpointsUnreadable, checkpointScopeIncompleteCode, len(ids), entireBinaryName, ids[0])
+				return fmt.Errorf("%w: %s: none of the %d checkpoints Entire listed could be read, so the persistent brain is unchanged; see why with `%s checkpoint explain %s`", errCheckpointsUnreadable, checkpointScopeIncompleteCode, len(ids), entireBinaryName, ids[0])
 			}
-			warnings = append(warnings, fmt.Sprintf("skipped %d unreadable %s and carried forward %d published %s from them", len(ids), plural(len(ids), "checkpoint"), carried, plural(carried, "session")))
+			carriedUnavailable = unreadable.unavailableSessions()
+			warnings = append(warnings, fmt.Sprintf("skipped %d %s Entire could not read; %d published %s from them stay listed as unavailable", len(ids), plural(len(ids), "checkpoint"), len(carriedUnavailable), plural(len(carriedUnavailable), "session")))
 		}
 		selected = routedSelected
 	}
@@ -469,6 +475,15 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 				defer migration.Close()
 			}
 		}
+		served := make(map[bmanifest.UnavailableSession]bool, len(sessions))
+		for _, session := range sessions {
+			served[bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch}] = true
+		}
+		for _, entry := range carriedUnavailable {
+			if !served[entry] && !slices.Contains(manifest.UnavailableSessions, entry) {
+				manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
+			}
+		}
 		manifest.TranscriptStorage = transcriptStorageCheckpoint
 		for i := range sessions {
 			session := &sessions[i]
@@ -489,6 +504,14 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			}
 			if err := writeExportCursor(cursorFile, manifest); err != nil {
 				return err
+			}
+			// Only routed discovery keeps the record of checkpoints Entire
+			// could not read; once the brain exports without it, nothing
+			// would ever update the record, so it goes.
+			if !routedDiscovery {
+				if err := os.Remove(unreadableCheckpointsFile(outputDir)); err != nil && !os.IsNotExist(err) {
+					return err
+				}
 			}
 			// migration is nil when skipTranscriptSweep suppressed the plan above;
 			// sweepTranscriptCache(ctx, nil) is already a no-op.
