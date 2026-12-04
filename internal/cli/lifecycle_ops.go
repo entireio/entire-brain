@@ -525,7 +525,7 @@ func brainDoctorReadOnlyReport(ctx context.Context, opts Options, target string)
 }
 
 func settledHistoryFailureChecks(brainDir string) []doctorCheckResult {
-	cache := loadHistoryScanCache(brainDir)
+	cache := loadHistoryScanCacheMetadata(brainDir)
 	paths := make([]string, 0, len(cache.Failures))
 	for path := range cache.Failures {
 		paths = append(paths, path)
