@@ -41,6 +41,9 @@ type checkpointDetailBreaker struct {
 	mu   sync.Mutex
 	slow int
 	open bool
+	// denied records that the breaker opened on an auth denial rather than on
+	// slowness: every further read would raise the same credential prompt.
+	denied bool
 }
 
 func newCheckpointDetailBreaker() *checkpointDetailBreaker {
@@ -59,6 +62,17 @@ func (b *checkpointDetailBreaker) opened() bool {
 	return b.open
 }
 
+// authDenied reports whether the breaker opened because a read was refused
+// credentials, so the refusal can name that instead of a slow host.
+func (b *checkpointDetailBreaker) authDenied() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.denied
+}
+
 // do runs one detail read through the breaker. A nil breaker passes reads
 // through untouched, so call sites need no guard.
 func (b *checkpointDetailBreaker) do(fetch func() (checkpointExportEnvelope, error)) (checkpointExportEnvelope, error) {
@@ -75,6 +89,10 @@ func (b *checkpointDetailBreaker) do(fetch func() (checkpointExportEnvelope, err
 	detail, err := fetch()
 	elapsed := b.now().Sub(start)
 	b.mu.Lock()
+	if err != nil && classifyCheckpointReadFailure(err) == checkpointReadAuthDenied {
+		b.open = true
+		b.denied = true
+	}
 	if elapsed >= checkpointDetailSlowRead {
 		b.slow++
 		if b.slow >= checkpointDetailSlowTrip {
