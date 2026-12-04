@@ -31,14 +31,10 @@ const (
 	bm25LocusBoost = 8.0
 )
 
-// factSearchTokens are the indexable tokens of one fact: its text plus its
-// taxonomy paths (dots split so "architecture.sync.auth" matches "sync").
-// Facts index BOTH plain lowercase tokens ("mysql") and the camel-split form
-// the history normalizer produces ("my sql"), so a query matches whichever
-// shape the asker types. The plain form is what the shipped-decision eval
-// measured (trail #278); the camel-split additions only widen reachability.
-func factSearchTokens(f factRecord) []string {
-	haystack := f.Text + " " + strings.ReplaceAll(strings.Join(f.Paths, " "), ".", " ")
+// tokenizeFactHaystack is the uncached tokenizer: the pure core behind
+// factSearchTokens, which memoizes it (facts_bm25_tokens.go). It is a
+// function of the haystack alone, which is what makes that memo sound.
+func tokenizeFactHaystack(haystack string) []string {
 	tokens := factPlainTokens(haystack)
 	seen := make(map[string]struct{}, len(tokens)*2)
 	for _, t := range tokens {
@@ -138,9 +134,13 @@ func factQueryTerms(query string) []string {
 }
 
 // bm25Corpus holds the per-call corpus statistics BM25 needs. Recomputed per
-// query over the candidate set — ponytail: O(corpus) per query, measured at
-// well under a millisecond for 1,209 facts; an inverted index is the upgrade
-// path if fact counts grow by orders of magnitude.
+// query over the candidate set — ponytail: O(corpus) per query. This note
+// used to read "well under a millisecond for 1,209 facts"; measured, it is
+// 9.6 ms at 1,209 and 29.2 ms at 3,701, growing strictly linearly. The
+// per-fact tokenization that dominated it (77.5% at 3,701) is memoized in
+// facts_bm25_tokens.go, which leaves the df/avgLen assembly below as the
+// remaining per-query O(corpus) work. An inverted index is still the upgrade
+// path for that half, and the counts to judge it by are the ones above.
 type bm25Corpus struct {
 	docTokens [][]string
 	df        map[string]int
