@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bt5xxspm9</task-id>
+<tool-use-id>toolu_01R2xzHa5e3Lwrpn7hbhtb6N</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-suhaan-devenv/631132fd-5b30-4155-a12e-cb217b9487b2/tasks/bt5xxspm9.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the weakening sweep over every memo guard" completed (exit code 0)</summary>
+</task-notification>

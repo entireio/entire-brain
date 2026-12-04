@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.11.5-nightly.202610100625.1f44a6f96.0.20261024214757-e7c0393725dd",
+  "checkpoint_id": "01M91KMA32RSCJVT99D534QPZN",
+  "strategy": "manual-commit",
+  "branch": "perf/bm25-token-memo",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "internal/cli/facts_bm25.go",
+    "internal/cli/facts_bm25_tokens.go",
+    "internal/cli/facts_bm25_tokens_bench_test.go",
+    "internal/cli/facts_bm25_tokens_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 216,
+    "cache_creation_tokens": 313315,
+    "cache_read_tokens": 31456377,
+    "output_tokens": 124195,
+    "api_call_count": 108,
+    "subagent_tokens": {
+      "input_tokens": 242,
+      "cache_creation_tokens": 340028,
+      "cache_read_tokens": 15496725,
+      "output_tokens": 82378,
+      "api_call_count": 121
+    }
+  },
+  "redaction": {
+    "replacements": 413,
+    "layers": {
+      "betterleaks": 9,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 10,
+      "credentialed_uri": 0,
+      "entropy": 433,
+      "key_context": 0,
+      "provider_token": 10,
+      "shell_stdin": 0
+    }
+  }
+}
