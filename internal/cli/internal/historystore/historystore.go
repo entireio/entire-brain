@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -135,12 +136,10 @@ func LoadIndex(brainDir string, source *bmanifest.HistorySource) (Index, error) 
 	return retried, nil
 }
 
-// readIndexBytes performs the hardened read: canonical path, no
-// symlinked components, regular file, no open-alias, bounded read, and (for a
-// generation-addressed source) the manifest content digest. It returns the
-// exact bytes that were verified so hashing and parsing can never straddle two
-// generations.
-func readIndexBytes(brainDir string, source *bmanifest.HistorySource) ([]byte, string, bool, error) {
+// openIndexFile performs the hardened open: canonical path, no symlinked
+// components, regular file, no open-alias. The caller reads the returned file
+// exactly once, so hashing and parsing can never straddle two generations.
+func openIndexFile(brainDir string, source *bmanifest.HistorySource) (*os.File, string, bool, error) {
 	if source == nil || source.IndexPath == "" {
 		return nil, "", false, errors.New("history index missing; run `" + clibase.BrainInvocation(os.LookupEnv, "refresh") + "`")
 	}
@@ -167,25 +166,24 @@ func readIndexBytes(brainDir string, source *bmanifest.HistorySource) ([]byte, s
 	if err != nil {
 		return nil, "", false, err
 	}
-	defer f.Close()
 	if err := clibase.RejectOpenFileAlias(path, f, "history index"); err != nil {
+		_ = f.Close()
 		return nil, "", false, fmt.Errorf("%s: %w", brainstore.StateCorruptCode, HardlinkRepairHint(err))
 	}
-	data, err := clibase.SafeReadAll(f, clibase.SemanticSnapshotMaxBytes(), path)
-	if err != nil {
-		return nil, "", false, err
+	return f, path, generationAddressed, nil
+}
+
+func verifyIndexDigest(source *bmanifest.HistorySource, contentDigest string) error {
+	if source.IndexDigest == "" {
+		return nil
 	}
-	contentSum := sha256.Sum256(data)
-	contentDigest := "sha256:" + hex.EncodeToString(contentSum[:])
-	if source.IndexDigest != "" {
-		if !brainstore.ValidSHA256Identity(source.IndexDigest) {
-			return nil, "", false, fmt.Errorf("%s: history index digest in manifest is invalid", brainstore.StateCorruptCode)
-		}
-		if source.IndexDigest != contentDigest {
-			return nil, "", false, fmt.Errorf("%s: history index digest does not match the manifest commit", brainstore.StateCorruptCode)
-		}
+	if !brainstore.ValidSHA256Identity(source.IndexDigest) {
+		return fmt.Errorf("%s: history index digest in manifest is invalid", brainstore.StateCorruptCode)
 	}
-	return data, contentDigest, generationAddressed, nil
+	if source.IndexDigest != contentDigest {
+		return fmt.Errorf("%s: history index digest does not match the manifest commit", brainstore.StateCorruptCode)
+	}
+	return nil
 }
 
 // IndexReadError names the one condition the hardened read path could
@@ -219,13 +217,43 @@ func HardlinkRepairHint(err error) error {
 	return fmt.Errorf("%w — history context is dropped from briefs and recall until the projection is rebuilt; run `%s`", err, clibase.BrainInvocation(os.LookupEnv, "memory repair"))
 }
 
+// loadIndexOnce decodes the index record by record while hashing the bytes as
+// they stream past. Reading the whole file first held the raw bytes and
+// json.Unmarshal's working set at once: a 1.5 GB index peaked near 5 GB.
 func loadIndexOnce(brainDir string, source *bmanifest.HistorySource) (Index, error) {
-	data, contentDigest, generationAddressed, err := readIndexBytes(brainDir, source)
+	f, path, generationAddressed, err := openIndexFile(brainDir, source)
 	if err != nil {
 		return Index{}, err
 	}
-	index, err := DecodeIndex(data, source)
-	if err != nil {
+	defer f.Close()
+
+	max := clibase.SemanticSnapshotMaxBytes()
+	limit := max
+	if max < math.MaxInt64 {
+		limit = max + 1
+	}
+	hasher := sha256.New()
+	counter := &countingReader{r: io.LimitReader(f, limit)}
+	stream := io.TeeReader(counter, hasher)
+	index, decodeErr := decodeIndexStream(stream)
+	// Drain what the decoder did not consume so size and digest cover the file.
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return Index{}, err
+	}
+	if counter.n > max {
+		return Index{}, &clibase.ReadBoundExceededError{Source: path, Max: max}
+	}
+	contentDigest := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+	if err := verifyIndexDigest(source, contentDigest); err != nil {
+		return Index{}, err
+	}
+	if err := verifyIndexBytes(source, counter.n, contentDigest); err != nil {
+		return Index{}, err
+	}
+	if decodeErr != nil {
+		return Index{}, fmt.Errorf("%s: decode history index: %w", brainstore.StateCorruptCode, decodeErr)
+	}
+	if err := verifyDecodedIndex(&index, source); err != nil {
 		return Index{}, err
 	}
 	index.ContentIdentity = contentDigest
@@ -235,34 +263,146 @@ func loadIndexOnce(brainDir string, source *bmanifest.HistorySource) (Index, err
 	return index, nil
 }
 
-func DecodeIndex(data []byte, source *bmanifest.HistorySource) (Index, error) {
-	if source.IndexBytes > 0 && int64(len(data)) != source.IndexBytes {
-		return Index{}, fmt.Errorf("history index size mismatch: got %d bytes, manifest declares %d; run `"+clibase.BrainInvocation(os.LookupEnv, "refresh history")+"` to rebuild it", len(data), source.IndexBytes)
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// decodeIndexStream matches json.Unmarshal into Index: case-insensitive keys,
+// last duplicate wins, unknown keys ignored, null leaves the zero value, and
+// anything after the top-level value is an error.
+func decodeIndexStream(r io.Reader) (Index, error) {
+	var index Index
+	dec := json.NewDecoder(r)
+	tok, err := dec.Token()
+	if err != nil {
+		return Index{}, err
 	}
-	if source.IndexSHA256 != "" && IndexBytesFingerprint(data) != source.IndexSHA256 {
-		return Index{}, errors.New("history index checksum does not match manifest")
+	switch tok {
+	case nil:
+		return index, expectIndexEnd(dec)
+	case json.Delim('{'):
+	default:
+		return Index{}, fmt.Errorf("history index is not a JSON object")
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return Index{}, err
+		}
+		key, _ := keyTok.(string)
+		switch {
+		case strings.EqualFold(key, "records"):
+			records, err := decodeIndexRecords(dec, index.Records)
+			if err != nil {
+				return Index{}, err
+			}
+			index.Records = records
+		case strings.EqualFold(key, "generated_at"):
+			err = dec.Decode(&index.GeneratedAt)
+		case strings.EqualFold(key, "warnings"):
+			err = dec.Decode(&index.Warnings)
+		default:
+			var skip json.RawMessage
+			err = dec.Decode(&skip)
+		}
+		if err != nil {
+			return Index{}, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return Index{}, err
+	}
+	return index, expectIndexEnd(dec)
+}
+
+func decodeIndexRecords(dec *json.Decoder, current []Record) ([]Record, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if tok != json.Delim('[') {
+		return nil, fmt.Errorf("history index records is not a JSON array")
+	}
+	records := current[:0]
+	if records == nil {
+		records = []Record{}
+	}
+	for dec.More() {
+		var record Record
+		if err := dec.Decode(&record); err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+func expectIndexEnd(dec *json.Decoder) error {
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("invalid data after top-level value")
+		}
+		return err
+	}
+	return nil
+}
+
+func verifyIndexBytes(source *bmanifest.HistorySource, size int64, contentDigest string) error {
+	if source.IndexBytes > 0 && size != source.IndexBytes {
+		return fmt.Errorf("history index size mismatch: got %d bytes, manifest declares %d; run `"+clibase.BrainInvocation(os.LookupEnv, "refresh history")+"` to rebuild it", size, source.IndexBytes)
+	}
+	if source.IndexSHA256 != "" && contentDigest != source.IndexSHA256 {
+		return errors.New("history index checksum does not match manifest")
+	}
+	return nil
+}
+
+func DecodeIndex(data []byte, source *bmanifest.HistorySource) (Index, error) {
+	if err := verifyIndexBytes(source, int64(len(data)), IndexBytesFingerprint(data)); err != nil {
+		return Index{}, err
 	}
 	var index Index
 	if err := json.Unmarshal(data, &index); err != nil {
 		return Index{}, fmt.Errorf("%s: decode history index: %w", brainstore.StateCorruptCode, err)
 	}
-	if source.RecordsFingerprint != "" {
-		if !ValidSHA256(source.RecordsFingerprint) {
-			return Index{}, errors.New("history records fingerprint is invalid")
-		}
-		if len(index.Records) != source.Records {
-			return Index{}, fmt.Errorf("history record count mismatch: got %d, manifest declares %d", len(index.Records), source.Records)
-		}
-		if !source.GeneratedAt.IsZero() && !index.GeneratedAt.Equal(source.GeneratedAt) {
-			return Index{}, errors.New("history index generation does not match manifest")
-		}
-		// IndexSHA256 binds the exact serialized record set to this manifest.
-		// Recomputing the canonical per-record hash here would marshal hundreds
-		// of thousands of records on every semantic/get path; the exact byte
-		// checksum above already provides the integrity check we need.
-		index.RecordsFingerprint = source.RecordsFingerprint
+	if err := verifyDecodedIndex(&index, source); err != nil {
+		return Index{}, err
 	}
 	return index, nil
+}
+
+func verifyDecodedIndex(index *Index, source *bmanifest.HistorySource) error {
+	if source.RecordsFingerprint == "" {
+		return nil
+	}
+	if !ValidSHA256(source.RecordsFingerprint) {
+		return errors.New("history records fingerprint is invalid")
+	}
+	if len(index.Records) != source.Records {
+		return fmt.Errorf("history record count mismatch: got %d, manifest declares %d", len(index.Records), source.Records)
+	}
+	if !source.GeneratedAt.IsZero() && !index.GeneratedAt.Equal(source.GeneratedAt) {
+		return errors.New("history index generation does not match manifest")
+	}
+	// IndexSHA256 binds the exact serialized record set to this manifest.
+	// Recomputing the canonical per-record hash here would marshal hundreds
+	// of thousands of records on every semantic/get path; the exact byte
+	// checksum above already provides the integrity check we need.
+	index.RecordsFingerprint = source.RecordsFingerprint
+	return nil
 }
 
 func ValidateIndexPath(indexPath string) (string, error) {
