@@ -115,6 +115,12 @@ type unreadableCheckpointRecord struct {
 	// checkpoint. Every export lists them as unavailable, so their facts are
 	// not treated as deleted while the checkpoint cannot be read.
 	Sessions []bmanifest.UnavailableSession `json:"sessions,omitempty"`
+	// Retry marks a record whose checkpoint the last pass asked about without
+	// getting "unreadable" back: it read, or the read failed for a reason
+	// that clears. No pass skips it and status does not count it. It is kept
+	// only so its sessions survive an export that refuses before publishing;
+	// a published export removes it.
+	Retry bool `json:"retry,omitempty"`
 }
 
 func unreadableCheckpointsFile(brainDir string) string {
@@ -135,32 +141,48 @@ func loadUnreadableCheckpoints(brainDir string) unreadableCheckpoints {
 }
 
 // skippable returns the recorded checkpoints an unattended pass may leave
-// unasked: all of them while the refs are unchanged, none once they move or
-// when the fingerprint could not be read.
+// unasked: those last answered "unreadable", while the refs are unchanged;
+// none once they move or when the fingerprint could not be read.
 func (l unreadableCheckpoints) skippable(fingerprint string) map[string]unreadableCheckpointRecord {
 	if fingerprint == "" || l.Fingerprint != fingerprint {
 		return nil
 	}
-	return l.Checkpoints
+	return l.answered()
 }
 
-// nextUnreadableCheckpoints is the record after a pass: what it found
-// unreadable, plus what it deliberately left unasked. A checkpoint that read
-// this time is gone from it. A recorded checkpoint the pass did not get an
-// answer for (the breaker stopped it, or a credential was refused) keeps its
-// record: the pass learned nothing about it. published names the sessions
-// the brain holds from each checkpoint.
-func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint string, failures []checkpointReadFailure, skipped map[string]unreadableCheckpointRecord, published map[string][]bmanifest.UnavailableSession, now time.Time) unreadableCheckpoints {
+// answered is the records whose checkpoint last answered "unreadable".
+func (l unreadableCheckpoints) answered() map[string]unreadableCheckpointRecord {
+	out := make(map[string]unreadableCheckpointRecord, len(l.Checkpoints))
+	for id, record := range l.Checkpoints {
+		if !record.Retry {
+			out[id] = record
+		}
+	}
+	return out
+}
+
+// nextUnreadableCheckpoints is the record after a pass, before the export
+// knows whether it will publish: what it found unreadable, plus what it
+// deliberately left unasked. A recorded checkpoint the pass asked about and
+// got any other outcome for (it read, or failed for a reason that clears)
+// stays as a Retry record, so its sessions are not forgotten if the export
+// then refuses. A recorded checkpoint the pass did not ask about and did not
+// skip is no longer listed, and leaves. published names the sessions the
+// brain serves from each checkpoint.
+func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint string, asked []checkpointListEntry, failures []checkpointReadFailure, skipped map[string]unreadableCheckpointRecord, published map[string][]bmanifest.UnavailableSession, now time.Time) unreadableCheckpoints {
 	next := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{}}
 	for id, record := range skipped {
 		next.Checkpoints[id] = record
 	}
+	for _, checkpoint := range asked {
+		if prior, known := previous.Checkpoints[checkpoint.CheckpointID]; known {
+			prior.Retry = true
+			next.Checkpoints[checkpoint.CheckpointID] = prior
+		}
+	}
 	for _, failure := range failures {
 		prior, known := previous.Checkpoints[failure.CheckpointID]
 		if failure.Class != checkpointReadUnreadable {
-			if known {
-				next.Checkpoints[failure.CheckpointID] = prior
-			}
 			continue
 		}
 		record := unreadableCheckpointRecord{Reason: unreadableReason(failure.Err), FirstSeen: now, LastSeen: now}
@@ -276,11 +298,12 @@ type brainStatusUnreadableCheckpoint struct {
 
 func statusUnreadableCheckpoints(brainDir string) *brainStatusUnreadableCheckpoints {
 	ledger := loadUnreadableCheckpoints(brainDir)
-	if len(ledger.Checkpoints) == 0 {
+	answered := ledger.answered()
+	if len(answered) == 0 {
 		return nil
 	}
-	out := &brainStatusUnreadableCheckpoints{Count: len(ledger.Checkpoints)}
-	for id, record := range ledger.Checkpoints {
+	out := &brainStatusUnreadableCheckpoints{Count: len(answered)}
+	for id, record := range answered {
 		out.Checkpoints = append(out.Checkpoints, brainStatusUnreadableCheckpoint{ID: id, Reason: record.Reason, FirstSeen: record.FirstSeen})
 	}
 	sort.Slice(out.Checkpoints, func(i, j int) bool { return out.Checkpoints[i].ID < out.Checkpoints[j].ID })
@@ -372,7 +395,9 @@ func (s *unreadableCheckpointState) withoutSkipped(checkpoints []checkpointListE
 	return kept
 }
 
-func (s *unreadableCheckpointState) save(ctx context.Context, failures []checkpointReadFailure, now time.Time) error {
+// save records what the pass learned before the export decides whether to
+// publish; commit finishes the record once it has.
+func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpointListEntry, failures []checkpointReadFailure, now time.Time) error {
 	if s == nil {
 		return nil
 	}
@@ -383,10 +408,26 @@ func (s *unreadableCheckpointState) save(ctx context.Context, failures []checkpo
 			break
 		}
 	}
-	s.recorded = nextUnreadableCheckpoints(s.previous, s.fingerprint, failures, s.skipped, published, now)
+	s.recorded = nextUnreadableCheckpoints(s.previous, s.fingerprint, asked, failures, s.skipped, published, now)
 	if len(s.recorded.Checkpoints) == 0 && len(s.previous.Checkpoints) == 0 {
 		return nil
 	}
+	return saveUnreadableCheckpoints(ctx, s.brainDir, s.recorded)
+}
+
+// commit runs once the export has published. Retry records exist only to
+// outlive a refusal; a published export reaches here only when every
+// checkpoint it asked about read or answered "unreadable", so their
+// checkpoints read and the new manifest serves their sessions.
+func (s *unreadableCheckpointState) commit(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	answered := s.recorded.answered()
+	if len(answered) == len(s.recorded.Checkpoints) {
+		return nil
+	}
+	s.recorded.Checkpoints = answered
 	return saveUnreadableCheckpoints(ctx, s.brainDir, s.recorded)
 }
 
@@ -396,8 +437,9 @@ func (s *unreadableCheckpointState) ids() []string {
 	if s == nil {
 		return nil
 	}
-	ids := make([]string, 0, len(s.recorded.Checkpoints))
-	for id := range s.recorded.Checkpoints {
+	answered := s.recorded.answered()
+	ids := make([]string, 0, len(answered))
+	for id := range answered {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)

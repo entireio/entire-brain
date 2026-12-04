@@ -245,6 +245,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 	// not read this time; routedDiscovery says whether the record of those
 	// checkpoints is this export's to keep.
 	var carriedUnavailable []bmanifest.UnavailableSession
+	var unreadable *unreadableCheckpointState
 	routedDiscovery := selected == nil
 	if selected == nil {
 		if clibase.BrainNoEgressMode() {
@@ -290,7 +291,6 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 
 		// Only a persistent brain keeps the record of unreadable checkpoints;
 		// a one-shot --output export neither reads nor writes it.
-		var unreadable *unreadableCheckpointState
 		if !outputExplicit {
 			if storage, storageErr := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir); storageErr == nil {
 				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable)
@@ -301,7 +301,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		breaker := newCheckpointDetailBreaker()
 		routedSelected, routedWarnings, metadataComplete, failures, selectErr := selectRoutedCheckpointSessionsReporting(ctx, opts.Runner, repoDir, exportOpts.entireBinary, toAsk, branchDestinations, exportOpts.progress, localMetadata, breaker)
 		warnings = append(warnings, routedWarnings...)
-		if saveErr := unreadable.save(ctx, failures, opts.Now().UTC()); saveErr != nil {
+		if saveErr := unreadable.save(ctx, toAsk, failures, opts.Now().UTC()); saveErr != nil {
 			warnings = append(warnings, "could not record unreadable checkpoints: "+saveErr.Error())
 		}
 		// A credential denial stopped the pass, so whatever else it reports
@@ -518,6 +518,12 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			return sweepTranscriptCache(ctx, migration)
 		}); err != nil {
 			return err
+		}
+		// After the manifest is committed, never before: a record removed
+		// ahead of a failed write would lose its sessions. A failure here
+		// only leaves Retry records, which the next pass asks about anyway.
+		if err := unreadable.commit(ctx); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not update the record of unreadable checkpoints: %v\n", err)
 		}
 		// History scans checkpoint payloads before taking its own short publish
 		// lock, then revalidates the session and privacy identities at commit.

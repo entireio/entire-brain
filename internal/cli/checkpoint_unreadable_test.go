@@ -334,6 +334,27 @@ func TestACheckpointNoLongerListedLeavesTheRecord(t *testing.T) {
 	}
 }
 
+// After the refs move, the retry of a recorded checkpoint can fail for a
+// reason that clears by itself. That is no answer about the checkpoint, so
+// once the network or the credential is back, the next pass must ask again.
+func TestARetryThatFailsTransientlyIsAskedAgainOnTheNextPass(t *testing.T) {
+	opts, repoDir, _, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	captureWorkerRelaunches(t)
+	runWorkerOnce(t, opts)
+
+	setUnreadableFingerprint(runner, repoDir, "tip-2")
+	runner.responses[unreadableExplainKey()] = hostCLIFailure("ssh: Could not resolve hostname github.com\n")
+	runWorkerOnce(t, opts)
+
+	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
+	}
+	runWorkerOnce(t, opts)
+	if got := countCalls(runner, unreadableExplainKey()); got != 3 {
+		t.Fatalf("a checkpoint whose retry failed transiently was skipped once the cause cleared: asked %d times, want 3", got)
+	}
+}
+
 // setLocalCheckpoints replaces the local checkpoint store with these
 // checkpoints, each holding one session, the way the compact v1 fixture lays
 // out its one checkpoint.
@@ -443,10 +464,36 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			setUnreadableFingerprint(runner, repoDir, "tip-3")
 			unattended("export after the refs moved, still unreadable")
 
+			// The checkpoint reads again, but another one fails for a reason
+			// that clears, so this export refuses and publishes nothing.
+			runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
+  {"checkpoint_id":"` + readableRemoteID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableRemoteID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}
+]`}
+			readableKey := fakeCommandKey("entire", "checkpoint", "explain", "--json", readableRemoteID)
+			readable := runner.responses[readableKey]
+			runner.responses[readableKey] = hostCLIFailure("ssh: Could not resolve hostname github.com\n")
+			runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+				stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
+			}
+			setUnreadableFingerprint(runner, repoDir, "tip-4")
+			if out := runWorkerOnce(t, opts); !strings.Contains(out, `"prepass_failed": true`) {
+				t.Fatalf("a transient failure must refuse the export: %s", out)
+			}
+
+			// Then it turns unreadable again. Its session must still be a
+			// member: the refused export replaced nothing.
+			runner.responses[readableKey] = readable
+			runner.responses[unreadableExplainKey()] = checkpointNotFound
+			listBoth("")
+			setUnreadableFingerprint(runner, repoDir, "tip-5")
+			unattended("export after a refused pass, unreadable again")
+
 			// The files come back.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
 			listBoth(`,"session_ids":["session-two"]`)
-			setUnreadableFingerprint(runner, repoDir, "tip-4")
+			setUnreadableFingerprint(runner, repoDir, "tip-6")
 			runWorkerOnce(t, opts)
 			if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("the session did not return once its checkpoint read again")
