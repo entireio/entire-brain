@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M929F5V5HKM6T0A8FD76F44N",
+  "strategy": "manual-commit",
+  "branch": "evisdren/agent-hierarchical-memory-essay-discussion",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "eval/memory-matrix/__pycache__/g0_check.cpython-312.pyc",
+    "eval/memory-matrix/__pycache__/modal_app.cpython-312.pyc",
+    "eval/memory-matrix/g0-report.md",
+    "eval/memory-matrix/tests/__pycache__/test_anchor_strip.cpython-312-pytest-9.2.0.pyc",
+    "eval/memory-matrix/tests/__pycache__/test_g0_assertions.cpython-312-pytest-9.2.0.pyc"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 2719818,
+    "cache_read_tokens": 4829972,
+    "output_tokens": 18237,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  },
+  "redaction": {
+    "replacements": 63,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 1,
+      "credentialed_uri": 0,
+      "entropy": 37,
+      "key_context": 25,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
