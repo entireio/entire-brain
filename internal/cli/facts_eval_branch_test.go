@@ -247,3 +247,35 @@ func TestEvalCorpusLoaderRefusesAbsentBranch(t *testing.T) {
 		t.Fatalf("error should name the branches that exist; got: %s", err)
 	}
 }
+
+// A store with no memories at all is a legitimate state: the history and
+// raw-session retrievers do not read memories, and a brain can be indexed
+// before it is ever distilled. Narrowing must not turn that into an error.
+// This is the case that broke TestRunFactsEvalBranchScopesHistoryAndQuery on
+// every platform when the refusal was written unconditionally.
+func TestEvalFactsForBranchAllowsAnEmptyStore(t *testing.T) {
+	t.Parallel()
+	got, err := evalFactsForBranch(nil, "main")
+	if err != nil {
+		t.Fatalf("an empty store must not be an error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected no memories, got %d", len(got))
+	}
+
+	got, err = evalFactsForBranch([]factRecord{}, "feature")
+	if err != nil {
+		t.Fatalf("an empty store must not be an error for any branch: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected no memories, got %d", len(got))
+	}
+}
+
+// ...but a store that HAS memories and none on the branch is still refused.
+func TestEvalFactsForBranchStillRefusesWhenOtherBranchesExist(t *testing.T) {
+	t.Parallel()
+	if _, err := evalFactsForBranch(branchCorpus(), "feat/typo"); err == nil {
+		t.Fatalf("a populated store with nothing on the branch must still refuse")
+	}
+}

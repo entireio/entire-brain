@@ -44,7 +44,13 @@ func evalFactsForBranch(facts []factRecord, branch string) ([]factRecord, error)
 			out = append(out, f)
 		}
 	}
-	if len(out) == 0 {
+	// An empty result is only a mistake when there was something to miss. A
+	// store with no memories at all is a legitimate state — the history and
+	// raw-session retrievers do not read memories, and a brain can be indexed
+	// before it is ever distilled — so refusing there would turn a valid run
+	// into an error. Refuse only when the corpus HAS memories and none of
+	// them are on the requested branch, which is the typo case.
+	if len(out) == 0 && len(facts) > 0 {
 		return nil, fmt.Errorf(
 			"no memories are stored on branch %q, so every task would score against an empty corpus; branches present: %s",
 			branch, strings.Join(evalBranchesPresent(facts, 12), ", "))
