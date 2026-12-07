@@ -479,7 +479,7 @@ func TestMemoryLifecycleNotifyWarningsAndExactJobIssue(t *testing.T) {
 	memoryWorkerLaunch = func(string) error { return os.ErrPermission }
 	t.Cleanup(func() { memoryWorkerLaunch = originalLaunch })
 	originalPushLaunch := memoryPushWorkLaunch
-	memoryPushWorkLaunch = func(string, string) error { return nil }
+	memoryPushWorkLaunch = func(string, string, string) error { return nil }
 	t.Cleanup(func() { memoryPushWorkLaunch = originalPushLaunch })
 	textOut, err := execute(t, newMemoryNotifyCommand(opts), "--event", "session_start", "--session", "text-session")
 	if err != nil || !strings.Contains(textOut, "recorded session_start hint") {

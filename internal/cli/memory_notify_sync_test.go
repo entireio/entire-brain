@@ -19,15 +19,22 @@ func (gitlessRunner) Run(context.Context, string, string, ...string) ([]byte, []
 }
 
 func captureNotifyHostedSync(t *testing.T) *int {
+	calls, _ := captureNotifyHostedSyncTips(t)
+	return calls
+}
+
+func captureNotifyHostedSyncTips(t *testing.T) (*int, *[][]string) {
 	t.Helper()
 	original := notifyHostedFactsSync
 	t.Cleanup(func() { notifyHostedFactsSync = original })
 	calls := 0
-	notifyHostedFactsSync = func(_ context.Context, _ io.Writer, _ Options, _ string, _ repoStorage) (hostedSyncOutcome, error) {
+	var tips [][]string
+	notifyHostedFactsSync = func(_ context.Context, _ io.Writer, _ Options, _ string, _ repoStorage, pushedTips ...string) (hostedSyncOutcome, error) {
 		calls++
+		tips = append(tips, pushedTips)
 		return hostedSyncOutcome{Attempted: true, PullSucceeded: true}, nil
 	}
-	return &calls
+	return &calls, &tips
 }
 
 func notifySyncHarness(t *testing.T, now *time.Time) (Options, repoStorage) {
@@ -114,7 +121,7 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	originalWork := memoryPushWorkLaunch
 	t.Cleanup(func() { memoryPushWorkLaunch = originalWork })
 	var launches []string
-	memoryPushWorkLaunch = func(_ string, branch string) error {
+	memoryPushWorkLaunch = func(_ string, branch string, _ string) error {
 		launches = append(launches, branch)
 		return nil
 	}
@@ -143,6 +150,42 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	}
 	if !strings.Contains(out, "dispatched push upload") {
 		t.Fatalf("push output = %q", out)
+	}
+}
+
+// The hook passes the pre-push ref list's local SHAs; notify forwards them to
+// the detached push-work child so facts anchored to the pushed commits upload
+// in this same beat (COR-2435).
+func TestNotifyCommandForwardsPushedTips(t *testing.T) {
+	opts, _ := memoryAdminCommandFixture(t)
+	originalWork := memoryPushWorkLaunch
+	t.Cleanup(func() { memoryPushWorkLaunch = originalWork })
+	var gotPushed []string
+	memoryPushWorkLaunch = func(_ string, _ string, pushed string) error {
+		gotPushed = append(gotPushed, pushed)
+		return nil
+	}
+
+	list := "630041bf5b7670001df6eaedced9fb99247e6782,d2a89cd67f6d23b0a84830e5985944a4ee585d41"
+	if _, err := execute(t, newMemoryNotifyCommand(opts), "--event", "push", "--pushed", list); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotPushed) != 1 || gotPushed[0] != list {
+		t.Fatalf("push must forward the ref list verbatim, got %v", gotPushed)
+	}
+}
+
+func TestPushWorkCommandPassesTipsToSync(t *testing.T) {
+	opts, _ := memoryAdminCommandFixture(t)
+	_, tips := captureNotifyHostedSyncTips(t)
+
+	list := "630041bf5b7670001df6eaedced9fb99247e6782, d2a89cd67f6d23b0a84830e5985944a4ee585d41,"
+	if _, err := execute(t, newMemoryPushWorkCommand(opts), "--pushed", list); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"630041bf5b7670001df6eaedced9fb99247e6782", "d2a89cd67f6d23b0a84830e5985944a4ee585d41"}
+	if len(*tips) != 1 || len((*tips)[0]) != 2 || (*tips)[0][0] != want[0] || (*tips)[0][1] != want[1] {
+		t.Fatalf("push work must split the list into tips (empties dropped), got %v", *tips)
 	}
 }
 

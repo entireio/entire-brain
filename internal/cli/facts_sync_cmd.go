@@ -49,6 +49,10 @@ over the per-fact wire: push this branch's memories, pull the team's delta feed.
 It is the same exchange the background sync runs, except failures fail the
 command instead of degrading silently.
 
+A memory whose anchor commit is not on any remote-tracking ref stays local
+("held back"): uploading it would leave a dangling commit reference on the
+server. Push the commit's branch and sync again to upload it.
+
 Memory sync is hosted-only. The default target is the connected binding
 ('` + base.BrainInvocation(os.LookupEnv, "connect") + `'); on an unconnected repo a plain sync fails and
 memories stay local. The local-gitmeta backend was removed (COR-2236):
@@ -166,9 +170,13 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 
 	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
-	counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID)
+	containment := newAnchorContainment(opts.Runner, repoDir, nil)
+	counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID, containment.publishable)
 	if skipped > 0 {
 		fmt.Fprintf(errW, "warning: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
+	}
+	if held > 0 {
+		fmt.Fprintf(errW, "warning: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
 	}
 	// The pull runs even after a failed push: the team's memories still land,
 	// and the error below reports exactly which half failed.
