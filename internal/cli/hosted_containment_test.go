@@ -107,6 +107,24 @@ func TestAnchorContainment(t *testing.T) {
 			t.Fatal("any unpushed commit anchor must hold the record")
 		}
 	})
+	t.Run("fork remote-tracking refs do not qualify", func(t *testing.T) {
+		// Same rule as the pushed-tips guard: a commit only a fork remote has
+		// never reached the hosted mirror, so it must hold. origin is the
+		// primary-remote heuristic on both layers.
+		run := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repoDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		run("update-ref", "refs/remotes/fork/main", c1)
+		t.Cleanup(func() { run("update-ref", "-d", "refs/remotes/fork/main") })
+		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		if c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c1})) {
+			t.Fatal("a commit only a fork remote tracks must hold")
+		}
+	})
 	t.Run("non-active records pass whatever their anchors", func(t *testing.T) {
 		// A retirement or supersession must always propagate: holding it would
 		// leave the server and teammates serving the active version (trail 3106

@@ -79,7 +79,11 @@ func (c *anchorContainment) check(ctx context.Context, commit string) bool {
 	if _, _, err := runCheckpointGitWithPolicy(ctx, c.runner, c.repoDir, true, "cat-file", "-e", commit+"^{commit}"); err != nil {
 		return false
 	}
-	stdout, _, err := runCheckpointGitWithPolicy(ctx, c.runner, c.repoDir, true, "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes")
+	// Only origin's remote-tracking refs count — the same primary-remote
+	// heuristic as pushRemoteIsPrimary. A commit a FORK remote tracks never
+	// reached the hosted mirror, so refs/remotes as a whole would reopen the
+	// orphan hole the pushed-tips guard closes.
+	stdout, _, err := runCheckpointGitWithPolicy(ctx, c.runner, c.repoDir, true, "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin")
 	if err == nil && strings.TrimSpace(string(stdout)) != "" {
 		return true
 	}

@@ -68,10 +68,10 @@ func pushHookContent(selfPath string) string {
 	b.WriteString("    \"$backup\" \"$@\" </dev/null || exit $?\n")
 	b.WriteString("  fi\n")
 	b.WriteString("fi\n")
+	fmt.Fprintf(&b, "if [ -x %s ]; then\n", shellSingleQuote(selfPath))
 	// Zero SHAs are ref deletions: nothing new reaches the remote for them.
 	// $2 is the remote URL (githooks: pre-push gets <name> <url>).
-	b.WriteString("pushed=$(printf '%s\\n' \"$refs\" | awk 'NF >= 2 && $2 !~ /^0+$/ { printf \"%s%s\", sep, $2; sep=\",\" }')\n")
-	fmt.Fprintf(&b, "if [ -x %s ]; then\n", shellSingleQuote(selfPath))
+	b.WriteString("  pushed=$(printf '%s\\n' \"$refs\" | awk 'NF >= 2 && $2 !~ /^0+$/ { printf \"%s%s\", sep, $2; sep=\",\" }')\n")
 	fmt.Fprintf(&b, "  %s memory notify --event push --pushed \"$pushed\" --remote \"$2\" </dev/null >/dev/null 2>&1 &\n", shellSingleQuote(selfPath))
 	b.WriteString("fi\n")
 	b.WriteString("exit 0\n")

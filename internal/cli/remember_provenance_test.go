@@ -69,7 +69,7 @@ func scriptCheckpointLinking(f *entityIndexFixture) {
 // the containment gate.
 func scriptPushedCommit(f *entityIndexFixture, commit string) {
 	f.runner.responses[fakeCommandKey("git", "cat-file", "-e", commit+"^{commit}")] = fakeCommandResponse{}
-	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes")] = fakeCommandResponse{stdout: "refs/remotes/origin/main\n"}
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin")] = fakeCommandResponse{stdout: "refs/remotes/origin/main\n"}
 }
 
 func TestRememberCheckpointUploadRoundTrip(t *testing.T) {

@@ -310,42 +310,16 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 		// server rejects an empty body, so don't send one.
 		return factsync.UpsertCounts{}, 0, 0, nil
 	}
-	// Redact local-only provenance coordinates before these facts leave, and
-	// verify this member's own facts BEFORE publishing them — the server
-	// rejects a whole batch for one malformed record, so the check runs here,
-	// per record: one corrupted line must not hold the rest of the store
-	// hostage. Unverifiable records stay home with a note; everything else
-	// uploads.
-	egress := factsync.SanitizeForEgress(facts)
-	verified := egress[:0]
-	skipped := 0
-	for _, rec := range egress {
-		if err := factmerge.VerifyIdentity(rec); err != nil {
-			skipped++
-			continue
-		}
-		verified = append(verified, rec)
-	}
-	egress = verified
-	if len(egress) == 0 {
+	egress, versions, skipped, unchanged := pendingEgressRecords(facts, receipts)
+	if len(egress) == 0 && unchanged == 0 {
 		// Everything was unpublishable: nothing was shared, so this is a
 		// failed publish, not a vacuous success.
 		return factsync.UpsertCounts{}, skipped, 0, errors.New("no publishable records")
 	}
-	var total factsync.UpsertCounts
+	total := factsync.UpsertCounts{Unchanged: unchanged}
 	held := 0
-	pending := egress[:0]
-	versions := map[string]bool{}
-	for _, rec := range egress {
-		body, err := json.Marshal(rec)
-		if err != nil {
-			return total, skipped, held, err
-		}
-		version := hostedUploadHash(body)
-		if receipts.Versions[version] || versions[version] {
-			total.Unchanged++
-			continue
-		}
+	pending, pendingVersions := egress[:0], versions[:0]
+	for i, rec := range egress {
 		// Containment runs after the receipt dedupe so only records that would
 		// actually be sent can be held: a version the server already
 		// acknowledged — or that arrived THROUGH the pull, which plants the
@@ -354,10 +328,10 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 			held++
 			continue
 		}
-		versions[version] = true
 		pending = append(pending, rec)
+		pendingVersions = append(pendingVersions, versions[i])
 	}
-	egress = pending
+	egress, versions = pending, pendingVersions
 	for start := 0; start < len(egress); start += hostedUpsertChunk {
 		end := min(start+hostedUpsertChunk, len(egress))
 		var buf bytes.Buffer
@@ -373,18 +347,54 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 		total.Unchanged += counts.Unchanged
 		// Acknowledge only the snapshot actually sent, not a concurrent writer's
 		// newer version. Persist each successful chunk before sending the next.
-		for _, rec := range egress[start:end] {
-			body, err := json.Marshal(rec)
-			if err != nil {
-				return total, skipped, held, err
-			}
-			receipts.Versions[hostedUploadHash(body)] = true
+		for _, version := range versions[start:end] {
+			receipts.Versions[version] = true
 		}
 		if err := saveHostedUploadReceipts(storage.BrainDir, receiptPath, receipts); err != nil {
 			return total, skipped, held, err
 		}
 	}
 	return total, skipped, held, nil
+}
+
+// hostedRecordVersion is the receipt identity of one egress record: every
+// receipt reader and writer must hash exactly these bytes, or dedupe splits.
+func hostedRecordVersion(rec factmerge.Record) (string, error) {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return hostedUploadHash(body), nil
+}
+
+// pendingEgressRecords is the shared gate pipeline in front of every publish
+// and the status counter: redact local-only provenance coordinates
+// (SanitizeForEgress), verify this member's own facts BEFORE they leave — the
+// server rejects a whole batch for one malformed record, so the check runs
+// per record and unverifiable ones stay home (skipped) — and drop versions the
+// receipts already acknowledge (unchanged). The result is the records a push
+// would actually send, paired with their receipt versions.
+func pendingEgressRecords(facts []factmerge.Record, receipts hostedUploadReceipts) (pending []factmerge.Record, versions []string, skipped, unchanged int) {
+	seen := map[string]bool{}
+	for _, rec := range factsync.SanitizeForEgress(facts) {
+		if err := factmerge.VerifyIdentity(rec); err != nil {
+			skipped++
+			continue
+		}
+		version, err := hostedRecordVersion(rec)
+		if err != nil {
+			skipped++
+			continue
+		}
+		if receipts.Versions[version] || seen[version] {
+			unchanged++
+			continue
+		}
+		seen[version] = true
+		pending = append(pending, rec)
+		versions = append(versions, version)
+	}
+	return pending, versions, skipped, unchanged
 }
 
 var errHostedFeedChanged = errors.New("hosted feed changed during preparation")
@@ -589,6 +599,12 @@ func pullHostedFactsAttempt(ctx context.Context, opts Options, repoDir string, s
 			// masking it.
 			manifestErr = updateFactSourceManifestRecordsLocked(storage.BrainDir, opts.Now().UTC(), existing)
 			kept, total = len(keptRecords), len(items)
+			// The whole cache is stamped every pull, not just this attempt's
+			// pages: a store that upgraded with the feed already cached never
+			// sees those records as pages again, and an unstamped held record
+			// would be counted as "waiting on a push" forever. The cost is one
+			// marshal+hash per cached record — milliseconds, and plant skips
+			// the write when nothing is new.
 			served = append(append(served, keptRecords...), retirements...)
 			return nil
 		})
@@ -621,11 +637,11 @@ func plantPullReceipts(ctx context.Context, storage repoStorage, baseURL, repoID
 	}
 	changed := false
 	for _, rec := range factsync.SanitizeForEgress(records) {
-		body, err := json.Marshal(rec)
+		version, err := hostedRecordVersion(rec)
 		if err != nil {
 			continue
 		}
-		if version := hostedUploadHash(body); !receipts.Versions[version] {
+		if !receipts.Versions[version] {
 			receipts.Versions[version] = true
 			changed = true
 		}

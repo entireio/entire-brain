@@ -82,11 +82,18 @@ func pushRemoteIsPrimary(ctx context.Context, opts Options, repoDir, remote stri
 	if remote == "" {
 		return false
 	}
-	out, _, err := opts.Runner.Run(ctx, repoDir, "git", "remote", "get-url", "origin")
-	if err != nil {
-		return false
+	// The hook reports the URL git pushes to, which is origin's push URL when
+	// one is configured separately from the fetch URL — accept either.
+	for _, args := range [][]string{
+		{"remote", "get-url", "origin"},
+		{"remote", "get-url", "--push", "origin"},
+	} {
+		out, _, err := opts.Runner.Run(ctx, repoDir, "git", args...)
+		if err == nil && strings.TrimSpace(string(out)) == remote {
+			return true
+		}
 	}
-	return strings.TrimSpace(string(out)) == remote
+	return false
 }
 
 // splitPushedTips splits the hook's comma list. Values are data; containment

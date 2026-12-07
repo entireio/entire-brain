@@ -197,6 +197,24 @@ func TestPushWorkCommandPassesTipsToSync(t *testing.T) {
 	}
 }
 
+// A repo with a separate push URL still gets the same-beat shortcut: the
+// pre-push hook reports the PUSH URL, so the guard accepts either of origin's
+// configured URLs.
+func TestPushWorkCommandAcceptsOriginPushURL(t *testing.T) {
+	opts, _ := memoryAdminCommandFixture(t)
+	runner := opts.Runner.(*fakeCommandRunner)
+	runner.responses[fakeCommandKey("git", "remote", "get-url", "origin")] = fakeCommandResponse{stdout: "https://example.com/repo.git\n"}
+	runner.responses[fakeCommandKey("git", "remote", "get-url", "--push", "origin")] = fakeCommandResponse{stdout: "ssh://push.example.com/repo.git\n"}
+	_, tips := captureNotifyHostedSyncTips(t)
+
+	if _, err := execute(t, newMemoryPushWorkCommand(opts), "--pushed", "630041bf5b7670001df6eaedced9fb99247e6782", "--remote", "ssh://push.example.com/repo.git"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*tips) != 1 || len((*tips)[0]) != 1 {
+		t.Fatalf("origin's push URL must qualify tips, got %v", *tips)
+	}
+}
+
 func TestPushWorkCommandDropsTipsForForeignRemote(t *testing.T) {
 	opts, _ := memoryAdminCommandFixture(t)
 	opts.Runner.(*fakeCommandRunner).responses[fakeCommandKey("git", "remote", "get-url", "origin")] = fakeCommandResponse{stdout: "https://example.com/repo.git\n"}
