@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
+	"github.com/entireio/entire-brain/internal/factsync"
 )
 
 // containmentRepo builds a repo with three commits: c0 is remote-tracked
@@ -103,6 +105,20 @@ func TestAnchorContainment(t *testing.T) {
 		)
 		if c.publishable(ctx, rec) {
 			t.Fatal("any unpushed commit anchor must hold the record")
+		}
+	})
+	t.Run("non-active records pass whatever their anchors", func(t *testing.T) {
+		// A retirement or supersession must always propagate: holding it would
+		// leave the server and teammates serving the active version (trail 3106
+		// finding). Non-active records never feed reconciliation, so their
+		// anchors cannot cause new grace burns.
+		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		for _, status := range []string{factmerge.StatusRetracted, factmerge.StatusSuperseded} {
+			rec := containmentFact(factmerge.Anchor{SessionID: "s", Commit: c2})
+			rec.Status = status
+			if !c.publishable(ctx, rec) {
+				t.Fatalf("a %s record must publish even with an unpushed anchor", status)
+			}
 		}
 	})
 	t.Run("non-hex commit value passes through", func(t *testing.T) {
@@ -212,6 +228,89 @@ func TestMemoriesSyncReportsHeldMemories(t *testing.T) {
 	if !strings.Contains(out, "held back 1") {
 		t.Fatalf("the hold must be reported, got %q", out)
 	}
+
+	// A JSON caller must see the hold too: without the count, an all-held
+	// store reads exactly like an empty upload.
+	jsonOut, err := execute(t, NewRootCommand(f.opts), "memories", "sync", "--json")
+	if err != nil {
+		t.Fatalf("memories sync --json: %v\n%s", err, jsonOut)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(jsonOut[strings.Index(jsonOut, "{"):]), &payload); err != nil {
+		t.Fatalf("unmarshal %q: %v", jsonOut, err)
+	}
+	if got, ok := payload["held_pending"].(float64); !ok || got != 1 {
+		t.Fatalf("held_pending must report the hold, got %v", payload["held_pending"])
+	}
+}
+
+// A record whose current version already has an upload receipt is Unchanged,
+// not held: the server has it, so an unreachable anchor (pruned branch,
+// shallow clone) must not keep reporting it as waiting on a push (trail 3106
+// finding).
+func TestHostedSyncReceiptedRecordsAreNotHeld(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	rec := hostedSyncAnchoredFact("uploaded fact whose branch was pruned", now,
+		factmerge.Anchor{SessionID: "s", Commit: "630041bf5b7670001df6eaedced9fb99247e6782"})
+	fake := &hostedFake{}
+	opts, storage, repoDir, _ := hostedSyncHarness(t, fake, true)
+	if err := factstore.Write(storage.BrainDir, []factRecord{rec}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First upload with containment disabled plants the receipt (the state an
+	// older client leaves behind).
+	client := &factsync.HTTPServer{BaseURL: mustBindingURL(t, storage.BrainDir), Token: fakeJWT}
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.has(rec.ID) {
+		t.Fatal("setup: the record must be hosted")
+	}
+
+	var errOut bytes.Buffer
+	outcome, err := hostedFactsSyncAndPull(context.Background(), &errOut, opts, repoDir, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Held != 0 {
+		t.Fatalf("a receipted record must not count as held, got %d (stderr %q)", outcome.Held, errOut.String())
+	}
+}
+
+// Teammate facts that arrived through the pull are already hosted: the pull
+// plants receipts for them, so later pushes neither re-send nor hold them —
+// even when their anchor commits were never fetched here (trail 3106 finding).
+func TestHostedSyncPulledFactsGetReceiptsAndAreNotHeld(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	teammate := hostedSyncAnchoredFact("teammate fact from an unfetched commit", now,
+		factmerge.Anchor{SessionID: "s1", Commit: "630041bf5b7670001df6eaedced9fb99247e6782"})
+	fake := &hostedFake{}
+	fake.seed(teammate, "trail-1", "acct-teammate", "teammate")
+	opts, storage, repoDir, _ := hostedSyncHarness(t, fake, true)
+
+	var errOut bytes.Buffer
+	if _, err := hostedFactsSyncAndPull(context.Background(), &errOut, opts, repoDir, storage); err != nil {
+		t.Fatal(err)
+	}
+	upsertsAfterPull := fake.upsertCount()
+
+	outcome, err := hostedFactsSyncAndPull(context.Background(), &errOut, opts, repoDir, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Held != 0 {
+		t.Fatalf("a pulled fact must not count as held, got %d (stderr %q)", outcome.Held, errOut.String())
+	}
+	if fake.upsertCount() != upsertsAfterPull {
+		t.Fatalf("a pulled fact must not be re-sent, upserts %d -> %d", upsertsAfterPull, fake.upsertCount())
+	}
+}
+
+func mustBindingURL(t *testing.T, brainDir string) string {
+	t.Helper()
+	binding := readBindingOrFatal(t, brainDir)
+	return binding.BaseURL
 }
 
 // With real git behind the runner, a fact anchored to a commit in the

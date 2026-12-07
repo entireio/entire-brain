@@ -41,6 +41,12 @@ func newAnchorContainment(runner CommandRunner, repoDir string, pushedTips []str
 }
 
 func (c *anchorContainment) publishable(ctx context.Context, rec factmerge.Record) bool {
+	// Retirements and supersessions always propagate: holding one would leave
+	// the server and teammates serving the active version. Non-active records
+	// never feed reconciliation, so their anchors cannot cause grace burns.
+	if rec.Status != factmerge.StatusActive {
+		return true
+	}
 	for _, anchor := range rec.Provenance {
 		commit := strings.TrimSpace(anchor.Commit)
 		if commit == "" {

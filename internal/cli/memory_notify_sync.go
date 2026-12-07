@@ -20,13 +20,16 @@ var notifyHostedFactsSync = hostedFactsSyncAndPull
 // invoke it synchronously. The child runs with the worker-origin environment
 // so nothing it shells out to re-notifies. Injectable for tests; a launch
 // failure never fails the host.
-var memoryPushWorkLaunch = func(repoDir, branch, pushed string) error {
+var memoryPushWorkLaunch = func(repoDir, branch, pushed, remote string) error {
 	args := []string{"memory", "push-work"}
 	if branch != "" {
 		args = append(args, "--branch", branch)
 	}
 	if pushed != "" {
 		args = append(args, "--pushed", pushed)
+	}
+	if remote != "" {
+		args = append(args, "--remote", remote)
 	}
 	return launchDetachedSelf(repoDir, args...)
 }
@@ -35,7 +38,7 @@ var memoryPushWorkLaunch = func(repoDir, branch, pushed string) error {
 // dispatches this verb, and this verb uploads pending fact versions.
 // Hidden — it is an internal dispatch target, not a user surface.
 func newMemoryPushWorkCommand(opts Options) *cobra.Command {
-	var branch, pushed string
+	var branch, pushed, remote string
 	cmd := &cobra.Command{
 		Use:    "push-work",
 		Hidden: true,
@@ -53,13 +56,37 @@ func newMemoryPushWorkCommand(opts Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			syncHostedMemoriesOnEvent(cmd.Context(), cmd.ErrOrStderr(), opts, repoDir, storage, strings.TrimSpace(branch), splitPushedTips(pushed)...)
+			tips := splitPushedTips(pushed)
+			if len(tips) > 0 && !pushRemoteIsPrimary(cmd.Context(), opts, repoDir, remote) {
+				// A push to a fork delivers commits the hosted mirror never
+				// sees: its SHAs must not qualify anchors. The plain
+				// refs/remotes rule still applies.
+				tips = nil
+			}
+			syncHostedMemoriesOnEvent(cmd.Context(), cmd.ErrOrStderr(), opts, repoDir, storage, strings.TrimSpace(branch), tips...)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&branch, "branch", "", "Captured branch when the host knows it")
 	cmd.Flags().StringVar(&pushed, "pushed", "", "Comma-separated local SHAs from the pre-push ref list")
+	cmd.Flags().StringVar(&remote, "remote", "", "URL of the remote the push targets")
 	return cmd
+}
+
+// pushRemoteIsPrimary reports whether the pre-push remote URL is the repo's
+// origin URL. ponytail: origin-as-primary heuristic — the hosted mirror
+// tracks the repo's canonical remote, which this assumes is named origin; a
+// non-origin primary just loses the same-beat shortcut, never correctness.
+func pushRemoteIsPrimary(ctx context.Context, opts Options, repoDir, remote string) bool {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return false
+	}
+	out, _, err := opts.Runner.Run(ctx, repoDir, "git", "remote", "get-url", "origin")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == remote
 }
 
 // splitPushedTips splits the hook's comma list. Values are data; containment

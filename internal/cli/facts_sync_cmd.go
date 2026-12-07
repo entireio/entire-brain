@@ -220,6 +220,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 			"pushed_changed":        counts.Changed,
 			"pushed_unchanged":      counts.Unchanged,
 			"skipped_unpublishable": skipped,
+			"held_pending":          held,
 			"feed_facts":            total,
 			"feed_kept":             kept,
 			"global_not_synced":     globalLocal,

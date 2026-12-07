@@ -4598,7 +4598,7 @@ func buildBrainStatusReportWithAvailability(ctx context.Context, opts Options, t
 	}
 	hosted, hostedWarning := buildHostedStatus(storage.BrainDir, opts.Now().UTC())
 	if hosted.RepoState == hostedStateConnected {
-		hosted.HeldPending = countHeldMemories(ctx, opts.Runner, repoDir, storage.BrainDir)
+		hosted.HeldPending = countHeldMemories(ctx, opts.Runner, repoDir, storage.BrainDir, hosted.BaseURL, hosted.RepoID)
 	}
 	report.Hosted = hosted
 	if hostedWarning != "" {

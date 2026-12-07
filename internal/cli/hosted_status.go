@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"time"
 
+	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
+	"github.com/entireio/entire-brain/internal/factsync"
 )
 
 // brainStatusHosted is the status report's hosted-brain connection section,
@@ -91,17 +94,35 @@ func buildHostedStatus(brainDir string, now time.Time) (*brainStatusHosted, stri
 }
 
 // countHeldMemories reports how many stored records upload containment
-// (COR-2435) would keep home right now: records with a commit anchor no
-// remote-tracking ref contains. Status-only and read-only; a store that
-// cannot be read reports zero rather than failing status.
-func countHeldMemories(ctx context.Context, runner CommandRunner, repoDir, brainDir string) int {
+// (COR-2435) would keep home right now: unreceipted records with a commit
+// anchor no remote-tracking ref contains. It mirrors the push pipeline
+// (sanitize, identity, receipts, containment), so already-acknowledged
+// versions neither count nor cost git calls — the per-commit reachability
+// work happens only for genuinely pending records, which is normally none.
+// Status-only and read-only; an unreadable store or receipt file reports zero
+// rather than failing status.
+func countHeldMemories(ctx context.Context, runner CommandRunner, repoDir, brainDir, baseURL, repoID string) int {
 	facts, err := factstore.Load(brainDir)
 	if err != nil || len(facts) == 0 {
 		return 0
 	}
+	receipts, err := loadHostedUploadReceipts(brainDir, hostedUploadReceiptPath(baseURL, repoID))
+	if err != nil {
+		return 0
+	}
 	containment := newAnchorContainment(runner, repoDir, nil)
 	held := 0
-	for _, rec := range facts {
+	for _, rec := range factsync.SanitizeForEgress(facts) {
+		if factmerge.VerifyIdentity(rec) != nil {
+			continue
+		}
+		body, err := json.Marshal(rec)
+		if err != nil {
+			continue
+		}
+		if receipts.Versions[hostedUploadHash(body)] {
+			continue
+		}
 		if !containment.publishable(ctx, rec) {
 			held++
 		}

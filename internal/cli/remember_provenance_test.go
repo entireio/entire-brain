@@ -100,7 +100,7 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 			oldWork, oldWorker := memoryPushWorkLaunch, memoryWorkerLaunch
 			t.Cleanup(func() { memoryPushWorkLaunch, memoryWorkerLaunch = oldWork, oldWorker })
 			memoryWorkerLaunch = func(string) error { return nil }
-			memoryPushWorkLaunch = func(repoDir, branch string, _ string) error {
+			memoryPushWorkLaunch = func(repoDir, branch string, _, _ string) error {
 				_, err := execute(t, newMemoryPushWorkCommand(f.opts), "--branch", branch)
 				return err
 			}

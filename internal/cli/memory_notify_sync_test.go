@@ -121,7 +121,7 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	originalWork := memoryPushWorkLaunch
 	t.Cleanup(func() { memoryPushWorkLaunch = originalWork })
 	var launches []string
-	memoryPushWorkLaunch = func(_ string, branch string, _ string) error {
+	memoryPushWorkLaunch = func(_ string, branch string, _, _ string) error {
 		launches = append(launches, branch)
 		return nil
 	}
@@ -153,39 +153,70 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	}
 }
 
-// The hook passes the pre-push ref list's local SHAs; notify forwards them to
-// the detached push-work child so facts anchored to the pushed commits upload
-// in this same beat (COR-2435).
+// The hook passes the pre-push ref list's local SHAs and the remote URL;
+// notify forwards both to the detached push-work child so facts anchored to
+// the pushed commits upload in this same beat (COR-2435).
 func TestNotifyCommandForwardsPushedTips(t *testing.T) {
 	opts, _ := memoryAdminCommandFixture(t)
 	originalWork := memoryPushWorkLaunch
 	t.Cleanup(func() { memoryPushWorkLaunch = originalWork })
-	var gotPushed []string
-	memoryPushWorkLaunch = func(_ string, _ string, pushed string) error {
+	var gotPushed, gotRemote []string
+	memoryPushWorkLaunch = func(_ string, _ string, pushed, remote string) error {
 		gotPushed = append(gotPushed, pushed)
+		gotRemote = append(gotRemote, remote)
 		return nil
 	}
 
 	list := "630041bf5b7670001df6eaedced9fb99247e6782,d2a89cd67f6d23b0a84830e5985944a4ee585d41"
-	if _, err := execute(t, newMemoryNotifyCommand(opts), "--event", "push", "--pushed", list); err != nil {
+	if _, err := execute(t, newMemoryNotifyCommand(opts), "--event", "push", "--pushed", list, "--remote", "https://example.com/repo.git"); err != nil {
 		t.Fatal(err)
 	}
 	if len(gotPushed) != 1 || gotPushed[0] != list {
 		t.Fatalf("push must forward the ref list verbatim, got %v", gotPushed)
 	}
+	if len(gotRemote) != 1 || gotRemote[0] != "https://example.com/repo.git" {
+		t.Fatalf("push must forward the remote URL, got %v", gotRemote)
+	}
 }
 
+// Tips are honored only for a push to the repo's primary remote: a push to a
+// fork delivers commits the hosted mirror never sees, so its SHAs must not
+// qualify anchors (trail 3106 finding).
 func TestPushWorkCommandPassesTipsToSync(t *testing.T) {
 	opts, _ := memoryAdminCommandFixture(t)
+	opts.Runner.(*fakeCommandRunner).responses[fakeCommandKey("git", "remote", "get-url", "origin")] = fakeCommandResponse{stdout: "https://example.com/repo.git\n"}
 	_, tips := captureNotifyHostedSyncTips(t)
 
 	list := "630041bf5b7670001df6eaedced9fb99247e6782, d2a89cd67f6d23b0a84830e5985944a4ee585d41,"
-	if _, err := execute(t, newMemoryPushWorkCommand(opts), "--pushed", list); err != nil {
+	if _, err := execute(t, newMemoryPushWorkCommand(opts), "--pushed", list, "--remote", "https://example.com/repo.git"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"630041bf5b7670001df6eaedced9fb99247e6782", "d2a89cd67f6d23b0a84830e5985944a4ee585d41"}
 	if len(*tips) != 1 || len((*tips)[0]) != 2 || (*tips)[0][0] != want[0] || (*tips)[0][1] != want[1] {
 		t.Fatalf("push work must split the list into tips (empties dropped), got %v", *tips)
+	}
+}
+
+func TestPushWorkCommandDropsTipsForForeignRemote(t *testing.T) {
+	opts, _ := memoryAdminCommandFixture(t)
+	opts.Runner.(*fakeCommandRunner).responses[fakeCommandKey("git", "remote", "get-url", "origin")] = fakeCommandResponse{stdout: "https://example.com/repo.git\n"}
+	_, tips := captureNotifyHostedSyncTips(t)
+
+	for name, remote := range map[string]string{
+		"fork remote":    "https://example.com/fork.git",
+		"missing remote": "",
+	} {
+		if _, err := execute(t, newMemoryPushWorkCommand(opts), "--pushed", "630041bf5b7670001df6eaedced9fb99247e6782", "--remote", remote); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for i, got := range *tips {
+		if len(got) != 0 {
+			t.Fatalf("call %d: tips for a non-primary remote must be dropped, got %v", i, got)
+		}
+	}
+	if len(*tips) != 2 {
+		t.Fatalf("expected two sync calls, got %d", len(*tips))
 	}
 }
 

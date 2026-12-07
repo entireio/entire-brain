@@ -168,8 +168,10 @@ func TestInstallPushHookChainsExistingHook(t *testing.T) {
 	if got := readHook(t, primary+pushHookBackupSuffix); got != testHostHook {
 		t.Fatalf("backup must hold the original hook verbatim, got %q", got)
 	}
-	if !strings.Contains(content, `exec "$backup" "$@"`) {
-		t.Fatalf("chain must exec the backup with original args: %q", content)
+	// The chain runs BEFORE notify (a rejected push must not upload) and
+	// cannot exec-replace the shell: the ref list is re-fed through a pipe.
+	if !strings.Contains(content, `"$backup" "$@"`) {
+		t.Fatalf("chain must run the backup with original args: %q", content)
 	}
 }
 

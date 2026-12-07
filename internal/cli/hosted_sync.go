@@ -305,23 +305,10 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 	if err != nil {
 		return factsync.UpsertCounts{}, 0, 0, err
 	}
-	held := 0
-	if publishable != nil {
-		kept := facts[:0]
-		for _, rec := range facts {
-			if !publishable(ctx, rec) {
-				held++
-				continue
-			}
-			kept = append(kept, rec)
-		}
-		facts = kept
-	}
 	if len(facts) == 0 {
-		// Nothing to publish counts as a successful (empty) publish — a store
-		// that is empty or entirely held back shared nothing by design; the
+		// Nothing to publish counts as a successful (empty) publish; the
 		// server rejects an empty body, so don't send one.
-		return factsync.UpsertCounts{}, 0, held, nil
+		return factsync.UpsertCounts{}, 0, 0, nil
 	}
 	// Redact local-only provenance coordinates before these facts leave, and
 	// verify this member's own facts BEFORE publishing them — the server
@@ -343,9 +330,10 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 	if len(egress) == 0 {
 		// Everything was unpublishable: nothing was shared, so this is a
 		// failed publish, not a vacuous success.
-		return factsync.UpsertCounts{}, skipped, held, errors.New("no publishable records")
+		return factsync.UpsertCounts{}, skipped, 0, errors.New("no publishable records")
 	}
 	var total factsync.UpsertCounts
+	held := 0
 	pending := egress[:0]
 	versions := map[string]bool{}
 	for _, rec := range egress {
@@ -356,6 +344,14 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 		version := hostedUploadHash(body)
 		if receipts.Versions[version] || versions[version] {
 			total.Unchanged++
+			continue
+		}
+		// Containment runs after the receipt dedupe so only records that would
+		// actually be sent can be held: a version the server already
+		// acknowledged — or that arrived THROUGH the pull, which plants the
+		// same receipt — is Unchanged, never "waiting on a push".
+		if publishable != nil && !publishable(ctx, rec) {
+			held++
 			continue
 		}
 		versions[version] = true
@@ -427,6 +423,7 @@ func pullHostedFactsAttempt(ctx context.Context, opts Options, repoDir string, s
 	if err != nil {
 		return 0, 0, nil, err
 	}
+	var served []factRecord
 	err = func() error {
 		var state hostedFeedState
 		var items map[string]factsync.FeedItem
@@ -592,8 +589,48 @@ func pullHostedFactsAttempt(ctx context.Context, opts Options, repoDir string, s
 			// masking it.
 			manifestErr = updateFactSourceManifestRecordsLocked(storage.BrainDir, opts.Now().UTC(), existing)
 			kept, total = len(keptRecords), len(items)
+			served = append(append(served, keptRecords...), retirements...)
 			return nil
 		})
 	}()
+	if err == nil {
+		plantPullReceipts(ctx, storage, baseURL, repoID, served)
+	}
 	return kept, total, manifestErr, err
+}
+
+// plantPullReceipts acknowledges the versions the feed itself served: the
+// server has them, so the push half treats them as Unchanged instead of
+// re-sending them every sync — or, when their anchor commits were never
+// fetched here, holding them as "waiting on a push" (COR-2435). A locally
+// merged or enriched record hashes differently and still uploads. Best-effort:
+// without the receipt the next push just re-sends, which the server dedupes.
+func plantPullReceipts(ctx context.Context, storage repoStorage, baseURL, repoID string, records []factRecord) {
+	if len(records) == 0 {
+		return
+	}
+	lock, err := acquireHostedUploadLock(ctx, storage.BrainDir)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	receiptPath := hostedUploadReceiptPath(baseURL, repoID)
+	receipts, err := loadHostedUploadReceipts(storage.BrainDir, receiptPath)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, rec := range factsync.SanitizeForEgress(records) {
+		body, err := json.Marshal(rec)
+		if err != nil {
+			continue
+		}
+		if version := hostedUploadHash(body); !receipts.Versions[version] {
+			receipts.Versions[version] = true
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveHostedUploadReceipts(storage.BrainDir, receiptPath, receipts)
+	}
 }

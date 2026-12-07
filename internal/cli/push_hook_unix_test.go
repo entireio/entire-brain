@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,9 +70,40 @@ func TestPushHookForwardsRefListAndChains(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	want := "memory\nnotify\n--event\npush\n--pushed\n" + sha1 + "\n"
+	want := "memory\nnotify\n--event\npush\n--pushed\n" + sha1 + "\n--remote\nhttps://example.com/repo.git\n"
 	if args != want {
-		t.Fatalf("notify argv:\n got %q\nwant %q (deleted refs' zero SHAs excluded)", args, want)
+		t.Fatalf("notify argv:\n got %q\nwant %q (deleted refs' zero SHAs excluded; remote URL forwarded)", args, want)
+	}
+}
+
+// A push the chained hook rejects never happened: notify must not fire, or the
+// --pushed shortcut would upload anchors for commits the remote never received
+// (trail 3106 finding).
+func TestPushHookRejectedChainSkipsNotify(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "self")
+	argsFile := filepath.Join(dir, "self-args")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(dir, "pre-push")
+	if err := os.WriteFile(hook, []byte(pushHookContent(self)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook+pushHookBackupSuffix, []byte("#!/bin/sh\ncat >/dev/null\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("sh", hook, "origin", "https://example.com/repo.git")
+	cmd.Stdin = strings.NewReader("refs/heads/x 630041bf5b7670001df6eaedced9fb99247e6782 refs/heads/x 0000000000000000000000000000000000000000\n")
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("hook must propagate the chained hook's rejection, got %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatalf("notify must not fire on a rejected push (stat err %v)", err)
 	}
 }
 
