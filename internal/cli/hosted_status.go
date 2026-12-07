@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 )
 
 // brainStatusHosted is the status report's hosted-brain connection section,
@@ -32,6 +34,10 @@ type brainStatusHosted struct {
 	// pause is dead state (the next successful sync retires it) and is not
 	// reported.
 	NoAccessUntil time.Time `json:"no_access_until,omitzero"`
+	// HeldPending counts memories containment keeps home because an anchor
+	// commit is not pushed yet (COR-2435). The status caller fills it; the
+	// binding alone cannot.
+	HeldPending int `json:"held_pending,omitempty"`
 }
 
 const (
@@ -84,6 +90,34 @@ func buildHostedStatus(brainDir string, now time.Time) (*brainStatusHosted, stri
 	return hosted, warning
 }
 
+// countHeldMemories reports how many stored records upload containment
+// (COR-2435) would keep home right now: unreceipted records with a commit
+// anchor no origin remote-tracking ref contains. It shares pendingEgressRecords with
+// the push, so the count cannot drift from what sync actually holds, and
+// already-acknowledged versions neither count nor cost git calls — the
+// per-commit reachability work happens only for genuinely pending records,
+// which is normally none. Status-only and read-only; an unreadable store or
+// receipt file reports zero rather than failing status.
+func countHeldMemories(ctx context.Context, runner CommandRunner, repoDir, brainDir, baseURL, repoID string) int {
+	facts, err := factstore.Load(brainDir)
+	if err != nil || len(facts) == 0 {
+		return 0
+	}
+	receipts, err := loadHostedUploadReceipts(brainDir, hostedUploadReceiptPath(baseURL, repoID))
+	if err != nil {
+		return 0
+	}
+	pending, _, _, _ := pendingEgressRecords(facts, receipts)
+	containment := newAnchorContainment(runner, repoDir, nil)
+	held := 0
+	for _, rec := range pending {
+		if !containment.publishable(ctx, rec) {
+			held++
+		}
+	}
+	return held
+}
+
 // hostedStateLabel is the short-report value for the "Brainstore:" item; the
 // cause and remedy live in the verbose line (hostedStatusLine).
 func hostedStateLabel(state string) string {
@@ -106,10 +140,14 @@ func hostedStatusLine(h *brainStatusHosted) string {
 			return fmt.Sprintf("Connected to Brainstore, but sync is paused until %s — the server denied access to this repo; run '%s' once access is granted",
 				h.NoAccessUntil.UTC().Format(time.RFC3339), base.BrainInvocation(os.LookupEnv, "connect"))
 		}
-		if h.Synced {
-			return "Connected to Brainstore (synced)"
+		label := "Connected to Brainstore (synced)"
+		if !h.Synced {
+			label = "Connected to Brainstore (not synced yet)"
 		}
-		return "Connected to Brainstore (not synced yet)"
+		if h.HeldPending > 0 {
+			label += fmt.Sprintf("; %d memory(ies) held back — their anchor commit is not pushed yet", h.HeldPending)
+		}
+		return label
 	case hostedStateDisconnected:
 		return "Disconnected from Brainstore (run '" + base.BrainInvocation(os.LookupEnv, "connect") + "' to join)"
 	default:

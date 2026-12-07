@@ -52,6 +52,9 @@ type hostedSyncOutcome struct {
 	PushedChanged int
 	FeedTotal     int
 	Kept          int
+	// Held counts records kept home because an anchor commit is not pushed
+	// yet (COR-2435). They stay pending and retry on every later sync event.
+	Held int
 }
 
 // hostedFactsSyncAndPull closes the hosted-memory loop on the per-fact wire
@@ -83,7 +86,12 @@ type hostedSyncOutcome struct {
 // half completed — the half that proves the exchange (the per-branch marker
 // keys off it). Callers that promise a sync to the user (connect) key their
 // report off PullSucceeded; background callers keep ignoring it.
-func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage) (hostedSyncOutcome, error) {
+//
+// pushedTips is the pre-push ref list's local SHAs when the trigger was a git
+// push: commits the remote is about to have. Facts anchored to them upload in
+// this same beat, so memories ride the push that delivers their commits
+// (COR-2435); every other anchor commit must already be remote-tracked.
+func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, pushedTips ...string) (hostedSyncOutcome, error) {
 	if base.BrainNoEgressMode() {
 		return hostedSyncOutcome{}, nil
 	}
@@ -123,11 +131,15 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	// link, so only the interactive `memories sync` reports it.
 	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
+	containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
 	rebound := false
 	for {
-		counts, skipped, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID)
+		counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
 		if skipped > 0 {
 			fmt.Fprintf(errW, "hosted sync: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
+		}
+		if held > 0 {
+			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
 		}
 		pushed := pushErr == nil
 		if pushErr != nil {
@@ -186,7 +198,7 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 		return hostedSyncOutcome{
 			Attempted: true, PullSucceeded: true,
 			PushedAdded: counts.Added, PushedChanged: counts.Changed,
-			FeedTotal: total, Kept: kept,
+			FeedTotal: total, Kept: kept, Held: held,
 		}, nil
 	}
 }
@@ -266,98 +278,123 @@ func pauseHostedSyncNoAccessContext(ctx context.Context, errW io.Writer, opts Op
 }
 
 // pushHostedFacts batch-upserts the branch store. Idempotent server-side, so
-// every trigger can fire it without coordination. It returns the upsert counts
-// and how many unverifiable records stayed home; a non-nil error means the
-// publish did not complete and the branch must not be marked as synced. The
-// caller owns presentation: background sync degrades to pull-only with one
-// stderr line, manual sync fails the command (COR-2202 honesty).
-func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTTPServer, repoID string) (factsync.UpsertCounts, int, error) {
+// every trigger can fire it without coordination. It returns the upsert
+// counts, how many unverifiable records stayed home, and how many records
+// containment held back; a non-nil error means the publish did not complete
+// and the branch must not be marked as synced. The caller owns presentation:
+// background sync degrades to pull-only with one stderr line, manual sync
+// fails the command (COR-2202 honesty).
+//
+// publishable is the containment gate (COR-2435): records it declines stay
+// home without a receipt, so a later event — after their commit is pushed —
+// uploads them. nil means publish everything, for callers with no repo to
+// check against.
+func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTTPServer, repoID string, publishable func(context.Context, factmerge.Record) bool) (factsync.UpsertCounts, int, int, error) {
 	lock, err := acquireHostedUploadLock(ctx, storage.BrainDir)
 	if err != nil {
-		return factsync.UpsertCounts{}, 0, err
+		return factsync.UpsertCounts{}, 0, 0, err
 	}
 	defer lock.Close()
 	receiptPath := hostedUploadReceiptPath(srv.BaseURL, repoID)
 	receipts, err := loadHostedUploadReceipts(storage.BrainDir, receiptPath)
 	if err != nil {
-		return factsync.UpsertCounts{}, 0, err
+		return factsync.UpsertCounts{}, 0, 0, err
 	}
 
 	facts, err := factstore.Load(storage.BrainDir)
 	if err != nil {
-		return factsync.UpsertCounts{}, 0, err
+		return factsync.UpsertCounts{}, 0, 0, err
 	}
 	if len(facts) == 0 {
 		// Nothing to publish counts as a successful (empty) publish; the
 		// server rejects an empty body, so don't send one.
-		return factsync.UpsertCounts{}, 0, nil
+		return factsync.UpsertCounts{}, 0, 0, nil
 	}
-	// Redact local-only provenance coordinates before these facts leave, and
-	// verify this member's own facts BEFORE publishing them — the server
-	// rejects a whole batch for one malformed record, so the check runs here,
-	// per record: one corrupted line must not hold the rest of the store
-	// hostage. Unverifiable records stay home with a note; everything else
-	// uploads.
-	egress := factsync.SanitizeForEgress(facts)
-	publishable := egress[:0]
-	skipped := 0
-	for _, rec := range egress {
-		if err := factmerge.VerifyIdentity(rec); err != nil {
-			skipped++
-			continue
-		}
-		publishable = append(publishable, rec)
-	}
-	egress = publishable
-	if len(egress) == 0 {
+	egress, versions, skipped, unchanged := pendingEgressRecords(facts, receipts)
+	if len(egress) == 0 && unchanged == 0 {
 		// Everything was unpublishable: nothing was shared, so this is a
 		// failed publish, not a vacuous success.
-		return factsync.UpsertCounts{}, skipped, errors.New("no publishable records")
+		return factsync.UpsertCounts{}, skipped, 0, errors.New("no publishable records")
 	}
-	var total factsync.UpsertCounts
-	pending := egress[:0]
-	versions := map[string]bool{}
-	for _, rec := range egress {
-		body, err := json.Marshal(rec)
-		if err != nil {
-			return total, skipped, err
-		}
-		version := hostedUploadHash(body)
-		if receipts.Versions[version] || versions[version] {
-			total.Unchanged++
+	total := factsync.UpsertCounts{Unchanged: unchanged}
+	held := 0
+	pending, pendingVersions := egress[:0], versions[:0]
+	for i, rec := range egress {
+		// Containment runs after the receipt dedupe so only records that would
+		// actually be sent can be held: a version the server already
+		// acknowledged — or that arrived THROUGH the pull, which plants the
+		// same receipt — is Unchanged, never "waiting on a push".
+		if publishable != nil && !publishable(ctx, rec) {
+			held++
 			continue
 		}
-		versions[version] = true
 		pending = append(pending, rec)
+		pendingVersions = append(pendingVersions, versions[i])
 	}
-	egress = pending
+	egress, versions = pending, pendingVersions
 	for start := 0; start < len(egress); start += hostedUpsertChunk {
 		end := min(start+hostedUpsertChunk, len(egress))
 		var buf bytes.Buffer
 		if err := factmerge.WriteNDJSON(&buf, egress[start:end]); err != nil {
-			return total, skipped, err
+			return total, skipped, held, err
 		}
 		counts, err := srv.UpsertFacts(ctx, repoID, buf.Bytes())
 		if err != nil {
-			return total, skipped, err
+			return total, skipped, held, err
 		}
 		total.Added += counts.Added
 		total.Changed += counts.Changed
 		total.Unchanged += counts.Unchanged
 		// Acknowledge only the snapshot actually sent, not a concurrent writer's
 		// newer version. Persist each successful chunk before sending the next.
-		for _, rec := range egress[start:end] {
-			body, err := json.Marshal(rec)
-			if err != nil {
-				return total, skipped, err
-			}
-			receipts.Versions[hostedUploadHash(body)] = true
+		for _, version := range versions[start:end] {
+			receipts.Versions[version] = true
 		}
 		if err := saveHostedUploadReceipts(storage.BrainDir, receiptPath, receipts); err != nil {
-			return total, skipped, err
+			return total, skipped, held, err
 		}
 	}
-	return total, skipped, nil
+	return total, skipped, held, nil
+}
+
+// hostedRecordVersion is the receipt identity of one egress record: every
+// receipt reader and writer must hash exactly these bytes, or dedupe splits.
+func hostedRecordVersion(rec factmerge.Record) (string, error) {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return hostedUploadHash(body), nil
+}
+
+// pendingEgressRecords is the shared gate pipeline in front of every publish
+// and the status counter: redact local-only provenance coordinates
+// (SanitizeForEgress), verify this member's own facts BEFORE they leave — the
+// server rejects a whole batch for one malformed record, so the check runs
+// per record and unverifiable ones stay home (skipped) — and drop versions the
+// receipts already acknowledge (unchanged). The result is the records a push
+// would actually send, paired with their receipt versions.
+func pendingEgressRecords(facts []factmerge.Record, receipts hostedUploadReceipts) (pending []factmerge.Record, versions []string, skipped, unchanged int) {
+	seen := map[string]bool{}
+	for _, rec := range factsync.SanitizeForEgress(facts) {
+		if err := factmerge.VerifyIdentity(rec); err != nil {
+			skipped++
+			continue
+		}
+		version, err := hostedRecordVersion(rec)
+		if err != nil {
+			skipped++
+			continue
+		}
+		if receipts.Versions[version] || seen[version] {
+			unchanged++
+			continue
+		}
+		seen[version] = true
+		pending = append(pending, rec)
+		versions = append(versions, version)
+	}
+	return pending, versions, skipped, unchanged
 }
 
 var errHostedFeedChanged = errors.New("hosted feed changed during preparation")
@@ -396,6 +433,7 @@ func pullHostedFactsAttempt(ctx context.Context, opts Options, repoDir string, s
 	if err != nil {
 		return 0, 0, nil, err
 	}
+	var served []factRecord
 	err = func() error {
 		var state hostedFeedState
 		var items map[string]factsync.FeedItem
@@ -561,8 +599,54 @@ func pullHostedFactsAttempt(ctx context.Context, opts Options, repoDir string, s
 			// masking it.
 			manifestErr = updateFactSourceManifestRecordsLocked(storage.BrainDir, opts.Now().UTC(), existing)
 			kept, total = len(keptRecords), len(items)
+			// The whole cache is stamped every pull, not just this attempt's
+			// pages: a store that upgraded with the feed already cached never
+			// sees those records as pages again, and an unstamped held record
+			// would be counted as "waiting on a push" forever. The cost is one
+			// marshal+hash per cached record — milliseconds, and plant skips
+			// the write when nothing is new.
+			served = append(append(served, keptRecords...), retirements...)
 			return nil
 		})
 	}()
+	if err == nil {
+		plantPullReceipts(ctx, storage, baseURL, repoID, served)
+	}
 	return kept, total, manifestErr, err
+}
+
+// plantPullReceipts acknowledges the versions the feed itself served: the
+// server has them, so the push half treats them as Unchanged instead of
+// re-sending them every sync — or, when their anchor commits were never
+// fetched here, holding them as "waiting on a push" (COR-2435). A locally
+// merged or enriched record hashes differently and still uploads. Best-effort:
+// without the receipt the next push just re-sends, which the server dedupes.
+func plantPullReceipts(ctx context.Context, storage repoStorage, baseURL, repoID string, records []factRecord) {
+	if len(records) == 0 {
+		return
+	}
+	lock, err := acquireHostedUploadLock(ctx, storage.BrainDir)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	receiptPath := hostedUploadReceiptPath(baseURL, repoID)
+	receipts, err := loadHostedUploadReceipts(storage.BrainDir, receiptPath)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, rec := range factsync.SanitizeForEgress(records) {
+		version, err := hostedRecordVersion(rec)
+		if err != nil {
+			continue
+		}
+		if !receipts.Versions[version] {
+			receipts.Versions[version] = true
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveHostedUploadReceipts(storage.BrainDir, receiptPath, receipts)
+	}
 }

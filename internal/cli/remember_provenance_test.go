@@ -60,6 +60,16 @@ func scriptCheckpointLinking(f *entityIndexFixture) {
 	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
 	f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommits[1].sha + gitLogFieldSeparator + entityFixtureCommits[1].at + gitLogFieldSeparator + entityFixtureMessage(1) + gitLogRecordSeparator}
 	f.runner.responses[fakeCommandKey("git", "rev-list", "main")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\n"}
+	scriptPushedCommit(f, entityFixtureCommitA)
+	scriptPushedCommit(f, entityFixtureCommitB)
+}
+
+// scriptPushedCommit makes upload containment (COR-2435) see the commit as
+// remote-tracked, so anchored facts stay publishable in fixtures that predate
+// the containment gate.
+func scriptPushedCommit(f *entityIndexFixture, commit string) {
+	f.runner.responses[fakeCommandKey("git", "cat-file", "-e", commit+"^{commit}")] = fakeCommandResponse{}
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin")] = fakeCommandResponse{stdout: "refs/remotes/origin/main\n"}
 }
 
 func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
@@ -78,7 +88,7 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 			server := newHostedFakeServer(t, fake)
 			client := &factsync.HTTPServer{BaseURL: server.URL, Token: fakeJWT}
 			// Upload before capture. Later provenance must produce a new upload version.
-			if _, _, err := pushHostedFacts(context.Background(), f.storage, client, "repo1"); err != nil {
+			if _, _, _, err := pushHostedFacts(context.Background(), f.storage, client, "repo1", nil); err != nil {
 				t.Fatal(err)
 			}
 			f.writeLocalCheckpoints(t)
@@ -90,7 +100,7 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 			oldWork, oldWorker := memoryPushWorkLaunch, memoryWorkerLaunch
 			t.Cleanup(func() { memoryPushWorkLaunch, memoryWorkerLaunch = oldWork, oldWorker })
 			memoryWorkerLaunch = func(string) error { return nil }
-			memoryPushWorkLaunch = func(repoDir, branch string) error {
+			memoryPushWorkLaunch = func(repoDir, branch string, _, _ string) error {
 				_, err := execute(t, newMemoryPushWorkCommand(f.opts), "--branch", branch)
 				return err
 			}
@@ -130,7 +140,7 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 					t.Fatalf("duplicate links: %q %+v", rec.Text, rec.Provenance)
 				}
 			}
-			if _, _, err := pushHostedFacts(context.Background(), f.storage, client, "repo1"); err != nil {
+			if _, _, _, err := pushHostedFacts(context.Background(), f.storage, client, "repo1", nil); err != nil {
 				t.Fatal(err)
 			}
 			if fake.upsertCount() != 2 {

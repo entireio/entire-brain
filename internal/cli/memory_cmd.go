@@ -310,7 +310,7 @@ func reconcileMemoryAndLaunch(ctx context.Context, opts Options, repoDir, trigge
 }
 
 func newMemoryNotifyCommand(opts Options) *cobra.Command {
-	var event, session, branch, repoKey string
+	var event, session, branch, repoKey, pushed, remote string
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "notify",
@@ -355,7 +355,7 @@ func newMemoryNotifyCommand(opts Options) *cobra.Command {
 			// per-session lifecycle record to write and no worker to nudge.
 			// Best-effort; a later sync event retries pending records.
 			if event == "push" {
-				if err := memoryPushWorkLaunch(repoDir, strings.TrimSpace(branch)); err != nil {
+				if err := memoryPushWorkLaunch(repoDir, strings.TrimSpace(branch), strings.TrimSpace(pushed), strings.TrimSpace(remote)); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "push work launch failed (pending until the next sync): %v\n", err)
 				}
 				if jsonOut {
@@ -365,7 +365,9 @@ func newMemoryNotifyCommand(opts Options) *cobra.Command {
 				return nil
 			}
 			if event == "checkpoint" {
-				if err := memoryPushWorkLaunch(repoDir, strings.TrimSpace(branch)); err != nil {
+				// A checkpoint carries no pre-push ref list; anchors must
+				// already be remote-tracked to upload.
+				if err := memoryPushWorkLaunch(repoDir, strings.TrimSpace(branch), "", ""); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint upload launch failed (pending until the next sync): %v\n", err)
 				}
 			}
@@ -392,6 +394,8 @@ func newMemoryNotifyCommand(opts Options) *cobra.Command {
 	cmd.Flags().StringVar(&session, "session", "", "Canonical session id (required for session/checkpoint events)")
 	cmd.Flags().StringVar(&branch, "branch", "", "Captured branch when the host knows it")
 	cmd.Flags().StringVar(&repoKey, "repo-key", "", "Optional canonical repository key; when supplied, must match the resolved repository")
+	cmd.Flags().StringVar(&pushed, "pushed", "", "Comma-separated local SHAs from the pre-push ref list (push event only)")
+	cmd.Flags().StringVar(&remote, "remote", "", "URL of the remote the push targets (push event only)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit machine-readable JSON")
 	return cmd
 }
