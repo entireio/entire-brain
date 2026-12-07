@@ -49,9 +49,9 @@ over the per-fact wire: push this branch's memories, pull the team's delta feed.
 It is the same exchange the background sync runs, except failures fail the
 command instead of degrading silently.
 
-A memory whose anchor commit is not on any remote-tracking ref stays local
-("held back"): uploading it would leave a dangling commit reference on the
-server. Push the commit's branch and sync again to upload it.
+A memory whose anchor commit is not on an origin remote-tracking ref stays
+local ("held back"): uploading it would leave a dangling commit reference on
+the server. Push the commit's branch to origin and sync again to upload it.
 
 Memory sync is hosted-only. The default target is the connected binding
 ('` + base.BrainInvocation(os.LookupEnv, "connect") + `'); on an unconnected repo a plain sync fails and

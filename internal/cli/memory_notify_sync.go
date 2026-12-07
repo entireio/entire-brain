@@ -74,9 +74,13 @@ func newMemoryPushWorkCommand(opts Options) *cobra.Command {
 }
 
 // pushRemoteIsPrimary reports whether the pre-push remote URL is the repo's
-// origin URL. ponytail: origin-as-primary heuristic — the hosted mirror
-// tracks the repo's canonical remote, which this assumes is named origin; a
-// non-origin primary just loses the same-beat shortcut, never correctness.
+// origin URL. ponytail: origin-as-primary heuristic, shared with the
+// containment scan of refs/remotes/origin — the hosted mirror tracks the
+// repo's canonical remote, which this assumes is named origin. A clone whose
+// canonical remote is NOT named origin therefore holds commit-anchored
+// memories indefinitely; the hold is visible (sync warning, status
+// held_pending), and the upgrade path is server-side anchor validation or a
+// configurable primary-remote name.
 func pushRemoteIsPrimary(ctx context.Context, opts Options, repoDir, remote string) bool {
 	remote = strings.TrimSpace(remote)
 	if remote == "" {

@@ -92,7 +92,7 @@ func buildHostedStatus(brainDir string, now time.Time) (*brainStatusHosted, stri
 
 // countHeldMemories reports how many stored records upload containment
 // (COR-2435) would keep home right now: unreceipted records with a commit
-// anchor no remote-tracking ref contains. It shares pendingEgressRecords with
+// anchor no origin remote-tracking ref contains. It shares pendingEgressRecords with
 // the push, so the count cannot drift from what sync actually holds, and
 // already-acknowledged versions neither count nor cost git calls — the
 // per-commit reachability work happens only for genuinely pending records,

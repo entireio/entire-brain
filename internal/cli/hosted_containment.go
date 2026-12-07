@@ -11,8 +11,8 @@ import (
 // record whose anchors cite a commit the remote does not have would become an
 // orphan on the server (COR-2435; the reconciler burns its replication grace
 // on it and records anchor_object_missing). A commit qualifies when it is
-// reachable from a remote-tracking ref, or from a tip in the pre-push ref
-// list — the hook passes those so memories ride the same push that delivers
+// reachable from an ORIGIN remote-tracking ref, or from a tip in the pre-push
+// ref list — the hook passes those so memories ride the same push that delivers
 // their commits (the trail invariant). Held records stay in the local store
 // and retry on every later sync event; pushing their branch makes them
 // eligible.
