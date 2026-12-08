@@ -227,8 +227,13 @@ func TestMovedCheckpointRefsRetryAKnownUnreadableCheckpoint(t *testing.T) {
 	if got := countCalls(runner, unreadableExplainKey()); got != 2 {
 		t.Fatalf("moved refs must retry the checkpoint once: asked %d times, want 2", got)
 	}
-	if ledger := loadUnreadableCheckpoints(storage.BrainDir); len(ledger.Checkpoints) != 0 {
-		t.Fatalf("a checkpoint that now reads is still recorded as unreadable: %+v", ledger)
+	// Its transcript is not local here, so a retry record may still tie its
+	// session to it; what must go is the "unreadable" answer.
+	if answered := loadUnreadableCheckpoints(storage.BrainDir).answered(); len(answered) != 0 {
+		t.Fatalf("a checkpoint that now reads is still recorded as unreadable: %+v", answered)
+	}
+	if notice := statusUnreadableCheckpoints(storage.BrainDir); notice != nil {
+		t.Fatalf("status still counts a checkpoint that now reads: %+v", notice)
 	}
 }
 
@@ -978,5 +983,33 @@ func TestAPartialExportAfterTheRefsMovedLeavesUnlistedCheckpointsToBeAskedAgain(
 	runWorkerOnce(t, opts)
 	if got := countCalls(runner, unreadableExplainKey()); got != before+1 {
 		t.Fatalf("after the refs moved, the worker skipped a checkpoint only a partial export had seen: %d reads, want %d", got, before+1)
+	}
+}
+
+// A session can become unavailable for want of its transcript while its
+// checkpoint still reads, before any read of that checkpoint has failed. If
+// the checkpoint later turns unreadable, the manifest no longer serves the
+// session, so only a record made when it went unavailable still ties it to
+// that checkpoint.
+func TestASessionUnavailableBeforeItsCheckpointTurnsUnreadableKeepsItsFacts(t *testing.T) {
+	opts, repoDir, storage, runner := publishBothThenLoseOne(t)
+	// The checkpoint still reads; only its transcript is gone.
+	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
+	}
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("transcript missing: the worker failed its prepass: %s", out)
+	}
+	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("setup: session-two was not published as unavailable")
+	}
+
+	runner.responses[unreadableExplainKey()] = checkpointNotFound
+	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("unreadable: the worker failed its prepass: %s", out)
+	}
+	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("a session that was unavailable before its checkpoint turned unreadable was dropped, so its facts would read as deleted")
 	}
 }

@@ -186,10 +186,11 @@ type unreadableCheckpointRecord struct {
 	// not treated as deleted while the checkpoint cannot be read.
 	Sessions []bmanifest.UnavailableSession `json:"sessions,omitempty"`
 	// Retry marks a record whose checkpoint the last pass asked about without
-	// getting "unreadable" back: it read, or the read failed for a reason
-	// that clears. No pass skips it and status does not count it. It is kept
-	// only so its sessions survive an export that refuses before publishing;
-	// a published export removes it.
+	// getting "unreadable" back (it read, or the read failed for a reason
+	// that clears), or one made for sessions published as unavailable while
+	// their checkpoint still read. No pass skips it and status does not count
+	// it. It keeps its sessions tied to the checkpoint until the published
+	// manifest serves all of them, and is removed then.
 	Retry bool `json:"retry,omitempty"`
 }
 
@@ -316,6 +317,38 @@ func mergeUnavailableSessions(lists ...[]bmanifest.UnavailableSession) []bmanife
 		}
 	}
 	return out
+}
+
+// recordTranscriptUnavailableLocked ties sessions published as unavailable
+// for want of transcripts to their checkpoints, as retry records, so a later
+// unreadable read of that checkpoint still finds them. fresh starts the record
+// over instead of adding to it. Needs the brain write lock held.
+func recordTranscriptUnavailableLocked(brainDir string, byCheckpoint map[string][]bmanifest.UnavailableSession, fresh bool, now time.Time) error {
+	ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Checkpoints: map[string]unreadableCheckpointRecord{}}
+	if !fresh {
+		ledger = loadUnreadableCheckpoints(brainDir)
+	}
+	changed := fresh
+	for id, sessions := range byCheckpoint {
+		if id == "" {
+			continue
+		}
+		record, known := ledger.Checkpoints[id]
+		if !known {
+			record = unreadableCheckpointRecord{FirstSeen: now, LastSeen: now, Retry: true}
+		}
+		merged := mergeUnavailableSessions(record.Sessions, sessions)
+		if known && len(merged) == len(record.Sessions) {
+			continue
+		}
+		record.Sessions = merged
+		ledger.Checkpoints[id] = record
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return saveUnreadableCheckpointsLocked(brainDir, ledger)
 }
 
 // servedSessions is every session the published brain serves.

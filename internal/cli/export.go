@@ -245,6 +245,10 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 	// not read this time; routedDiscovery says whether the record of those
 	// checkpoints is this export's to keep.
 	var carriedUnavailable []bmanifest.UnavailableSession
+	// transcriptUnavailable are the sessions this export publishes only as
+	// unavailable for want of transcript bytes, by the checkpoint that names
+	// them, so the record can still tie them to it if it turns unreadable.
+	transcriptUnavailable := map[string][]bmanifest.UnavailableSession{}
 	var unreadable *unreadableCheckpointState
 	routedDiscovery := selected == nil
 	// Only a list of the whole catalog can show that a recorded checkpoint
@@ -446,6 +450,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 						continue
 					}
 					entry := bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch}
+					transcriptUnavailable[session.LatestCheckpoint] = append(transcriptUnavailable[session.LatestCheckpoint], entry)
 					if !seenUnavailable[entry] {
 						seenUnavailable[entry] = true
 						manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
@@ -512,11 +517,14 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			if err := writeExportCursor(cursorFile, manifest); err != nil {
 				return err
 			}
-			// Only routed discovery keeps the record of checkpoints Entire
-			// could not read; once the brain exports without it, nothing
-			// would ever update the record, so it goes.
-			if !routedDiscovery && completeInventory {
-				if err := os.Remove(unreadableCheckpointsFile(outputDir)); err != nil && !os.IsNotExist(err) {
+			// Written with the manifest, not after it: these sessions leave
+			// the served set here, and the record is then all that ties them
+			// to their checkpoints. Only routed discovery keeps the rest of
+			// the record; once the brain exports without it, nothing would
+			// ever update those entries, so a complete direct export starts
+			// the record over.
+			if !outputExplicit {
+				if err := recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, !routedDiscovery && completeInventory, opts.Now().UTC()); err != nil {
 					return err
 				}
 			}
