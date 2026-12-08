@@ -1,0 +1,99 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "01M9ANZ7JBTGE7AB5VXXXTR72P",
+  "session_id": "1c992864-63f2-41b8-9225-a267a42e28e6",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-08T11:17:40.444913Z",
+  "branch": "muskan/stop-retrying-checkpoint-failures-that-cannot-fix-themselves",
+  "checkpoints_count": 3,
+  "save_step_count": 1,
+  "files_touched": [
+    "internal/cli/checkpoint_unreadable.go",
+    "internal/cli/checkpoint_unreadable_test.go",
+    "internal/cli/export.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "d90796f0ebdd",
+  "checkpoint_transcript_start": 3431,
+  "transcript_lines_at_start": 3431,
+  "compact_transcript_start": 383,
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 14553,
+    "cache_read_tokens": 3953183,
+    "output_tokens": 14808,
+    "api_call_count": 16
+  },
+  "session_token_usage": {
+    "input_tokens": 794,
+    "cache_creation_tokens": 882473,
+    "cache_read_tokens": 66425171,
+    "output_tokens": 287930,
+    "api_call_count": 333
+  },
+  "redaction": {
+    "replacements": 30,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 30,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-update-trail-context-2026-12-04T14:46:39.844639Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "update-trail-context"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "71123056ea3d",
+      "timestamp": "2026-12-04T14:46:39.844639Z",
+      "native": {
+        "command": "/update-trail-context"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/update-trail-context",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "prompt-skill-claude-code-unslop-2026-12-04T14:48:10.605933Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "unslop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "e0c07a0d4adf",
+      "timestamp": "2026-12-04T14:48:10.605933Z",
+      "native": {
+        "command": "/unslop"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/unslop",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 55
+  }
+}
