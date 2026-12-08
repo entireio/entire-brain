@@ -267,6 +267,11 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		}
 		warnings = append(warnings, discoverWarnings...)
 		checkpointsScanned = len(checkpoints)
+		// A list Entire could not finish, or the local refs standing in for
+		// it, is not the whole catalog either.
+		if hasCheckpointScopeIncompleteWarning(discoverWarnings) {
+			completeInventory = false
+		}
 
 		// Discovery has settled membership. The metadata for the checkpoints
 		// whose bytes are already here does not need a child process each, so
@@ -511,20 +516,25 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			manifest.Warnings, manifest.SuppressedWarnings, rawWarningTotal = usefulExportWarningsDetailed(manifest.Warnings, exportOpts.debug)
 			manifest.Sessions = sessions
 			manifest.Branches = summarizeBranchExports(sessions, branchDirs, defaultBranch)
+			// Before the manifest, not after it: these sessions leave the
+			// served set with this write, and the record is then all that
+			// ties them to their checkpoints.
+			if !outputExplicit {
+				if err := recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, false, opts.Now().UTC()); err != nil {
+					return err
+				}
+			}
 			if err := writeBrainSessionSourceLocked(outputDir, repoKey, manifest); err != nil {
 				return err
 			}
 			if err := writeExportCursor(cursorFile, manifest); err != nil {
 				return err
 			}
-			// Written with the manifest, not after it: these sessions leave
-			// the served set here, and the record is then all that ties them
-			// to their checkpoints. Only routed discovery keeps the rest of
-			// the record; once the brain exports without it, nothing would
-			// ever update those entries, so a complete direct export starts
-			// the record over.
-			if !outputExplicit {
-				if err := recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, !routedDiscovery && completeInventory, opts.Now().UTC()); err != nil {
+			// Only routed discovery keeps the rest of the record; once the
+			// brain exports without it, nothing would ever update those
+			// entries, so a complete direct export starts the record over.
+			if !outputExplicit && !routedDiscovery && completeInventory {
+				if err := recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, true, opts.Now().UTC()); err != nil {
 					return err
 				}
 			}

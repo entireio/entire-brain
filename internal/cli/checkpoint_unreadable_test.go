@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"github.com/spf13/cobra"
 )
@@ -1011,5 +1012,88 @@ func TestASessionUnavailableBeforeItsCheckpointTurnsUnreadableKeepsItsFacts(t *t
 	}
 	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
 		t.Fatal("a session that was unavailable before its checkpoint turned unreadable was dropped, so its facts would read as deleted")
+	}
+}
+
+// While the brain skips checkpoints it could not read, its catalog is partial
+// in the same way a branch-scoped export's is: those checkpoints' sessions
+// may be missing from it. The mirror must not judge membership then, so no
+// fact is deleted on a catalog the brain knows is incomplete. A record that
+// only waits to be asked again does not make the catalog partial.
+func TestMirrorSkipsWhileCheckpointsAreSkipped(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		retry      bool
+		wantMirror bool
+	}{
+		{"skipped checkpoint", false, false},
+		{"retry record only", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brainDir := writePrivacyFixture(t)
+			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+			facts := []factRecord{{
+				ID: "fact:from-skipped", Kind: factKindDecision, Text: "distilled from a session whose checkpoint is skipped",
+				Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
+				Provenance: []factAnchor{{SessionID: "session-not-in-this-window", Transcript: "sessions/other/older.jsonl"}},
+			}}
+			if err := factstore.Write(brainDir, facts); err != nil {
+				t.Fatal(err)
+			}
+			ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "refs", Checkpoints: map[string]unreadableCheckpointRecord{
+				unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Retry: tc.retry},
+			}}
+			if err := saveUnreadableCheckpoints(context.Background(), brainDir, ledger); err != nil {
+				t.Fatal(err)
+			}
+			counts, err := mirrorBrainToCheckpointCatalog(brainDir, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if acted := !counts.empty(); acted != tc.wantMirror {
+				t.Fatalf("mirror acted = %v, want %v: %+v", acted, tc.wantMirror, counts)
+			}
+		})
+	}
+}
+
+// The record of a session published as unavailable for a missing transcript
+// must be on disk before the manifest stops serving the session: if the
+// record cannot be written, the manifest must not change.
+func TestTranscriptUnavailableSessionsAreRecordedBeforeTheManifestChanges(t *testing.T) {
+	opts, _, storage, runner := publishBothThenLoseOne(t)
+	// The checkpoint still reads; only its transcript is gone, so the early
+	// save has nothing to write and only the publish step records it.
+	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
+	}
+	if err := os.MkdirAll(filepath.Join(unreadableCheckpointsFile(storage.BrainDir), "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out := runWorkerOnce(t, opts); !strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("an export that could not record a transcript-unavailable session still succeeded: %s", out)
+	}
+	if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("the manifest stopped serving a session whose record was never written")
+	}
+}
+
+// When Entire cannot list the catalog, discovery falls back to the local
+// refs. That list is not the whole catalog, so it cannot show that a recorded
+// checkpoint is gone.
+func TestALocalOnlyFallbackListKeepsTheRecord(t *testing.T) {
+	opts, _, storage, runner := publishBothThenLoseOne(t)
+	runWorkerOnce(t, opts)
+	if _, ok := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]; !ok {
+		t.Fatal("setup: the unreadable checkpoint was not recorded")
+	}
+
+	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{
+		stderr: "Error: could not list checkpoints\n",
+		err:    errors.New("entire [checkpoint explain --json --search-all]: exit status 1: Error: could not list checkpoints"),
+	}
+	_, _ = execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire")
+	if _, ok := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]; !ok {
+		t.Fatal("a local-only fallback list dropped the record of a checkpoint it could not see")
 	}
 }
