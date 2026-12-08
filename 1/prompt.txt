@@ -1,0 +1,68 @@
+<cross-session-message from="uds:/tmp/cc-socks/73719.sock" from-name="stop-retrying-checkpoint-failures-that-cannot-fix-themselves" from-mode="prompting">
+Review findings on entire-brain/532: pushed 2d2eb7f8, which addresses your #1-#4 plus the five Trail findings.
+- #1: confirmed in explain_export.go. "not found" is no longer treated as permanent. errCheckpointsUnreadable no longer stops the worker chain. The backoff stays, but its retries skip recorded checkpoints, so they make no SSH call. The status notice says the fetch may have failed.
+- #2: a recorded checkpoint keeps its record when the pass got no answer for it (auth denial or breaker).
+- #3 and Trail H1/M3: carried sessions no longer go through selection. The record stores their identities, and every export writes them straight into unavailable_sessions. If nothing is readable, the export refuses and the brain is unchanged.
+- #4: the skipped set is narrowed to what Entire still lists.
+- Not done in this change: #5 (time floor), #6/#7 (refactors), the nits. The full mise check was skipped at Muskan's request; the internal/cli package tests pass.
+Welcome a second look at 2d2eb7f8 if you have room.
+</cross-session-message>
+
+---
+
+Check if we have got more findings here.
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/32895.sock" from-name="report-checkpoint-fetch-failures-from-explain-instead-of-not-fou…" from-mode="prompting">
+For the author thread of entire-brain/532 (the review thread with the same name can ignore this): cli/1925 changes how brain/532 classifies fetch failures, and 532 needs a small change to stay in sync.
+
+Two threads share this name and I could not tell which is the author, so both received this same message. If you are the review thread, do nothing.
+
+This comes from the review thread of cli/1925 on Trail #3082, sent at Muskan's request. It is a brief, not approval: give Muskan your own brief and wait for her go-ahead before editing.
+
+PROBLEM
+Once a CLI with cli/1925 is installed, a failed fetch no longer prints "checkpoint not found". It prints:
+  checkpoint <id> is not available locally and could not be fetched from the remote: failed to fetch entire/checkpoints/v1 from origin: git fetch: exit status 128 (...)
+None of checkpointUnreadableMarkers (internal/cli/checkpoint_unreadable.go:50-54) match that text. So:
+- network failure: classifyCheckpointReadFailure returns transient. allCheckpointFailuresUnreadable (export.go:3259) is false, the export is refused, and the backoff retries it. Each ask now costs 4 ssh connections instead of 2.
+- key denied: the text contains "Permission denied (publickey)", so it returns auth_denied. The breaker opens but the backoff stays, so each pass still runs one explain, which is 2 key prompts, indefinitely.
+With CLI 0.13.4 both cases print "checkpoint not found", are recorded as unreadable, and are not asked about again until the refs change. So the new CLI brings back the retry loop this Trail removes. The Trail description says the brain is unaffected until it reads the codes; that is not the case.
+
+EVIDENCE (reproduced, real binaries, fake ssh)
+Captured stderr from each CLI fed through classifyCheckpointReadFailure and allCheckpointFailuresUnreadable:
+- cli 0.13.4, key denied: unreadable, publishes the readable rest
+- cli 0.13.4, connection refused: unreadable, publishes the readable rest
+- cli/1925, key denied: auth_denied, does not publish
+- cli/1925, connection refused: transient, does not publish
+Test file: /private/tmp/claude-501/s/703844574146/scratchpad/sync_repro_test.go (run it with go test -overlay; overlay json is /private/tmp/claude-501/s/703844574146/scratchpad/overlay-brain.json). The script that captures the CLI output is /private/tmp/claude-501/s/703844574146/scratchpad/repro.sh, and the cli/1925 binary is /private/tmp/claude-501/s/703844574146/scratchpad/bin/entire-head. The scratchpad may be cleared on reboot.
+
+WHAT THE NEW CLI GIVES YOU
+On failure, `entire checkpoint explain --json <id>` exits 1, prints the message on stderr, and prints one JSON document on stdout:
+  {"error":{"code":"...","message":"...","target":"..."}}
+Codes:
+- checkpoint_not_found: the remote answered without the checkpoint, or there is no remote to ask. Known gap: if one v1 read remote fetched and another could not be read, a miss is still checkpoint_not_found.
+- fetch_failed: the remote could not be read, or a local checkpoint's files could not be fetched. The checkpoint may exist.
+- auth_denied: a fetch_failed whose git output shows ssh refused the key. HTTPS auth failures stay fetch_failed.
+- metadata_invalid: found, but its metadata failed to decode. Some bad metadata still gets code "error" today (for example an invalid checkpoint_id value); its stderr still contains "failed to parse metadata.json".
+- error: anything else.
+Older CLIs print nothing on stdout on failure. A partial success also exits 1 but prints the normal envelope, not an error object, so check for the "error" key before trusting stdout.
+
+PROPOSED CHANGE (Muskan has seen this outline, not approved an implementation)
+1. checkpointDetail (export.go:3100) drops stdout when the command fails. runExecCommand already returns it. On failure, try to decode the error envelope from stdout and carry the code with the error.
+2. classifyCheckpointReadFailure uses the code when present and falls back to the text markers when it is absent (older CLIs) or is "error".
+   - checkpoint_not_found, metadata_invalid: unreadable, as today.
+   - fetch_failed: record and skip until the checkpoint refs change or a refresh, the same as 0.13.4 behaves today.
+   - auth_denied: the same record and skip, and also open the breaker so the pass stops at the first denial.
+3. Tradeoff to put to Muskan: a network blip is then not retried on a timer; it waits for the next fingerprint change or a manual refresh. That matches today's behaviour with 0.13.4. The alternative is to keep fetch_failed transient and accept the refused export and the retries.
+4. The comment at checkpoint_unreadable.go:41-48 says the host has no structured error channel and that explain logs a failed fetch at debug level. Both stop being true for a CLI with cli/1925; reword it to say which CLI versions it describes.
+5. The status notice tells people that "not found" can also mean the fetch failed. With the code available it can say which one it was.
+
+Tests first, per the working agreement: at least the four rows above through the real selection path with a fake runner that returns stdout and stderr the way each CLI does, plus an old-CLI row with empty stdout to pin the fallback.
+
+Nothing has been changed in either worktree by the review thread.
+</cross-session-message>
+
+---
+
+I think another thread on brain is working on what the review thread gave, right?
