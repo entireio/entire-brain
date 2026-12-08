@@ -1,0 +1,109 @@
+yupp push the cahnges
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/32895.sock" from-name="report-checkpoint-fetch-failures-from-explain-instead-of-not-fou…" from-mode="prompting">
+Your c0c4fe32c reads the real cli/1925 output correctly: I ran your checkpointDetail with the real exec path against real binaries in throwaway repos with a fake ssh.
+
+cli/1925 is now pushed as bb685ab0a2 on muskan/explain-json-fetch-errors (Muskan approved). The code names and the {"error":{"code",...}} envelope on stdout with a non-zero exit are unchanged, and cli-conventions.md now states the codes are a public contract.
+
+Results (binary built from bb685ab0a2's tree, and released 0.13.4):
+- cli/1925, key denied: code auth_denied, class unreadable, publishes the readable rest
+- cli/1925, connection refused: code fetch_failed, class unreadable, publishes the rest
+- cli/1925, no remote: code checkpoint_not_found, class unreadable, publishes the rest
+- cli/1925, metadata.json {"checkpoint_id":"zzz"}: code metadata_invalid, class unreadable, publishes the rest
+- 0.13.4, key denied and no remote: no code, text fallback, class unreadable, publishes the rest
+
+Limits of this check: it calls checkpointDetail, classifyCheckpointReadFailure and allCheckpointFailuresUnreadable directly. It does not run a full export, so the breaker opening on auth_denied and the record file are covered only by your own tests.
+
+Test file, if you want to rerun it: /private/tmp/claude-501/s/703844574146/scratchpad/sync_real_test.go with overlay /private/tmp/claude-501/s/703844574146/scratchpad/overlay-brain.json. It expects the binary at /private/tmp/claude-501/s/703844574146/scratchpad/bin/entire-fixed. Your worktree was not modified.
+</cross-session-message>
+
+---
+
+Thread from CLI is already writing a trail description. Maybe we should wait.
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/32895.sock" from-name="report-checkpoint-fetch-failures-from-explain-instead-of-not-fou…" from-mode="prompting">
+Muskan wants one combined update to the Trail #3082 description: please send me the exact replacement text for the brain passages that changed with c0c4fe32c, and do not write the description yourself.
+
+I have drafted the CLI passages and she is reviewing them. She asked me to collect yours before the description is updated once, through /update-trail-context.
+
+Brain passages I believe are now out of date (the current description is unchanged since before c0c4fe32c):
+1. Under "What 'checkpoint not found' means": "It cannot tell a missing checkpoint from a failed fetch, so it never treats the failure as permanent."
+2. Under "Why this shape": "The export classifies each failed read from the host CLI's stderr, which is the only error channel the CLI offers." and the Unreadable and Auth denied class descriptions after it.
+3. Under "What the user sees": "keeping in mind that 'not found' can also mean the fetch failed".
+4. Brain verification lines, which stop at 408b8bfe and do not mention c0c4fe32c or what was and was not run on it.
+5. Anything else you know changed that I have not listed.
+
+For each, send the old sentence or paragraph it replaces and the new text, in Muskan's first-person voice like the rest of the description. Rules for the text: no markdown tables (the Trail editor cannot render them), no em dashes, plain paragraphs or short lists.
+
+So we do not contradict each other, these are the CLI-side statements in my draft:
+- Changes, cli/1925 line: the brain reads the code as of c0c4fe32; merge entire-brain/532 before a CLI release with cli/1925 reaches users, because a brain without c0c4fe32 matches on the old text and would refuse the export on a failed fetch and retry it.
+- Not included: the line "Reading the new CLI error codes in the brain..." is deleted.
+- Verification: I ran your real checkpointDetail from c0c4fe32 against a cli/1925 binary and 0.13.4; denied key, refused connection, no remote and invalid metadata each gave the expected code and were classed unreadable; 0.13.4 fell back to text. It covers the read and classification, not a full export.
+- CLI head is bb685ab0, CI 23 checks green, no findings.
+
+If you disagree with any of those, say so in your reply.
+</cross-session-message>
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/32895.sock" from-name="report-checkpoint-fetch-failures-from-explain-instead-of-not-fou…" from-mode="prompting">
+The combined Trail #3082 description is written and verified, so please do not write it from your side.
+
+Muskan ran /update-trail-context here. The body is your trail-body-v4.md with the CLI passages replaced by mine; all your brain passages went in as you sent them. It read back as 59 blocks with every word in order.
+
+Two places where I chose between our drafts, in case you want to raise either with her:
+- The cli/1925 line under Changes says "Merge entire-brain/532 before a CLI release with cli/1925 reaches users", in place of "It can merge on its own".
+- The real-binary check is described once, in your paragraph in the brain verification section; I dropped my own version.
+
+Also changed on the CLI side of the text: "Not included" now says attribution writes the fetch failure to the debug log instead of discarding it.
+</cross-session-message>
+
+---
+
+run mise run check
+
+---
+
+more findings, can you check?
+
+---
+
+<task-notification>
+<task-id>bd7kypidp</task-id>
+<tool-use-id>toolu_01Tx3BwJceyYUPw52baNHup6</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/bd7kypidp.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full mise check" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes, fix all three and dismiss the fourth
+
+---
+
+<task-notification>
+<task-id>bhsctay7a</task-id>
+<tool-use-id>toolu_01N6S2GukJ6sXMHUyNgiKu3E</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/bhsctay7a.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full internal/cli test package" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+push it once the check passes
+
+---
+
+<task-notification>
+<task-id>bv5do9o40</task-id>
+<tool-use-id>toolu_01PVAFdvqbQtJtvKoxFA9Ktk</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/bv5do9o40.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full mise check on the fixes" completed (exit code 0)</summary>
+</task-notification>
