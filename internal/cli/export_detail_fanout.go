@@ -43,7 +43,11 @@ type checkpointDetailBreaker struct {
 	open bool
 	// denied records that the breaker opened on an auth denial rather than on
 	// slowness: every further read would raise the same credential prompt.
-	denied bool
+	// It covers a denial recognised from stderr, which refuses the export
+	// and keeps the backoff; deniedCoded is one the host reported by code,
+	// which is recorded and skipped like any unreadable checkpoint.
+	denied      bool
+	deniedCoded bool
 }
 
 func newCheckpointDetailBreaker() *checkpointDetailBreaker {
@@ -73,6 +77,17 @@ func (b *checkpointDetailBreaker) authDenied() bool {
 	return b.denied
 }
 
+// deniedWithCode reports whether the breaker opened on a denial the host
+// reported by code.
+func (b *checkpointDetailBreaker) deniedWithCode() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.deniedCoded
+}
+
 // do runs one detail read through the breaker. A nil breaker passes reads
 // through untouched, so call sites need no guard.
 func (b *checkpointDetailBreaker) do(fetch func() (checkpointExportEnvelope, error)) (checkpointExportEnvelope, error) {
@@ -89,9 +104,13 @@ func (b *checkpointDetailBreaker) do(fetch func() (checkpointExportEnvelope, err
 	detail, err := fetch()
 	elapsed := b.now().Sub(start)
 	b.mu.Lock()
-	if err != nil && classifyCheckpointReadFailure(err) == checkpointReadAuthDenied {
+	if checkpointReadRefusedCredentials(err) {
 		b.open = true
-		b.denied = true
+		if hostErrorCode(err) != "" {
+			b.deniedCoded = true
+		} else {
+			b.denied = true
+		}
 	}
 	if elapsed >= checkpointDetailSlowRead {
 		b.slow++

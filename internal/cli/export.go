@@ -3099,6 +3099,9 @@ func catFileSpecWithPolicy(ctx context.Context, runner CommandRunner, gitDir, sp
 func checkpointDetail(ctx context.Context, runner CommandRunner, repoDir, entireBinary, checkpointID string) (checkpointExportEnvelope, error) {
 	stdout, _, err := runner.Run(ctx, repoDir, entireBinary, "checkpoint", "explain", "--json", checkpointID)
 	if err != nil {
+		if code := checkpointExplainErrorCode(stdout); code != "" {
+			err = &checkpointExplainError{Code: code, err: err}
+		}
 		return checkpointExportEnvelope{}, fmt.Errorf("read checkpoint json: %w", err)
 	}
 
@@ -3176,15 +3179,24 @@ func selectRoutedCheckpointSessionsReporting(ctx context.Context, runner Command
 			})
 		}
 		if detailErr != nil {
-			class := classifyCheckpointReadFailure(detailErr)
-			failures = append(failures, checkpointReadFailure{CheckpointID: checkpoint.CheckpointID, Class: class, Err: detailErr})
+			failure := checkpointReadFailure{CheckpointID: checkpoint.CheckpointID, Class: classifyCheckpointReadFailure(detailErr), Err: detailErr}
+			if failure.Class == checkpointReadUnreadable {
+				failure.Reason = unreadableReason(detailErr)
+			}
 			// One slow host is one problem: the skips fold into a single
 			// counted warning after the loop, not a line per checkpoint.
 			if errors.Is(detailErr, errCheckpointDetailBreakerOpen) {
 				breakerSkipped++
+				// After a coded denial every read would be refused the same
+				// key, so the checkpoints left unasked wait with it.
+				if breaker.deniedWithCode() {
+					failure.Class, failure.Reason = checkpointReadUnreadable, checkpointErrorAuthDenied
+				}
+				failures = append(failures, failure)
 				continue
 			}
-			if class == checkpointReadAuthDenied {
+			failures = append(failures, failure)
+			if checkpointReadRefusedCredentials(detailErr) {
 				warnings = append(warnings, fmt.Sprintf("%s: skipped checkpoint %s because reading it was refused credentials", checkpointScopeIncompleteCode, checkpoint.CheckpointID))
 				continue
 			}
@@ -3234,7 +3246,7 @@ func selectRoutedCheckpointSessionsReporting(ctx context.Context, runner Command
 	if details != nil {
 		reportExportProgress(progress, len(checkpoints), len(checkpoints), len(selected))
 	}
-	if breakerSkipped > 0 && breaker.authDenied() {
+	if breakerSkipped > 0 && (breaker.authDenied() || breaker.deniedWithCode()) {
 		warnings = append(warnings, fmt.Sprintf(
 			"%s: skipped %d checkpoints without asking: a `checkpoint explain` read was refused credentials, and every further read would ask for them again",
 			checkpointScopeIncompleteCode, breakerSkipped))

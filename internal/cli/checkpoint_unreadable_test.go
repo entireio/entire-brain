@@ -631,3 +631,169 @@ func TestStatusNamesUnreadableCheckpointsAndTheRemedy(t *testing.T) {
 		t.Errorf("status called a brain with skipped checkpoints healthy:\n%s", text)
 	}
 }
+
+// hostCLICodedFailure is a failed `checkpoint explain --json` from a CLI that
+// reports why: the same exit and stderr as before, plus one error document on
+// stdout. Older CLIs print nothing on stdout when the read fails.
+func hostCLICodedFailure(code, stderr string) fakeCommandResponse {
+	envelope, err := json.Marshal(map[string]any{"error": map[string]string{
+		"code": code, "message": strings.TrimSpace(stderr), "target": unreadableRemoteID,
+	}})
+	if err != nil {
+		panic(err)
+	}
+	response := hostCLIFailure(stderr)
+	response.stdout = string(envelope) + "\n"
+	return response
+}
+
+const (
+	codedFetchFailedStderr = "Error: checkpoint " + unreadableRemoteID + " is not available locally and could not be fetched from the remote: failed to fetch entire/checkpoints/v1 from origin: git fetch: exit status 128 (ssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.)\n"
+	codedAuthDeniedStderr  = "Error: checkpoint " + unreadableRemoteID + " is not available locally and could not be fetched from the remote: failed to fetch entire/checkpoints/v1 from origin: git fetch: exit status 128 (git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.)\n"
+)
+
+// A CLI that reports codes no longer calls a failed fetch "not found". The
+// checkpoint may exist, but asking again before the refs move or the user
+// refreshes costs the same SSH connections for the same answer, exactly as
+// the older CLI's "not found" did.
+func TestACodedFetchFailureIsRecordedAndTheRestPublished(t *testing.T) {
+	opts, _, storage, runner := unreadableCheckpointFixture(t, hostCLICodedFailure("fetch_failed", codedFetchFailedStderr))
+	launches := captureWorkerRelaunches(t)
+
+	out := runWorkerOnce(t, opts)
+	if strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("a coded fetch failure refused the whole export: %s", out)
+	}
+	if relaunches := prepassRelaunches(*launches); len(relaunches) > 0 {
+		t.Fatalf("a coded fetch failure scheduled a backoff retry: %+v", relaunches)
+	}
+	if !manifestSessionIDs(t, storage.BrainDir)["session-one"] {
+		t.Fatal("the readable checkpoint's session was not published")
+	}
+	if got := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID].Reason; got != "fetch_failed" {
+		t.Fatalf("recorded reason %q, want fetch_failed", got)
+	}
+	runWorkerOnce(t, opts)
+	if got := countCalls(runner, unreadableExplainKey()); got != 1 {
+		t.Fatalf("asked again with the refs unchanged: %d reads, want 1", got)
+	}
+}
+
+// A coded auth denial stops the pass at the first read, as any denial does,
+// and is recorded with the checkpoints the pass then left unasked, so the
+// next pass raises no prompt either. The readable rest is published.
+func TestACodedAuthDenialStopsThePassAndIsRecorded(t *testing.T) {
+	const otherID = "ddd444ddd444"
+	denied := hostCLICodedFailure("auth_denied", codedAuthDeniedStderr)
+	opts, _, storage, runner := unreadableCheckpointFixture(t, denied)
+	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
+  {"checkpoint_id":"` + otherID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableRemoteID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}
+]`}
+	otherKey := fakeCommandKey("entire", "checkpoint", "explain", "--json", otherID)
+	runner.responses[otherKey] = denied
+	launches := captureWorkerRelaunches(t)
+
+	out := runWorkerOnce(t, opts)
+	if asked := countCalls(runner, unreadableExplainKey()) + countCalls(runner, otherKey); asked != 1 {
+		t.Fatalf("kept asking after an auth denial: %d reads, want 1", asked)
+	}
+	if strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("a coded auth denial refused the whole export: %s", out)
+	}
+	if relaunches := prepassRelaunches(*launches); len(relaunches) > 0 {
+		t.Fatalf("a coded auth denial scheduled a backoff retry: %+v", relaunches)
+	}
+	if !manifestSessionIDs(t, storage.BrainDir)["session-one"] {
+		t.Fatal("the readable checkpoint's session was not published")
+	}
+	ledger := loadUnreadableCheckpoints(storage.BrainDir)
+	for _, id := range []string{otherID, unreadableRemoteID} {
+		if got := ledger.Checkpoints[id].Reason; got != "auth_denied" {
+			t.Fatalf("checkpoint %s recorded with reason %q, want auth_denied: %+v", id, got, ledger)
+		}
+	}
+	runWorkerOnce(t, opts)
+	if asked := countCalls(runner, unreadableExplainKey()) + countCalls(runner, otherKey); asked != 1 {
+		t.Fatalf("the next pass asked again with the refs unchanged: %d reads, want 1", asked)
+	}
+}
+
+// The code decides when there is one; older CLIs, and codes that say nothing
+// specific, fall back to the stderr markers exactly as before.
+func TestCheckpointDetailClassifiesByTheHostErrorCode(t *testing.T) {
+	t.Parallel()
+	partial := hostCLIFailure("ssh: Could not resolve hostname github.com\n")
+	partial.stdout = `{"checkpoint_id":"` + unreadableRemoteID + `","sessions":[]}`
+	garbage := hostCLIFailure("ssh: Could not resolve hostname github.com\n")
+	garbage.stdout = "not json"
+	for _, tc := range []struct {
+		name       string
+		response   fakeCommandResponse
+		wantClass  checkpointReadFailureClass
+		wantReason string
+	}{
+		{"old cli not found", checkpointNotFound, checkpointReadUnreadable, "checkpoint not found"},
+		{"old cli key denied", hostCLIFailure("git@github.com: Permission denied (publickey).\n"), checkpointReadAuthDenied, ""},
+		{"old cli network", hostCLIFailure("ssh: Could not resolve hostname github.com\n"), checkpointReadTransient, ""},
+		{"coded not found", hostCLICodedFailure("checkpoint_not_found", "Error: checkpoint not found: "+unreadableRemoteID+"\n"), checkpointReadUnreadable, "checkpoint_not_found"},
+		{"coded metadata invalid", hostCLICodedFailure("metadata_invalid", "Error: failed to parse metadata.json: unexpected end of JSON input\n"), checkpointReadUnreadable, "metadata_invalid"},
+		{"coded fetch failed", hostCLICodedFailure("fetch_failed", codedFetchFailedStderr), checkpointReadUnreadable, "fetch_failed"},
+		{"coded auth denied", hostCLICodedFailure("auth_denied", codedAuthDeniedStderr), checkpointReadUnreadable, "auth_denied"},
+		{"generic code, known marker", hostCLICodedFailure("error", "Error: failed to parse metadata.json: invalid checkpoint_id\n"), checkpointReadUnreadable, "failed to parse metadata.json"},
+		{"generic code, unknown cause", hostCLICodedFailure("error", "Error: ambiguous checkpoint prefix bbb\n"), checkpointReadTransient, ""},
+		{"partial success envelope", partial, checkpointReadTransient, ""},
+		{"unparseable stdout", garbage, checkpointReadTransient, ""},
+	} {
+		runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{unreadableExplainKey(): tc.response}}
+		_, err := checkpointDetail(context.Background(), runner, t.TempDir(), "entire", unreadableRemoteID)
+		if err == nil {
+			t.Fatalf("%s: the failed read returned no error", tc.name)
+		}
+		if got := classifyCheckpointReadFailure(err); got != tc.wantClass {
+			t.Errorf("%s: classified %q, want %q", tc.name, got, tc.wantClass)
+		}
+		if tc.wantClass == checkpointReadUnreadable {
+			if got := unreadableReason(err); got != tc.wantReason {
+				t.Errorf("%s: reason %q, want %q", tc.name, got, tc.wantReason)
+			}
+		}
+	}
+}
+
+// Only the older CLI's "not found" can hide a failed fetch, so only it gets
+// that caveat; a coded fetch failure says what to fix.
+func TestStatusRemedyFollowsTheRecordedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  fakeCommandResponse
+		want    []string
+		notWant []string
+	}{
+		{"old cli not found", checkpointNotFound, []string{"checkpoint not found", "can also mean the fetch failed"}, nil},
+		{"coded not found", hostCLICodedFailure("checkpoint_not_found", "Error: checkpoint not found: "+unreadableRemoteID+"\n"), []string{"checkpoint_not_found"}, []string{"can also mean the fetch failed", "could not be read"}},
+		{"coded fetch failed", hostCLICodedFailure("fetch_failed", codedFetchFailedStderr), []string{"fetch_failed", "checkpoint remote could not be read"}, []string{"can also mean the fetch failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, repoDir, _, _ := unreadableCheckpointFixture(t, tc.answer)
+			captureWorkerRelaunches(t)
+			runWorkerOnce(t, opts)
+			report, err := buildAvailableBrainStatusReport(context.Background(), opts, repoDir)
+			if err != nil {
+				t.Fatalf("status: %v", err)
+			}
+			text := renderStatusShortPlain(t, report)
+			for _, want := range append(tc.want, "checkpoint explain", "refresh") {
+				if !strings.Contains(text, want) {
+					t.Errorf("status text missing %q:\n%s", want, text)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(text, notWant) {
+					t.Errorf("status text has %q:\n%s", notWant, text)
+				}
+			}
+		})
+	}
+}

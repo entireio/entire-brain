@@ -22,30 +22,78 @@ import (
 type checkpointReadFailureClass string
 
 const (
-	// checkpointReadUnreadable: Entire answered that it could not read the
-	// checkpoint. That is not proof the bytes are gone: the host also answers
-	// "checkpoint not found" when its fetch fails. Asking again before new
-	// checkpoint data arrives or a person intervenes gets the same answer, so
-	// unattended passes wait for one of those, but the failure is never
-	// treated as permanent.
+	// checkpointReadUnreadable: asking again before new checkpoint data
+	// arrives or a person intervenes gets the same answer, so unattended
+	// passes wait for one of those. That covers what Entire could not find or
+	// decode, and, from a CLI that reports codes, a fetch that failed or was
+	// refused the key. None of it is treated as permanent: older CLIs also
+	// answer "checkpoint not found" when their fetch fails.
 	checkpointReadUnreadable checkpointReadFailureClass = "unreadable"
-	// checkpointReadAuthDenied clears without new data (the agent unlocks,
-	// the key comes back), so it keeps the backoff. Every further read in the
-	// pass would raise the same prompt, so the pass stops at the first one.
+	// checkpointReadAuthDenied is a denial recognised only from stderr, from a
+	// CLI that reports no code. It keeps the backoff, as it always has. Every
+	// further read in the pass would raise the same prompt, so the pass stops
+	// at the first one.
 	checkpointReadAuthDenied checkpointReadFailureClass = "auth_denied"
 	// checkpointReadTransient is everything else, including what is not
 	// recognised: today's backoff is the safe default for an unknown cause.
 	checkpointReadTransient checkpointReadFailureClass = "transient"
 )
 
-// Matched on the host CLI's stderr, which runExecCommand folds into the error;
-// the host has no structured error channel for `checkpoint explain`.
+// Error codes `checkpoint explain --json` prints on stdout when a read fails,
+// from CLIs that report them. "error" says nothing specific, so it falls back
+// to the stderr markers like a CLI that prints no code.
+const (
+	checkpointErrorNotFound        = "checkpoint_not_found"
+	checkpointErrorFetchFailed     = "fetch_failed"
+	checkpointErrorAuthDenied      = "auth_denied"
+	checkpointErrorMetadataInvalid = "metadata_invalid"
+)
+
+// checkpointExplainError is a failed `checkpoint explain` with the code the
+// host reported, so classification does not depend on its wording.
+type checkpointExplainError struct {
+	Code string
+	err  error
+}
+
+func (e *checkpointExplainError) Error() string { return e.err.Error() }
+func (e *checkpointExplainError) Unwrap() error { return e.err }
+
+// checkpointExplainErrorCode reads the error document a failed
+// `checkpoint explain --json` prints on stdout. Older CLIs print nothing,
+// and a partial success prints the normal envelope, which has no "error".
+func checkpointExplainErrorCode(stdout []byte) string {
+	var envelope struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(stdout, &envelope) != nil || envelope.Error == nil {
+		return ""
+	}
+	return envelope.Error.Code
+}
+
+func hostErrorCode(err error) string {
+	var explainErr *checkpointExplainError
+	if !errors.As(err, &explainErr) {
+		return ""
+	}
+	switch explainErr.Code {
+	case checkpointErrorNotFound, checkpointErrorFetchFailed, checkpointErrorAuthDenied, checkpointErrorMetadataInvalid:
+		return explainErr.Code
+	}
+	return ""
+}
+
+// Matched on the host CLI's stderr, which runExecCommand folds into the error,
+// when the host reported no specific code.
 //
-// "checkpoint not found" does not distinguish absence from a failed fetch:
-// `explain --json` logs a failed checkpoint ref or metadata branch fetch at
-// debug level and reports no match (cli: cmd/entire/cli/explain_export.go).
-// An auth denial on that path therefore arrives here as "not found", and only
-// the markers below that the host does print can be told apart.
+// On those CLIs "checkpoint not found" does not distinguish absence from a
+// failed fetch: `explain --json` logs a failed checkpoint ref or metadata
+// branch fetch at debug level and reports no match. An auth denial on that
+// path therefore arrives as "not found", and only the markers below that the
+// host does print can be told apart.
 var (
 	checkpointUnreadableMarkers = []string{
 		"checkpoint not found",
@@ -65,18 +113,38 @@ func classifyCheckpointReadFailure(err error) checkpointReadFailureClass {
 	if err == nil || errors.Is(err, errCheckpointDetailBreakerOpen) {
 		return checkpointReadTransient
 	}
+	if hostErrorCode(err) != "" {
+		return checkpointReadUnreadable
+	}
+	if textAuthDenied(err) {
+		return checkpointReadAuthDenied
+	}
+	if unreadableReason(err) != "" {
+		return checkpointReadUnreadable
+	}
+	return checkpointReadTransient
+}
+
+func textAuthDenied(err error) bool {
 	msg := strings.ToLower(err.Error())
 	for _, marker := range checkpointAuthDeniedMarkers {
 		if strings.Contains(msg, marker) {
-			return checkpointReadAuthDenied
+			return true
 		}
 	}
-	for _, marker := range checkpointUnreadableMarkers {
-		if strings.Contains(msg, marker) {
-			return checkpointReadUnreadable
-		}
+	return false
+}
+
+// checkpointReadRefusedCredentials reports a read that was refused the key,
+// coded or not: every further read in the pass would prompt again.
+func checkpointReadRefusedCredentials(err error) bool {
+	if err == nil || errors.Is(err, errCheckpointDetailBreakerOpen) {
+		return false
 	}
-	return checkpointReadTransient
+	if code := hostErrorCode(err); code != "" {
+		return code == checkpointErrorAuthDenied
+	}
+	return textAuthDenied(err)
 }
 
 // checkpointReadFailure is one checkpoint a routed selection pass could not
@@ -85,6 +153,8 @@ type checkpointReadFailure struct {
 	CheckpointID string
 	Class        checkpointReadFailureClass
 	Err          error
+	// Reason is what the record and status show for an unreadable failure.
+	Reason string
 }
 
 // errCheckpointsUnreadable marks an export in which every checkpoint that had
@@ -185,7 +255,7 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 		if failure.Class != checkpointReadUnreadable {
 			continue
 		}
-		record := unreadableCheckpointRecord{Reason: unreadableReason(failure.Err), FirstSeen: now, LastSeen: now}
+		record := unreadableCheckpointRecord{Reason: failure.Reason, FirstSeen: now, LastSeen: now}
 		if known && !prior.FirstSeen.IsZero() {
 			record.FirstSeen = prior.FirstSeen
 		}
@@ -224,11 +294,15 @@ func publishedSessionsByCheckpoint(brainDir string) map[string][]bmanifest.Unava
 	return out
 }
 
-// unreadableReason is the cause as a person would search for it: the marker
-// that classified the failure, not the whole folded command line.
+// unreadableReason is the cause as a person would search for it: the host's
+// code, or the marker that classified the failure, not the whole folded
+// command line.
 func unreadableReason(err error) string {
 	if err == nil {
 		return ""
+	}
+	if code := hostErrorCode(err); code != "" {
+		return code
 	}
 	msg := strings.ToLower(err.Error())
 	for _, marker := range checkpointUnreadableMarkers {
@@ -312,8 +386,8 @@ func statusUnreadableCheckpoints(brainDir string) *brainStatusUnreadableCheckpoi
 
 // notice is the one line status prints. IDs are listed in full so they can be
 // pasted into `checkpoint explain`; past a few they are counted instead.
-// "Could not read" rather than "missing": the host's "not found" also covers
-// a fetch that failed.
+// "Could not read" rather than "missing": an older host's "not found" also
+// covers a fetch that failed, and a coded fetch failure is no proof either way.
 func (u *brainStatusUnreadableCheckpoints) notice() string {
 	if u == nil || u.Count == 0 {
 		return ""
@@ -348,7 +422,23 @@ func (u *brainStatusUnreadableCheckpoints) remedy(brainCmd string) string {
 	if u == nil || len(u.Checkpoints) == 0 {
 		return ""
 	}
-	return "see why with `" + entireBinaryName + " checkpoint explain " + u.Checkpoints[0].ID + "`; \"not found\" can also mean the fetch failed (credentials, network or the wrong remote); once fixed, run `" + brainCmd + " refresh` to retry"
+	var notFound, unreachable bool
+	for _, checkpoint := range u.Checkpoints {
+		switch checkpoint.Reason {
+		case "checkpoint not found":
+			notFound = true
+		case checkpointErrorFetchFailed, checkpointErrorAuthDenied:
+			unreachable = true
+		}
+	}
+	line := "see why with `" + entireBinaryName + " checkpoint explain " + u.Checkpoints[0].ID + "`"
+	if notFound {
+		line += "; \"not found\" can also mean the fetch failed (credentials, network or the wrong remote)"
+	}
+	if unreachable {
+		line += "; " + checkpointErrorFetchFailed + " and " + checkpointErrorAuthDenied + " mean the checkpoint remote could not be read (network, SSH key or remote settings)"
+	}
+	return line + "; once fixed, run `" + brainCmd + " refresh` to retry"
 }
 
 // unreadableCheckpointState is one export's view of the record: what it may
