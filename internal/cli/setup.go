@@ -606,7 +606,7 @@ type setupSteps struct {
 	// establishHosted on purpose: a live binding must never be re-resolved or
 	// re-written (a custom --repo-id binding would silently move, and the
 	// no-access pause would be cleared).
-	hostedSync func(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage) (hostedSyncOutcome, error)
+	hostedSync func(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, pushedTips ...string) (hostedSyncOutcome, error)
 }
 
 // setupBackfillPlan is the detached distill invocation.

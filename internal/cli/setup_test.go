@@ -208,7 +208,7 @@ func (r *recordedSetup) steps(f *setupTestFixture) setupSteps {
 			}
 			return r.establishResult, r.hostedSyncOutcome, r.establishErr
 		},
-		hostedSync: func(context.Context, io.Writer, Options, string, repoStorage) (hostedSyncOutcome, error) {
+		hostedSync: func(context.Context, io.Writer, Options, string, repoStorage, ...string) (hostedSyncOutcome, error) {
 			r.hostedSyncCalls++
 			return r.hostedSyncOutcome, r.hostedSyncErr
 		},

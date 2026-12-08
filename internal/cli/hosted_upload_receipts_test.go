@@ -35,7 +35,7 @@ func TestHostedUploadAcknowledgesVersionsAndTargets(t *testing.T) {
 	write()
 	push := func(target string) {
 		t.Helper()
-		if _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, target); err != nil {
+		if _, _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, target, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestHostedUploadAcknowledgesVersionsAndTargets(t *testing.T) {
 	if err := factstore.Write(storage.BrainDir, []factRecord{rec}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, "repo1"); err != nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, "repo1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if fake.upsertCount() != 1 {
@@ -59,7 +59,7 @@ func TestHostedUploadAcknowledgesVersionsAndTargets(t *testing.T) {
 	}
 	// Another view can retain an older acknowledged version. Do not alternate
 	// uploads of old and new versions each time those views are scanned.
-	if _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, "repo1"); err != nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}, "repo1", nil); err != nil {
 		t.Fatal(err)
 	}
 	push("repo1")
@@ -71,7 +71,7 @@ func TestHostedUploadAcknowledgesVersionsAndTargets(t *testing.T) {
 		t.Fatal("receipt leaked across target repositories")
 	}
 	other := newHostedFakeServer(t, &hostedFake{})
-	counts, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: other.URL, Token: fakeJWT}, "repo2")
+	counts, _, _, err := pushHostedFacts(context.Background(), storage, &factsync.HTTPServer{BaseURL: other.URL, Token: fakeJWT}, "repo2", nil)
 	if err != nil || counts.Added != 1 {
 		t.Fatalf("receipt leaked across servers: %+v %v", counts, err)
 	}
@@ -108,7 +108,7 @@ func TestHostedUploadConcurrentCompletionIncludesNewRecords(t *testing.T) {
 	client := &factsync.HTTPServer{BaseURL: srv.URL, Token: fakeJWT}
 	results := make(chan error, 2)
 	push := func() {
-		_, _, err := pushHostedFacts(context.Background(), storage, client, "repo1")
+		_, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil)
 		results <- err
 	}
 	go push()
@@ -180,10 +180,10 @@ func TestHostedUploadPartialFailureRetriesOnlyUnacknowledgedChunk(t *testing.T) 
 	}))
 	defer srv.Close()
 	client := &factsync.HTTPServer{BaseURL: srv.URL, Token: fakeJWT}
-	if _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1"); err == nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err == nil {
 		t.Fatal("expected failed second chunk")
 	}
-	if _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1"); err != nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(sizes) != 3 || sizes[0] != hostedUpsertChunk || sizes[1] != 1 || sizes[2] != 1 {
@@ -198,7 +198,7 @@ func TestDistillationCompletionSyncsAfterPersistence(t *testing.T) {
 	old := notifyHostedFactsSync
 	t.Cleanup(func() { notifyHostedFactsSync = old })
 	calls := 0
-	notifyHostedFactsSync = func(_ context.Context, _ io.Writer, _ Options, _ string, storage repoStorage) (hostedSyncOutcome, error) {
+	notifyHostedFactsSync = func(_ context.Context, _ io.Writer, _ Options, _ string, storage repoStorage, _ ...string) (hostedSyncOutcome, error) {
 		calls++
 		facts, err := factstore.Load(storage.BrainDir)
 		if err != nil || len(facts) == 0 {
@@ -235,7 +235,7 @@ func TestHostedUploadWaitRespectsCancellation(t *testing.T) {
 	defer lock.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := pushHostedFacts(ctx, storage, &factsync.HTTPServer{BaseURL: "https://unused.example"}, "repo1"); err != context.Canceled {
+	if _, _, _, err := pushHostedFacts(ctx, storage, &factsync.HTTPServer{BaseURL: "https://unused.example"}, "repo1", nil); err != context.Canceled {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -268,10 +268,10 @@ func TestHostedUploadAmbiguousAcknowledgementCanRetry(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := &factsync.HTTPServer{BaseURL: srv.URL, Token: fakeJWT}
-	if _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1"); err == nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err == nil {
 		t.Fatal("expected interrupted acknowledgement")
 	}
-	if _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1"); err != nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(stored) != 1 || requests != 2 {
@@ -299,7 +299,7 @@ func TestHostedUploadLockTimeoutPreservesPendingRecords(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	client := &factsync.HTTPServer{BaseURL: url, Token: fakeJWT}
-	_, _, err = pushHostedFacts(ctx, storage, client, "repo1")
+	_, _, _, err = pushHostedFacts(ctx, storage, client, "repo1", nil)
 	if !errors.Is(err, brainstore.ErrFileLockTimeout) {
 		t.Fatalf("wanted bounded lock timeout, got %v", err)
 	}
@@ -323,7 +323,7 @@ func TestHostedUploadLockTimeoutPreservesPendingRecords(t *testing.T) {
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1"); err != nil {
+	if _, _, _, err := pushHostedFacts(context.Background(), storage, client, "repo1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(rec.ID) {
