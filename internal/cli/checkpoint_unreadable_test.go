@@ -927,3 +927,56 @@ func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
 		})
 	}
 }
+
+// A recorded checkpoint whose metadata reads again can still lack its
+// transcripts, so its sessions are published only as unavailable. Its record
+// must outlive that publish: if the checkpoint turns unreadable again, the
+// manifest no longer serves those sessions, and the record is the only place
+// that still ties them to it.
+func TestARecoveredCheckpointWithoutTranscriptsKeepsItsRecord(t *testing.T) {
+	opts, repoDir, storage, runner := publishBothThenLoseOne(t)
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("setup: the worker failed its prepass: %s", out)
+	}
+
+	// Entire reads the metadata again; the transcript is still not local.
+	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
+	}
+	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("metadata reads again: the worker failed its prepass: %s", out)
+	}
+	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("metadata reads again: session-two is not carried as unavailable")
+	}
+
+	// Then it turns unreadable again.
+	runner.responses[unreadableExplainKey()] = checkpointNotFound
+	setUnreadableFingerprint(runner, repoDir, "tip-4")
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("unreadable again: the worker failed its prepass: %s", out)
+	}
+	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("a session that was only ever unavailable since recovery was lost when its checkpoint turned unreadable again")
+	}
+}
+
+// A partial export after the refs moved has not asked about the recorded
+// checkpoints it did not list. Carrying them forward under the new refs
+// would let unattended passes skip them although the refs changed.
+func TestAPartialExportAfterTheRefsMovedLeavesUnlistedCheckpointsToBeAskedAgain(t *testing.T) {
+	opts, repoDir, _, runner := publishBothThenLoseOne(t)
+	runWorkerOnce(t, opts)
+	before := countCalls(runner, unreadableExplainKey())
+
+	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	runner.responses[fakeRoutedCheckpointListKey("entire", false)] = fakeCommandResponse{stdout: `[{"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}]`}
+	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire", "--scope", "branch"); err != nil {
+		t.Fatalf("branch refresh: %v\n%s", err, out)
+	}
+	runWorkerOnce(t, opts)
+	if got := countCalls(runner, unreadableExplainKey()); got != before+1 {
+		t.Fatalf("after the refs moved, the worker skipped a checkpoint only a partial export had seen: %d reads, want %d", got, before+1)
+	}
+}

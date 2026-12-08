@@ -265,8 +265,12 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 		next.Checkpoints[failure.CheckpointID] = record
 	}
 	if !completeInventory {
+		// Under new refs nothing has asked about these yet, so they must not
+		// become skippable; as retry records the next full pass asks again.
+		moved := previous.Fingerprint != fingerprint
 		for id, record := range previous.Checkpoints {
 			if _, kept := next.Checkpoints[id]; !kept {
+				record.Retry = record.Retry || moved
 				next.Checkpoints[id] = record
 			}
 		}
@@ -312,6 +316,17 @@ func mergeUnavailableSessions(lists ...[]bmanifest.UnavailableSession) []bmanife
 		}
 	}
 	return out
+}
+
+// servedSessions is every session the published brain serves.
+func servedSessions(brainDir string) map[bmanifest.UnavailableSession]bool {
+	served := map[bmanifest.UnavailableSession]bool{}
+	for _, sessions := range publishedSessionsByCheckpoint(brainDir) {
+		for _, session := range sessions {
+			served[session] = true
+		}
+	}
+	return served
 }
 
 // publishedSessionsByCheckpoint is what the published brain serves from each
@@ -557,10 +572,9 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 	})
 }
 
-// commit runs once the export has published. Retry records exist only to
-// outlive a refusal; a published export reaches here only when every
-// checkpoint it asked about read or answered "unreadable", so their
-// checkpoints read and the new manifest serves their sessions.
+// commit runs once the export has published. Retry records exist to outlive
+// a refusal, and to keep the sessions of a checkpoint that reads again until
+// the brain serves them.
 func (s *unreadableCheckpointState) commit(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -571,16 +585,28 @@ func (s *unreadableCheckpointState) commit(ctx context.Context) error {
 	}
 	retries := s.recorded.Checkpoints
 	s.recorded.Checkpoints = answered
-	// Only this pass's retry records go, and only if no export has answered
-	// for them since.
+	// Only this pass's retry records go, only if no export has answered for
+	// them since, and only once the new manifest serves all their sessions:
+	// a checkpoint whose metadata reads again can still lack transcripts,
+	// and the record is then the only thing tying its sessions to it.
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
 		current := loadUnreadableCheckpoints(s.brainDir)
+		served := servedSessions(s.brainDir)
 		changed := false
 		for id, record := range retries {
-			if latest, ok := current.Checkpoints[id]; record.Retry && ok && latest.Retry {
-				delete(current.Checkpoints, id)
-				changed = true
+			latest, ok := current.Checkpoints[id]
+			if !record.Retry || !ok || !latest.Retry {
+				continue
 			}
+			stillUnserved := false
+			for _, session := range latest.Sessions {
+				stillUnserved = stillUnserved || !served[session]
+			}
+			if stillUnserved {
+				continue
+			}
+			delete(current.Checkpoints, id)
+			changed = true
 		}
 		if !changed {
 			return nil
