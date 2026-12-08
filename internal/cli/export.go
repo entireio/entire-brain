@@ -247,6 +247,9 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 	var carriedUnavailable []bmanifest.UnavailableSession
 	var unreadable *unreadableCheckpointState
 	routedDiscovery := selected == nil
+	// Only a list of the whole catalog can show that a recorded checkpoint
+	// is gone; a branch-scoped or limited export must leave the record alone.
+	completeInventory := exportOpts.scope == exportScopeAll && exportOpts.checkpointLimit == 0
 	if selected == nil {
 		if clibase.BrainNoEgressMode() {
 			if exportOpts.scope == exportScopeBranch {
@@ -293,7 +296,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		// a one-shot --output export neither reads nor writes it.
 		if !outputExplicit {
 			if storage, storageErr := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir); storageErr == nil {
-				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable)
+				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable, completeInventory)
 			}
 		}
 		toAsk := unreadable.withoutSkipped(checkpoints)
@@ -301,8 +304,12 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		breaker := newCheckpointDetailBreaker()
 		routedSelected, routedWarnings, metadataComplete, failures, selectErr := selectRoutedCheckpointSessionsReporting(ctx, opts.Runner, repoDir, exportOpts.entireBinary, toAsk, branchDestinations, exportOpts.progress, localMetadata, breaker)
 		warnings = append(warnings, routedWarnings...)
+		// The record is the only place a skipped checkpoint's published
+		// sessions are kept by checkpoint. Publishing them as unavailable
+		// without it would leave the next export unable to find them, and
+		// their facts would read as deleted.
 		if saveErr := unreadable.save(ctx, toAsk, failures, opts.Now().UTC()); saveErr != nil {
-			warnings = append(warnings, "could not record unreadable checkpoints: "+saveErr.Error())
+			return fmt.Errorf("%s: could not record unreadable checkpoints, so the persistent brain is unchanged: %w", checkpointScopeIncompleteCode, saveErr)
 		}
 		// A credential denial stopped the pass, so whatever else it reports
 		// is a consequence; name the cause.
@@ -508,7 +515,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			// Only routed discovery keeps the record of checkpoints Entire
 			// could not read; once the brain exports without it, nothing
 			// would ever update the record, so it goes.
-			if !routedDiscovery {
+			if !routedDiscovery && completeInventory {
 				if err := os.Remove(unreadableCheckpointsFile(outputDir)); err != nil && !os.IsNotExist(err) {
 					return err
 				}

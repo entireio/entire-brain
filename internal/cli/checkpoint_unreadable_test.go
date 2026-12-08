@@ -797,3 +797,133 @@ func TestStatusRemedyFollowsTheRecordedReason(t *testing.T) {
 		})
 	}
 }
+
+// publishBothThenLoseOne publishes session-one and session-two through a real
+// export, then makes session-two's checkpoint unreadable with the refs moved.
+func publishBothThenLoseOne(t *testing.T) (Options, string, repoStorage, *fakeCommandRunner) {
+	t.Helper()
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	captureWorkerRelaunches(t)
+	list := func(remoteSessions string) {
+		runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
+  {"checkpoint_id":"` + unreadableRemoteID + `","is_logs_only":true` + remoteSessions + `},
+  {"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}
+]`}
+	}
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
+	list(`,"session_ids":["session-two"]`)
+	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err != nil {
+		t.Fatalf("refresh: %v\n%s", err, out)
+	}
+	if ids := manifestSessionIDs(t, storage.BrainDir); !ids["session-one"] || !ids["session-two"] {
+		t.Fatalf("setup did not publish both sessions: %v", ids)
+	}
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+	list("")
+	setUnreadableFingerprint(runner, repoDir, "tip-2")
+	return opts, repoDir, storage, runner
+}
+
+func unavailableSessionIDs(t *testing.T, brainDir string) map[string]bool {
+	t.Helper()
+	manifest, err := bmanifest.Load(brainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, session := range manifest.UnavailableSessions {
+		ids[session.SessionID] = true
+	}
+	return ids
+}
+
+// The record is the only place a skipped checkpoint's published sessions are
+// kept by checkpoint. Publishing them as unavailable without it would leave
+// the next export unable to find them again, and their facts would read as
+// deleted. So an export that cannot write the record publishes nothing.
+func TestAnExportThatCannotRecordUnreadableCheckpointsPublishesNothing(t *testing.T) {
+	opts, _, storage, _ := publishBothThenLoseOne(t)
+	blocked := unreadableCheckpointsFile(storage.BrainDir)
+	if err := os.MkdirAll(filepath.Join(blocked, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if out := runWorkerOnce(t, opts); !strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("an export that could not write the record still published: %s", out)
+	}
+	if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("the manifest changed although the record of its unreadable checkpoint was never written")
+	}
+}
+
+// Another export can record a checkpoint, and publish its sessions as
+// unavailable, between this export's read of the record and its save. Saving
+// from the earlier read would drop those sessions, which the manifest no
+// longer serves, so nothing could bring them back.
+func TestSavingTheRecordKeepsWhatAnotherExportRecordedMeanwhile(t *testing.T) {
+	const otherID = "ddd444ddd444"
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	ctx := context.Background()
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+
+	// The other export, finishing first.
+	now := opts.Now().UTC()
+	concurrent := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: state.fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{
+		unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Sessions: []bmanifest.UnavailableSession{{SessionID: "session-two", Branch: "main"}}},
+		otherID:            {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Sessions: []bmanifest.UnavailableSession{{SessionID: "session-four", Branch: "main"}}},
+	}}
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, concurrent); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID, IsLogsOnly: true}, {CheckpointID: otherID, IsLogsOnly: true}}
+	failures := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Err: checkpointNotFound.err, Reason: "checkpoint not found"}}
+	if err := state.save(ctx, asked, failures, now); err != nil {
+		t.Fatal(err)
+	}
+	ledger := loadUnreadableCheckpoints(storage.BrainDir)
+	if sessions := ledger.Checkpoints[unreadableRemoteID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-two" {
+		t.Fatalf("the save dropped the sessions another export recorded for the same checkpoint: %+v", ledger)
+	}
+	if sessions := ledger.Checkpoints[otherID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-four" {
+		t.Fatalf("the save dropped a checkpoint another export recorded: %+v", ledger)
+	}
+}
+
+// A branch-scoped or checkpoint-limited export lists part of the catalog. A
+// recorded checkpoint it does not list has not gone anywhere, so its record,
+// and the published sessions it holds, must survive for the next full export.
+func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		key  string
+	}{
+		{"branch scope", []string{"--scope", "branch"}, fakeRoutedCheckpointListKey("entire", false)},
+		{"checkpoint limit", []string{"--checkpoint-limit", "1"}, fakeCommandKey("entire", "checkpoint", "explain", "--json", "--search-all", "--limit", "1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, _, storage, runner := publishBothThenLoseOne(t)
+			if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+				t.Fatalf("setup: the worker failed its prepass: %s", out)
+			}
+			if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+				t.Fatal("setup: session-two was not carried as unavailable")
+			}
+
+			runner.responses[tc.key] = fakeCommandResponse{stdout: `[{"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}]`}
+			args := append([]string{"refresh", "sessions", "--entire-binary", "entire"}, tc.args...)
+			if out, err := execute(t, NewRootCommand(opts), args...); err != nil {
+				t.Fatalf("partial refresh: %v\n%s", err, out)
+			}
+			if _, ok := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]; !ok {
+				t.Fatal("a partial export dropped the record of a checkpoint it never listed")
+			}
+
+			runWorkerOnce(t, opts)
+			if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+				t.Fatal("after a partial export, the next full export lost the unreadable checkpoint's session")
+			}
+		})
+	}
+}
