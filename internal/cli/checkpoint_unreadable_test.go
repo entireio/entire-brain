@@ -80,6 +80,12 @@ func unreadableCheckpointFixture(t *testing.T, answer fakeCommandResponse) (Opti
 	return opts, repoDir, storage, runner
 }
 
+// advanceClock moves the clock every later export and status reads.
+func advanceClock(opts *Options, by time.Duration) {
+	at := opts.Now().Add(by)
+	opts.Now = func() time.Time { return at }
+}
+
 func unreadableExplainKey() string {
 	return fakeCommandKey("entire", "checkpoint", "explain", "--json", unreadableRemoteID)
 }
@@ -192,7 +198,7 @@ func runWorkerOnce(t *testing.T, opts Options) string {
 
 // Each unattended pass used to ask again — about four SSH connections per
 // checkpoint, a 1Password approval every few minutes. While the checkpoint
-// refs have not moved nothing can have arrived that would change the answer.
+// refs have not moved nothing can have arrived that would change "not found".
 func TestUnattendedPassesDoNotAskAgainWhileCheckpointRefsAreUnchanged(t *testing.T) {
 	opts, repoDir, _, runner := unreadableCheckpointFixture(t, checkpointNotFound)
 	captureWorkerRelaunches(t)
@@ -222,6 +228,7 @@ func TestMovedCheckpointRefsRetryAKnownUnreadableCheckpoint(t *testing.T) {
 	runWorkerOnce(t, opts)
 
 	setUnreadableFingerprint(runner, repoDir, "tip-2")
+	advanceClock(&opts, unreadableRetryWait(1))
 	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
 		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
 	}
@@ -235,7 +242,7 @@ func TestMovedCheckpointRefsRetryAKnownUnreadableCheckpoint(t *testing.T) {
 	if answered := loadUnreadableCheckpoints(storage.BrainDir).answered(); len(answered) != 0 {
 		t.Fatalf("a checkpoint that now reads is still recorded as unreadable: %+v", answered)
 	}
-	if notice := statusUnreadableCheckpoints(storage.BrainDir); notice != nil {
+	if notice := statusUnreadableCheckpoints(storage.BrainDir, opts.Now().UTC()); notice != nil {
 		t.Fatalf("status still counts a checkpoint that now reads: %+v", notice)
 	}
 }
@@ -337,20 +344,22 @@ func TestACheckpointNoLongerListedLeavesTheRecord(t *testing.T) {
   {"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}
 ]`}
 	runWorkerOnce(t, opts)
-	if notice := statusUnreadableCheckpoints(storage.BrainDir); notice != nil {
+	if notice := statusUnreadableCheckpoints(storage.BrainDir, opts.Now().UTC()); notice != nil {
 		t.Fatalf("status still counts a checkpoint Entire no longer lists: %+v", notice)
 	}
 }
 
 // After the refs move, the retry of a recorded checkpoint can fail for a
 // reason that clears by itself. That is no answer about the checkpoint, so
-// once the network or the credential is back, the next pass must ask again.
+// once the network or the credential is back, the next pass must ask again,
+// without waiting.
 func TestARetryThatFailsTransientlyIsAskedAgainOnTheNextPass(t *testing.T) {
 	opts, repoDir, _, runner := unreadableCheckpointFixture(t, checkpointNotFound)
 	captureWorkerRelaunches(t)
 	runWorkerOnce(t, opts)
 
 	setUnreadableFingerprint(runner, repoDir, "tip-2")
+	advanceClock(&opts, unreadableRetryWait(1))
 	runner.responses[unreadableExplainKey()] = hostCLIFailure("ssh: Could not resolve hostname github.com\n")
 	runWorkerOnce(t, opts)
 
@@ -470,6 +479,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			unattended("first export after the checkpoint turned unreadable")
 			unattended("next export, refs unchanged")
 			setUnreadableFingerprint(runner, repoDir, "tip-3")
+			advanceClock(&opts, unreadableRetryWait(1))
 			unattended("export after the refs moved, still unreadable")
 
 			// The checkpoint reads again, but another one fails for a reason
@@ -486,6 +496,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 				stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
 			}
 			setUnreadableFingerprint(runner, repoDir, "tip-4")
+			advanceClock(&opts, unreadableRetryWait(2))
 			if out := runWorkerOnce(t, opts); !strings.Contains(out, `"prepass_failed": true`) {
 				t.Fatalf("a transient failure must refuse the export: %s", out)
 			}
@@ -527,6 +538,7 @@ func TestAFetchThroughANonOriginCheckpointRemoteRetriesAKnownUnreadableCheckpoin
 	runWorkerOnce(t, opts)
 
 	runner.responses[fingerprintKey] = fakeCommandResponse{stdout: v1MainRef + " tip-1\nrefs/remotes/upstream/entire/checkpoints/v1 fetched\n"}
+	advanceClock(&opts, unreadableRetryWait(1))
 	runWorkerOnce(t, opts)
 	if got := countCalls(runner, unreadableExplainKey()); got != 2 {
 		t.Fatalf("a fetch through the checkpoint remote must retry the checkpoint: asked %d times, want 2", got)
@@ -540,7 +552,7 @@ func TestLeavingRoutedDiscoveryClearsTheUnreadableNotice(t *testing.T) {
 	opts, repoDir, storage, _ := unreadableCheckpointFixture(t, checkpointNotFound)
 	captureWorkerRelaunches(t)
 	runWorkerOnce(t, opts)
-	if statusUnreadableCheckpoints(storage.BrainDir) == nil {
+	if statusUnreadableCheckpoints(storage.BrainDir, opts.Now().UTC()) == nil {
 		t.Fatal("setup did not record the unreadable checkpoint")
 	}
 
@@ -550,7 +562,7 @@ func TestLeavingRoutedDiscoveryClearsTheUnreadableNotice(t *testing.T) {
 	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err != nil {
 		t.Fatalf("refresh: %v\n%s", err, out)
 	}
-	if notice := statusUnreadableCheckpoints(storage.BrainDir); notice != nil {
+	if notice := statusUnreadableCheckpoints(storage.BrainDir, opts.Now().UTC()); notice != nil {
 		t.Fatalf("a direct export left the routed notice behind: %+v", notice)
 	}
 }
@@ -578,7 +590,7 @@ func TestEveryListedCheckpointUnreadableBacksOffWithoutAskingAgain(t *testing.T)
 	if got := countCalls(runner, unreadableExplainKey()); got != 1 {
 		t.Fatalf("backoff retries asked Entire about the recorded checkpoint again: %d reads, want 1", got)
 	}
-	if statusUnreadableCheckpoints(storage.BrainDir) == nil {
+	if statusUnreadableCheckpoints(storage.BrainDir, opts.Now().UTC()) == nil {
 		t.Fatal("the checkpoint was not recorded for status")
 	}
 }
@@ -629,8 +641,12 @@ func TestStatusNamesUnreadableCheckpointsAndTheRemedy(t *testing.T) {
 	if !strings.Contains(string(data), `"unreadable_checkpoints"`) || !strings.Contains(string(data), unreadableRemoteID) {
 		t.Fatalf("status --json does not report the unreadable checkpoint: %s", data)
 	}
+	notBefore := opts.Now().UTC().Add(unreadableRetryWait(1)).Format(time.RFC3339)
+	if !strings.Contains(string(data), `"not_before":"`+notBefore+`"`) {
+		t.Fatalf("status --json does not say when the checkpoint may be asked about again (%s): %s", notBefore, data)
+	}
 	text := renderStatusShortPlain(t, report)
-	for _, want := range []string{"unreadable", unreadableRemoteID, "checkpoint not found", "checkpoint explain", "refresh"} {
+	for _, want := range []string{"unreadable", unreadableRemoteID, "checkpoint not found", "checkpoint explain", "refresh", "not asked again before " + notBefore} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status text missing %q:\n%s", want, text)
 		}
@@ -661,9 +677,9 @@ const (
 )
 
 // A CLI that reports codes no longer calls a failed fetch "not found". The
-// checkpoint may exist, but asking again before the refs move or the user
-// refreshes costs the same SSH connections for the same answer, exactly as
-// the older CLI's "not found" did.
+// checkpoint may exist, but asking again before its wait has passed or the
+// user refreshes costs the same SSH connections for the same answer, exactly
+// as the older CLI's "not found" did.
 func TestACodedFetchFailureIsRecordedAndTheRestPublished(t *testing.T) {
 	opts, _, storage, runner := unreadableCheckpointFixture(t, hostCLICodedFailure("fetch_failed", codedFetchFailedStderr))
 	launches := captureWorkerRelaunches(t)
@@ -872,7 +888,7 @@ func TestSavingTheRecordKeepsWhatAnotherExportRecordedMeanwhile(t *testing.T) {
 	const otherID = "ddd444ddd444"
 	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
 	ctx := context.Background()
-	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, opts.Now().UTC())
 
 	// The other export, finishing first.
 	now := opts.Now().UTC()
@@ -952,6 +968,7 @@ func TestARecoveredCheckpointWithoutTranscriptsKeepsItsRecord(t *testing.T) {
 		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[{"session_id":"session-two","branch":"main"}]}`,
 	}
 	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	advanceClock(&opts, unreadableRetryWait(1))
 	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
 		t.Fatalf("metadata reads again: the worker failed its prepass: %s", out)
 	}
@@ -972,7 +989,8 @@ func TestARecoveredCheckpointWithoutTranscriptsKeepsItsRecord(t *testing.T) {
 
 // A partial export after the refs moved has not asked about the recorded
 // checkpoints it did not list. Carrying them forward under the new refs
-// would let unattended passes skip them although the refs changed.
+// would let unattended passes skip them, once their wait has passed, although
+// the refs changed since they were last asked about.
 func TestAPartialExportAfterTheRefsMovedLeavesUnlistedCheckpointsToBeAskedAgain(t *testing.T) {
 	opts, repoDir, _, runner := publishBothThenLoseOne(t)
 	runWorkerOnce(t, opts)
@@ -983,6 +1001,11 @@ func TestAPartialExportAfterTheRefsMovedLeavesUnlistedCheckpointsToBeAskedAgain(
 	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire", "--scope", "branch"); err != nil {
 		t.Fatalf("branch refresh: %v\n%s", err, out)
 	}
+	runWorkerOnce(t, opts)
+	if got := countCalls(runner, unreadableExplainKey()); got != before {
+		t.Fatalf("a partial export cut the recorded checkpoint's wait short: %d reads, want %d", got, before)
+	}
+	advanceClock(&opts, unreadableRetryWait(1))
 	runWorkerOnce(t, opts)
 	if got := countCalls(runner, unreadableExplainKey()); got != before+1 {
 		t.Fatalf("after the refs moved, the worker skipped a checkpoint only a partial export had seen: %d reads, want %d", got, before+1)
@@ -1107,7 +1130,7 @@ func TestAnOlderCompleteListKeepsACheckpointAnotherExportRecordedSince(t *testin
 	const otherID = "ddd444ddd444"
 	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
 	ctx := context.Background()
-	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, opts.Now().UTC())
 
 	now := opts.Now().UTC()
 	concurrent := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: state.fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{
@@ -1140,8 +1163,13 @@ func TestARecoveredCheckpointThatNoLongerNamesASessionKeepsItUnavailable(t *test
 		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[]}`,
 	}
 	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	advanceClock(&opts, unreadableRetryWait(1))
+	asked := countCalls(runner, unreadableExplainKey())
 	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
 		t.Fatalf("metadata reads again: the worker failed its prepass: %s", out)
+	}
+	if countCalls(runner, unreadableExplainKey()) == asked || !loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID].Retry {
+		t.Fatalf("setup: the recorded checkpoint was not read again: %+v", loadUnreadableCheckpoints(storage.BrainDir))
 	}
 	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
 		t.Fatal("a session its recovered checkpoint no longer names left the manifest while its record still holds it")
@@ -1163,7 +1191,7 @@ func TestASkippedCopyDoesNotUndoAnotherExportsRetry(t *testing.T) {
 	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, answered); err != nil {
 		t.Fatal(err)
 	}
-	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, opts.Now().UTC())
 	toAsk := state.withoutSkipped([]checkpointListEntry{{CheckpointID: readableRemoteID, IsLogsOnly: true}, {CheckpointID: unreadableRemoteID, IsLogsOnly: true}})
 	if len(toAsk) != 1 {
 		t.Fatalf("setup: the recorded checkpoint was not skipped: %+v", toAsk)
@@ -1245,5 +1273,364 @@ func TestARequestedRefreshDoesNotRunAlongsideAnotherExport(t *testing.T) {
 	}
 	if n := countCalls(runner, unreadableExplainKey()); n != 0 {
 		t.Fatalf("the refresh asked Entire %d times while another export held the brain", n)
+	}
+}
+
+// Every commit that writes a checkpoint moves the refs, so a ref move alone
+// made unattended passes ask about every recorded checkpoint again. A
+// checkpoint Entire could not find is asked about again only once its wait
+// has passed and the refs have moved since it was last asked about, and the
+// wait grows each time the answer stays the same.
+func TestMovedRefsRetryACheckpointOnlyAfterItsWait(t *testing.T) {
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	captureWorkerRelaunches(t)
+	asked := func() int { return countCalls(runner, unreadableExplainKey()) }
+	runWorkerOnce(t, opts)
+
+	setUnreadableFingerprint(runner, repoDir, "tip-2")
+	runWorkerOnce(t, opts)
+	if got := asked(); got != 1 {
+		t.Fatalf("moved refs retried the checkpoint inside its wait: %d reads, want 1", got)
+	}
+	// The pass above skipped it under the new refs. They have still moved
+	// since the checkpoint was last asked about.
+	advanceClock(&opts, unreadableRetryWait(1))
+	runWorkerOnce(t, opts)
+	if got := asked(); got != 2 {
+		t.Fatalf("refs that moved during the wait must retry the checkpoint once it has passed: %d reads, want 2", got)
+	}
+	if got := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID].Attempts; got != 2 {
+		t.Fatalf("recorded %d attempts after two unreadable answers, want 2", got)
+	}
+
+	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	advanceClock(&opts, unreadableRetryWait(1))
+	runWorkerOnce(t, opts)
+	if got := asked(); got != 2 {
+		t.Fatalf("the wait did not grow after a second unreadable answer: %d reads, want 2", got)
+	}
+	advanceClock(&opts, unreadableRetryWait(2)-unreadableRetryWait(1))
+	runWorkerOnce(t, opts)
+	if got := asked(); got != 3 {
+		t.Fatalf("the checkpoint was not retried once its longer wait had passed: %d reads, want 3", got)
+	}
+}
+
+// Time alone brings nothing in that could change "not found".
+func TestAWaitThatPassedDoesNotRetryAMissingCheckpointWhileTheRefsAreUnchanged(t *testing.T) {
+	opts, _, _, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	captureWorkerRelaunches(t)
+	runWorkerOnce(t, opts)
+
+	advanceClock(&opts, 48*time.Hour)
+	runWorkerOnce(t, opts)
+	if got := countCalls(runner, unreadableExplainKey()); got != 1 {
+		t.Fatalf("asked again with the refs unchanged: %d reads, want 1", got)
+	}
+}
+
+// A fetch that failed or was refused the key says nothing about whether the
+// checkpoint exists, and the network or the key can come back without any
+// ref moving. It is retried when its wait passes, refs moved or not.
+func TestAnUnreachableCheckpointIsRetriedOnAGrowingWait(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer fakeCommandResponse
+	}{
+		{"fetch_failed", hostCLICodedFailure("fetch_failed", codedFetchFailedStderr)},
+		{"auth_denied", hostCLICodedFailure("auth_denied", codedAuthDeniedStderr)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, _, _, runner := unreadableCheckpointFixture(t, tc.answer)
+			captureWorkerRelaunches(t)
+			asked := func() int { return countCalls(runner, unreadableExplainKey()) }
+			runWorkerOnce(t, opts)
+
+			advanceClock(&opts, unreadableRetryWait(1)-time.Minute)
+			runWorkerOnce(t, opts)
+			if got := asked(); got != 1 {
+				t.Fatalf("retried inside the first wait: %d reads, want 1", got)
+			}
+			advanceClock(&opts, time.Minute)
+			runWorkerOnce(t, opts)
+			if got := asked(); got != 2 {
+				t.Fatalf("not retried when the first wait passed with the refs unchanged: %d reads, want 2", got)
+			}
+			advanceClock(&opts, unreadableRetryWait(1))
+			runWorkerOnce(t, opts)
+			if got := asked(); got != 2 {
+				t.Fatalf("the wait did not grow after a second failure: %d reads, want 2", got)
+			}
+			advanceClock(&opts, unreadableRetryWait(2)-unreadableRetryWait(1))
+			runWorkerOnce(t, opts)
+			if got := asked(); got != 3 {
+				t.Fatalf("not retried when the second wait passed: %d reads, want 3", got)
+			}
+		})
+	}
+}
+
+// A denial stops the pass at the first read, so a due retry of several
+// denied checkpoints raises one prompt, and all of them wait again together.
+func TestADueRetryOfDeniedCheckpointsAsksOnce(t *testing.T) {
+	const otherID = "ddd444ddd444"
+	denied := hostCLICodedFailure("auth_denied", codedAuthDeniedStderr)
+	opts, _, storage, runner := unreadableCheckpointFixture(t, denied)
+	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
+  {"checkpoint_id":"` + otherID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableRemoteID + `","is_logs_only":true},
+  {"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}
+]`}
+	otherKey := fakeCommandKey("entire", "checkpoint", "explain", "--json", otherID)
+	runner.responses[otherKey] = denied
+	captureWorkerRelaunches(t)
+	runWorkerOnce(t, opts)
+
+	advanceClock(&opts, unreadableRetryWait(1))
+	runWorkerOnce(t, opts)
+	if asked := countCalls(runner, unreadableExplainKey()) + countCalls(runner, otherKey); asked != 2 {
+		t.Fatalf("a due retry of two denied checkpoints made %d reads in all, want 2 (one per pass)", asked)
+	}
+	want := opts.Now().UTC().Add(unreadableRetryWait(2))
+	ledger := loadUnreadableCheckpoints(storage.BrainDir)
+	for _, id := range []string{otherID, unreadableRemoteID} {
+		if got := ledger.Checkpoints[id].NotBefore; !got.Equal(want) {
+			t.Fatalf("checkpoint %s waits until %s, want %s: %+v", id, got, want, ledger)
+		}
+	}
+}
+
+func TestUnreadableRetryWaitDoublesToADay(t *testing.T) {
+	t.Parallel()
+	for attempts, want := range map[int]time.Duration{
+		0: time.Hour, 1: time.Hour, 2: 2 * time.Hour, 3: 4 * time.Hour, 5: 16 * time.Hour,
+		6: 24 * time.Hour, 7: 24 * time.Hour, 64: 24 * time.Hour, 1 << 40: 24 * time.Hour,
+	} {
+		if got := unreadableRetryWait(attempts); got != want {
+			t.Errorf("wait after %d attempts is %s, want %s", attempts, got, want)
+		}
+	}
+}
+
+// A checkpoint that read, or failed for a reason that clears, since its last
+// unreadable answer has no run of failures behind it.
+func TestAnUnreadableAnswerAfterAnyOtherOutcomeStartsTheWaitOver(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	failure := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Reason: checkpointErrorFetchFailed}}
+	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID}}
+	ledger := nextUnreadableCheckpoints(unreadableCheckpoints{}, "tip-1", asked, failure, nil, nil, true, now)
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, true, now)
+	if got := ledger.Checkpoints[unreadableRemoteID].Attempts; got != 2 {
+		t.Fatalf("two unreadable answers in a row recorded %d attempts, want 2", got)
+	}
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, nil, nil, nil, true, now)
+	if record := ledger.Checkpoints[unreadableRemoteID]; !record.Retry {
+		t.Fatalf("a recorded checkpoint that read is not a retry record: %+v", record)
+	}
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, true, now)
+	record := ledger.Checkpoints[unreadableRemoteID]
+	if record.Attempts != 1 || !record.NotBefore.Equal(now.Add(unreadableRetryWait(1))) {
+		t.Fatalf("the wait did not start over: %d attempts, not before %s", record.Attempts, record.NotBefore)
+	}
+}
+
+// A record written before records carried their own wait and refs must keep
+// its sessions and behave as it did: skipped while the refs it was saved
+// under stand, asked about once they move.
+func TestARecordWithoutAWaitIsSkippedOnlyWhileTheRefsStand(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"checkpoint not found", checkpointErrorFetchFailed, checkpointErrorAuthDenied} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			brainDir := t.TempDir()
+			path := unreadableCheckpointsFile(brainDir)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			earlier := `{"version":1,"fingerprint":"tip-1","checkpoints":{"` + unreadableRemoteID + `":{"reason":"` + reason + `","first_seen":"2026-12-01T00:00:00Z","last_seen":"2026-12-01T00:00:00Z","sessions":[{"session_id":"session-two","branch":"main"}]}}}`
+			if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+			ledger := loadUnreadableCheckpoints(brainDir)
+			if sessions := ledger.Checkpoints[unreadableRemoteID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-two" {
+				t.Fatalf("the earlier record lost its sessions: %+v", ledger)
+			}
+			if _, skipped := ledger.skippable("tip-1", now)[unreadableRemoteID]; !skipped {
+				t.Fatal("an earlier record was asked about again with the refs unchanged")
+			}
+			if _, skipped := ledger.skippable("tip-2", now)[unreadableRemoteID]; skipped {
+				t.Fatal("an earlier record was skipped although the refs moved")
+			}
+			// A pass that skips it under other records' new refs must not make
+			// it look asked about under them.
+			next := nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, true, now)
+			next.Fingerprint = "tip-2"
+			if _, skipped := next.skippable("tip-2", now)[unreadableRemoteID]; skipped {
+				t.Fatal("an earlier record took on refs it was never asked about under")
+			}
+
+			// Saved by a pass that skipped it and loaded again, it is the same
+			// record: sessions kept, still skipped only while the refs stand.
+			if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, true, now)); err != nil {
+				t.Fatal(err)
+			}
+			reloaded := loadUnreadableCheckpoints(brainDir)
+			if sessions := reloaded.Checkpoints[unreadableRemoteID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-two" {
+				t.Fatalf("the earlier record lost its sessions on a save: %+v", reloaded)
+			}
+			if _, skipped := reloaded.skippable("tip-1", now)[unreadableRemoteID]; !skipped {
+				t.Fatal("an earlier record was asked about again after a save, with the refs unchanged")
+			}
+			if _, skipped := reloaded.skippable("tip-2", now)[unreadableRemoteID]; skipped {
+				t.Fatal("an earlier record was skipped after a save although the refs moved")
+			}
+		})
+	}
+}
+
+// A record written before records kept their own refs, by a pass that could
+// not read the refs, was asked about under no known refs. An export that does
+// not list its checkpoint saves the ledger under refs it can read, and those
+// must not become the record's own.
+func TestARecordWithoutAWaitOrKnownRefsIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	brainDir := t.TempDir()
+	path := unreadableCheckpointsFile(brainDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	earlier := `{"version":1,"checkpoints":{"` + unreadableRemoteID + `":{"reason":"` + checkpointErrorFetchFailed + `","first_seen":"2026-12-01T00:00:00Z","last_seen":"2026-12-01T00:00:00Z","sessions":[{"session_id":"session-two","branch":"main"}]}}}`
+	if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	ledger := loadUnreadableCheckpoints(brainDir)
+	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, false, now)); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loadUnreadableCheckpoints(brainDir)
+	if sessions := reloaded.Checkpoints[unreadableRemoteID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-two" {
+		t.Fatalf("the earlier record lost its sessions on a save: %+v", reloaded)
+	}
+	if _, skipped := reloaded.skippable("tip-1", now.Add(48*time.Hour))[unreadableRemoteID]; skipped {
+		t.Fatal("a record asked about under no known refs was skipped under refs it was never asked about under")
+	}
+}
+
+// Whichever export asked last knows the current answer and its wait.
+func TestMergingRecordsKeepsTheLatestAnswer(t *testing.T) {
+	t.Parallel()
+	seen := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	sessionOne := []bmanifest.UnavailableSession{{SessionID: "session-one", Branch: "main"}}
+	sessionTwo := []bmanifest.UnavailableSession{{SessionID: "session-two", Branch: "main"}}
+	unreadableAt := func(at time.Time, attempts int, fingerprint string) unreadableCheckpointRecord {
+		return unreadableCheckpointRecord{Reason: checkpointErrorFetchFailed, FirstSeen: seen, LastSeen: at, Attempts: attempts, NotBefore: at.Add(unreadableRetryWait(attempts)), Fingerprint: fingerprint, Sessions: sessionOne}
+	}
+	readAt := func(at time.Time) unreadableCheckpointRecord {
+		return unreadableCheckpointRecord{Reason: checkpointErrorNotFound, FirstSeen: seen, LastSeen: at, Retry: true, Fingerprint: "tip-1", Sessions: sessionTwo}
+	}
+	for name, tc := range map[string]struct {
+		older, newer unreadableCheckpointRecord
+	}{
+		"unreadable after unreadable": {unreadableAt(seen, 1, "tip-1"), unreadableAt(seen.Add(time.Hour), 2, "tip-2")},
+		"unreadable after a read":     {readAt(seen), unreadableAt(seen.Add(time.Hour), 1, "tip-2")},
+		"a read after unreadable":     {unreadableAt(seen, 1, "tip-1"), readAt(seen.Add(time.Hour))},
+		"a read at the same instant":  {unreadableAt(seen, 1, "tip-1"), readAt(seen)},
+	} {
+		for order, pair := range map[string][2]unreadableCheckpointRecord{"newer second": {tc.older, tc.newer}, "newer first": {tc.newer, tc.older}} {
+			merged := mergeUnreadableLedgers(
+				unreadableCheckpoints{Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: pair[0]}},
+				unreadableCheckpoints{Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: pair[1]}},
+			).Checkpoints[unreadableRemoteID]
+			want := tc.newer
+			if merged.Retry != want.Retry || merged.Reason != want.Reason || merged.Attempts != want.Attempts || !merged.NotBefore.Equal(want.NotBefore) || merged.Fingerprint != want.Fingerprint || !merged.LastSeen.Equal(want.LastSeen) {
+				t.Errorf("%s, %s: merged record is not the later answer: %+v", name, order, merged)
+			}
+			if len(mergeUnavailableSessions(merged.Sessions, tc.older.Sessions, tc.newer.Sessions)) != len(merged.Sessions) {
+				t.Errorf("%s, %s: merged record lost a session: %+v", name, order, merged.Sessions)
+			}
+		}
+	}
+}
+
+// A recorded checkpoint that reads again is marked for another ask at the
+// time of that read, so a merge can tell it from an answer given before or
+// after it.
+func TestAReadOfARecordedCheckpointIsTimed(t *testing.T) {
+	t.Parallel()
+	seen := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	previous := unreadableCheckpoints{Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: {Reason: checkpointErrorFetchFailed, FirstSeen: seen, LastSeen: seen, Attempts: 1, NotBefore: seen.Add(time.Hour), Fingerprint: "tip-1"}}}
+	read := seen.Add(2 * time.Hour)
+	record := nextUnreadableCheckpoints(previous, "tip-1", []checkpointListEntry{{CheckpointID: unreadableRemoteID}}, nil, nil, nil, true, read).Checkpoints[unreadableRemoteID]
+	if !record.Retry || !record.LastSeen.Equal(read) {
+		t.Fatalf("a recorded checkpoint that read again is not a retry timed at the read: %+v", record)
+	}
+}
+
+// A checkpoint asked about while the refs could not be read was asked about
+// under no known refs. A later pass that skips it inside its wait saves the
+// record under refs that can be read, and those must not become its own:
+// once the wait passes it is asked about again.
+func TestARecordMadeWithoutReadableRefsIsAskedAgainAfterItsWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	brainDir := t.TempDir()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	failure := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Reason: "checkpoint not found"}}
+	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID}}
+	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(unreadableCheckpoints{}, "", asked, failure, nil, nil, true, now)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inside the wait, with the refs readable again.
+	ledger := loadUnreadableCheckpoints(brainDir)
+	skipped := ledger.skippable("tip-1", now.Add(10*time.Minute))
+	if _, ok := skipped[unreadableRemoteID]; !ok {
+		t.Fatal("setup: the record was not skipped inside its wait")
+	}
+	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, skipped, nil, true, now.Add(10*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+
+	after := now.Add(unreadableRetryWait(1))
+	if _, skipped := loadUnreadableCheckpoints(brainDir).skippable("tip-1", after)[unreadableRemoteID]; skipped {
+		t.Fatal("a checkpoint last asked about under unreadable refs was skipped under refs it was never asked about under")
+	}
+}
+
+// An export that skips a recorded checkpoint holds the record as it loaded
+// it. If another export asked about the checkpoint meanwhile and got
+// "unreadable" again, that later answer sets the wait, not the earlier copy.
+func TestSavingASkippedRecordKeepsALaterAnswerFromAnotherExport(t *testing.T) {
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	ctx := context.Background()
+	now := opts.Now().UTC()
+	earlier := unreadableCheckpointRecord{Reason: "checkpoint not found", FirstSeen: now.Add(-30 * time.Minute), LastSeen: now.Add(-30 * time.Minute), Attempts: 1, NotBefore: now.Add(30 * time.Minute), Fingerprint: "other-refs"}
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, unreadableCheckpoints{Version: unreadableCheckpointsVersion, Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: earlier}}); err != nil {
+		t.Fatal(err)
+	}
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, now)
+	listed := []checkpointListEntry{{CheckpointID: unreadableRemoteID, IsLogsOnly: true}}
+	if toAsk := state.withoutSkipped(listed); len(toAsk) != 0 {
+		t.Fatalf("setup: the record inside its wait was not skipped: %+v", toAsk)
+	}
+
+	// The other export, which saw the refs move after its own longer look.
+	later := earlier
+	later.LastSeen, later.Attempts, later.NotBefore, later.Fingerprint = now, 2, now.Add(unreadableRetryWait(2)), state.fingerprint
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: state.fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: later}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := state.save(ctx, nil, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	got := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]
+	if got.Attempts != 2 || !got.NotBefore.Equal(later.NotBefore) || got.Fingerprint != state.fingerprint {
+		t.Fatalf("the save put back the wait as this export loaded it: %+v", got)
 	}
 }

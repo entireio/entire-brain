@@ -326,7 +326,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		// a one-shot --output export neither reads nor writes it.
 		if !outputExplicit {
 			if storage, storageErr := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir); storageErr == nil {
-				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable, completeInventory)
+				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable, completeInventory, opts.Now().UTC())
 			}
 		}
 		toAsk := unreadable.withoutSkipped(checkpoints)
@@ -356,9 +356,8 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		// Explicit one-shot exports may still publish the readable subset.
 		//
 		// Checkpoints Entire answered for but could not read are the exception:
-		// asking again before new checkpoint data arrives gets the same
-		// answer, and refusing kept every unattended pass re-asking about them
-		// forever. The readable rest is published, and the sessions the brain
+		// asking again straight away gets the same answer, and refusing kept
+		// every unattended pass re-asking about them forever. The readable rest is published, and the sessions the brain
 		// already held from them stay catalog members below.
 		if !outputExplicit && (retryable || !metadataComplete) {
 			return routedMetadataRefusal(breaker.opened(), routedWarnings)
