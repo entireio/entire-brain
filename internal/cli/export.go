@@ -1235,7 +1235,10 @@ func checkpointIDFromRefName(ref string) (string, bool) {
 		return "", false
 	}
 	id := parts[1]
-	if !isCheckpointRefID(id) || parts[0] != id[len(id)-2:] {
+	// The CLI writes local refs with the shard lowercased (LocalRefName) and a
+	// case-insensitive filesystem can fold a bucket either way, so both
+	// spellings of the ID's own shard are valid.
+	if !isCheckpointRefID(id) || !strings.EqualFold(parts[0], id[len(id)-2:]) {
 		return "", false
 	}
 	return id, true
