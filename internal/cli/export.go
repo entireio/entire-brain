@@ -241,8 +241,8 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		warnings = append(warnings, errCheckpointCatalogEmpty.Error())
 		selected = map[string]selectedSession{}
 	}
-	// carriedUnavailable are published sessions from checkpoints Entire could
-	// not read this time; routedDiscovery says whether the record of those
+	// carriedUnavailable are published sessions the record of unreadable
+	// checkpoints still ties to a checkpoint; routedDiscovery says whether the record of those
 	// checkpoints is this export's to keep.
 	var carriedUnavailable []bmanifest.UnavailableSession
 	// transcriptUnavailable are the sessions this export publishes only as
@@ -346,8 +346,11 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			if len(routedSelected) == 0 {
 				return fmt.Errorf("%w: %s: none of the %d checkpoints Entire listed could be read, so the persistent brain is unchanged; see why with `%s checkpoint explain %s`", errCheckpointsUnreadable, checkpointScopeIncompleteCode, len(ids), entireBinaryName, ids[0])
 			}
+			held := unreadable.skippedSessions()
+			warnings = append(warnings, fmt.Sprintf("skipped %d %s Entire could not read; %d published %s from them stay listed as unavailable", len(ids), plural(len(ids), "checkpoint"), len(held), plural(len(held), "session")))
+		}
+		if !outputExplicit {
 			carriedUnavailable = unreadable.unavailableSessions()
-			warnings = append(warnings, fmt.Sprintf("skipped %d %s Entire could not read; %d published %s from them stay listed as unavailable", len(ids), plural(len(ids), "checkpoint"), len(carriedUnavailable), plural(len(carriedUnavailable), "session")))
 		}
 		selected = routedSelected
 	}

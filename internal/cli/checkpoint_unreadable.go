@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -189,8 +190,9 @@ type unreadableCheckpointRecord struct {
 	// getting "unreadable" back (it read, or the read failed for a reason
 	// that clears), or one made for sessions published as unavailable while
 	// their checkpoint still read. No pass skips it and status does not count
-	// it. It keeps its sessions tied to the checkpoint until the published
-	// manifest serves all of them, and is removed then.
+	// it. It keeps its sessions tied to the checkpoint, and every export lists
+	// the ones it does not serve as unavailable, until the published manifest
+	// serves all of them; it is removed then.
 	Retry bool `json:"retry,omitempty"`
 }
 
@@ -245,6 +247,10 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 	next := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{}}
 	for id, record := range skipped {
 		record.Sessions = mergeUnavailableSessions(record.Sessions, previous.Checkpoints[id].Sessions)
+		// Another export may have asked since this one chose to skip it and
+		// got something other than "unreadable"; the stale copy must not make
+		// the checkpoint skippable again.
+		record.Retry = record.Retry || previous.Checkpoints[id].Retry
 		next.Checkpoints[id] = record
 	}
 	for _, checkpoint := range asked {
@@ -598,6 +604,18 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 			}
 		}
 		s.recorded = nextUnreadableCheckpoints(previous, s.fingerprint, asked, failures, s.skipped, published, s.completeInventory, now)
+		// This export's list says nothing about a record another export
+		// added or changed after this one loaded the record: the checkpoint
+		// may have appeared after the list was made.
+		for id, record := range current.Checkpoints {
+			if _, kept := s.recorded.Checkpoints[id]; kept {
+				continue
+			}
+			if loaded, known := s.previous.Checkpoints[id]; known && reflect.DeepEqual(loaded, record) {
+				continue
+			}
+			s.recorded.Checkpoints[id] = record
+		}
 		if len(s.recorded.Checkpoints) == 0 && len(current.Checkpoints) == 0 {
 			return nil
 		}
@@ -663,16 +681,35 @@ func (s *unreadableCheckpointState) ids() []string {
 	return ids
 }
 
-// unavailableSessions are the published sessions those checkpoints held. They
-// go straight into the manifest's unavailable list instead of back through
+// skippedSessions are the published sessions the checkpoints in ids() held.
+func (s *unreadableCheckpointState) skippedSessions() []bmanifest.UnavailableSession {
+	return s.sessionsOf(s.ids())
+}
+
+// unavailableSessions are the published sessions every record holds, retry
+// records included: a checkpoint that reads again can name fewer sessions
+// than the brain published from it. They go straight into the manifest's
+// unavailable list, minus the ones the export serves, instead of back through
 // selection, so they need no transcript bytes and come out the same on every
 // export and in every clone, partial or not.
 func (s *unreadableCheckpointState) unavailableSessions() []bmanifest.UnavailableSession {
 	if s == nil {
 		return nil
 	}
-	lists := make([][]bmanifest.UnavailableSession, 0, len(s.recorded.Checkpoints))
-	for _, id := range s.ids() {
+	ids := make([]string, 0, len(s.recorded.Checkpoints))
+	for id := range s.recorded.Checkpoints {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return s.sessionsOf(ids)
+}
+
+func (s *unreadableCheckpointState) sessionsOf(ids []string) []bmanifest.UnavailableSession {
+	if s == nil {
+		return nil
+	}
+	lists := make([][]bmanifest.UnavailableSession, 0, len(ids))
+	for _, id := range ids {
 		lists = append(lists, s.recorded.Checkpoints[id].Sessions)
 	}
 	return mergeUnavailableSessions(lists...)

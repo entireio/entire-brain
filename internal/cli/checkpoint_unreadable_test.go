@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1095,5 +1096,92 @@ func TestALocalOnlyFallbackListKeepsTheRecord(t *testing.T) {
 	_, _ = execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire")
 	if _, ok := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]; !ok {
 		t.Fatal("a local-only fallback list dropped the record of a checkpoint it could not see")
+	}
+}
+
+// A complete inventory is evidence only about the checkpoints it saw. A
+// checkpoint another export recorded after this one listed the catalog is not
+// missing from it; dropping its record would drop the sessions it holds.
+func TestAnOlderCompleteListKeepsACheckpointAnotherExportRecordedSince(t *testing.T) {
+	const otherID = "ddd444ddd444"
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	ctx := context.Background()
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+
+	now := opts.Now().UTC()
+	concurrent := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: state.fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{
+		otherID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Sessions: []bmanifest.UnavailableSession{{SessionID: "session-four", Branch: "main"}}},
+	}}
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, concurrent); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID, IsLogsOnly: true}}
+	failures := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Err: checkpointNotFound.err, Reason: "checkpoint not found"}}
+	if err := state.save(ctx, asked, failures, now); err != nil {
+		t.Fatal(err)
+	}
+	if sessions := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[otherID].Sessions; len(sessions) != 1 || sessions[0].SessionID != "session-four" {
+		t.Fatalf("a list made before another export recorded a checkpoint dropped that record: %+v", loadUnreadableCheckpoints(storage.BrainDir))
+	}
+}
+
+// A recorded checkpoint can read again with metadata that no longer names a
+// session the brain published from it. The record keeps that session, and so
+// must the manifest, or its facts read as deleted.
+func TestARecoveredCheckpointThatNoLongerNamesASessionKeepsItUnavailable(t *testing.T) {
+	opts, repoDir, storage, runner := publishBothThenLoseOne(t)
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("setup: the worker failed its prepass: %s", out)
+	}
+
+	runner.responses[unreadableExplainKey()] = fakeCommandResponse{
+		stdout: `{"checkpoint_id":"` + unreadableRemoteID + `","branch":"main","sessions":[]}`,
+	}
+	setUnreadableFingerprint(runner, repoDir, "tip-3")
+	if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
+		t.Fatalf("metadata reads again: the worker failed its prepass: %s", out)
+	}
+	if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
+		t.Fatal("a session its recovered checkpoint no longer names left the manifest while its record still holds it")
+	}
+}
+
+// An export that skipped a recorded checkpoint must not undo another export
+// that asked about it since and got something other than "unreadable": the
+// checkpoint stays askable, and this export still carries its sessions.
+func TestASkippedCopyDoesNotUndoAnotherExportsRetry(t *testing.T) {
+	opts, repoDir, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	ctx := context.Background()
+	now := opts.Now().UTC()
+	session := bmanifest.UnavailableSession{SessionID: "session-two", Branch: "main"}
+	fingerprint := checkpointRefsFingerprint(ctx, runner, repoDir)
+	answered := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{
+		unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Sessions: []bmanifest.UnavailableSession{session}},
+	}}
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, answered); err != nil {
+		t.Fatal(err)
+	}
+	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true)
+	toAsk := state.withoutSkipped([]checkpointListEntry{{CheckpointID: readableRemoteID, IsLogsOnly: true}, {CheckpointID: unreadableRemoteID, IsLogsOnly: true}})
+	if len(toAsk) != 1 {
+		t.Fatalf("setup: the recorded checkpoint was not skipped: %+v", toAsk)
+	}
+
+	// A manual refresh reads it meanwhile.
+	retried := answered
+	retried.Checkpoints = map[string]unreadableCheckpointRecord{unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Sessions: []bmanifest.UnavailableSession{session}, Retry: true}}
+	if err := saveUnreadableCheckpoints(ctx, storage.BrainDir, retried); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := state.save(ctx, toAsk, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if !loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID].Retry {
+		t.Fatal("the skipped copy overwrote another export's retry, so unattended passes skip a checkpoint that reads")
+	}
+	if carried := state.unavailableSessions(); !slices.Contains(carried, session) {
+		t.Fatalf("the export skipped the checkpoint but does not carry its sessions: %+v", carried)
 	}
 }
