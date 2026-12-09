@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.13.7-nightly.202612090619.fff764de8",
+  "checkpoint_id": "01M9D4P7YPK4CZ42A7MRNJGD8T",
+  "strategy": "manual-commit",
+  "branch": "muskan/stop-retrying-checkpoint-failures-that-cannot-fix-themselves",
+  "checkpoints_count": 20,
+  "files_touched": [
+    "internal/cli/checkpoint_unreadable.go",
+    "internal/cli/checkpoint_unreadable_test.go",
+    "internal/cli/export.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 186,
+    "cache_creation_tokens": 192442,
+    "cache_read_tokens": 10996024,
+    "output_tokens": 39131,
+    "api_call_count": 74
+  },
+  "redaction": {
+    "replacements": 82,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 82,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
