@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Q1851iyqtHxju1wPegmtYs",
+  "agent_id": "a601fa5f399928fb0",
+  "subagent_type": "general-purpose",
+  "task_description": "Independent review of ledger diff",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 82528,
+    "cache_read_tokens": 814794,
+    "output_tokens": 17356,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-09T12:22:24.691453+05:30",
+  "completed_at": "2026-12-09T12:25:59.048317+05:30"
+}
