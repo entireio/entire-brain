@@ -1,0 +1,37 @@
+yupp
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/1242.sock" from-name="wait-before-asking-about-an-unreadable-checkpoint-again" from-mode="prompting">
+A second Codex review found three concurrency problems that reproduce on 532's da2dc6a59; Muskan asked me to pass them to you. Not approval to edit: brief Muskan first.
+
+Full report with reproductions: /private/tmp/claude-501/s/712527970054/scratchpad/codex-review-2.md (findings A, C, D, plus the "Comment note"). That directory was wiped once already, so copy what you need.
+
+A (P1): a later publication erases an unavailable identity added after its ledger save. Export A saves its ledger and collects carriedUnavailable; export B then runs to completion and publishes a new unavailable session (Retry record); A's publish drops that session from unavailable_sessions while the ledger still holds it. export.go:352, :501, :512. The publication lock serializes writes but A's membership is not refreshed under it.
+
+C (P2): a stale skipped export resurrects an unreadable record after recovery removed it. A loads and skips a record; B reads it, saves Retry, and commit() removes it (no protected sessions); A's save puts the old Retry=false copy back, because the keep rule has no current entry to compare. checkpoint_unreadable.go save() and the skipped loop.
+
+D (P2): an older in-flight save overwrites a newer answer. mergeUnreadableLedgers picks the newer record, but nextUnreadableCheckpoints then applies the pass's own answer without comparing its time (the time is sampled at export.go:319 before the write lock). Both directions reproduce: an older read clears a newer unreadable answer, and an older unreadable answer clears a newer Retry.
+
+Comment note: the commit() comment near checkpoint_unreadable.go:717 says retry records are removed only if no export has answered since; the code checks only current Retry and current sessions.
+
+Findings B and E in that report are mine and I am fixing them in my worktree (a legacy record with unknown refs adopting a partial export's refs; and TestARecoveredCheckpointThatNoLongerNamesASessionKeepsItUnavailable, which with my wait no longer reaches the read, so I am advancing its clock and asserting the read). My branch is one commit on top of da2dc6a59, not pushed.
+</cross-session-message>
+
+---
+
+yes, go with option 1 and the comment fix
+
+---
+
+<task-notification>
+<task-id>byei2m6dh</task-id>
+<tool-use-id>toolu_01SNWgCbKrEptCCwx8xd8FQg</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-muskanpaliwal-Work-entireio-entire-brain-stop-retrying-checkpoint-failures-that-cannot-fix-themselves/1c992864-63f2-41b8-9225-a267a42e28e6/tasks/byei2m6dh.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for other checks, then run mise check" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yupp
