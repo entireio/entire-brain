@@ -636,10 +636,11 @@ func (s *unreadableCheckpointState) commit(ctx context.Context) error {
 	}
 	retries := s.recorded.Checkpoints
 	s.recorded.Checkpoints = answered
-	// Only this pass's retry records go, only if no export has answered for
-	// them since, and only once the new manifest serves all their sessions:
-	// a checkpoint whose metadata reads again can still lack transcripts,
-	// and the record is then the only thing tying its sessions to it.
+	// Only this pass's retry records go, only while the record on disk still
+	// marks them as retries, and only once the new manifest serves every
+	// session that record holds: a checkpoint whose metadata reads again can
+	// still lack transcripts, and the record is then the only thing tying its
+	// sessions to it.
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
 		current := loadUnreadableCheckpoints(s.brainDir)
 		served := servedSessions(s.brainDir)

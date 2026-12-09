@@ -169,8 +169,29 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		if _, err := validateExportDirAvailable(exportOpts.outputDir); err != nil {
 			return err
 		}
+		return runExportPass(ctx, cmd, opts, exportOpts, repoDir, outputExplicit)
 	}
+	storage, err := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir)
+	if err != nil {
+		return err
+	}
+	wait := exportPassLockWait
+	if exportOpts.skipKnownUnreadable {
+		wait = 0
+	}
+	return brainstore.WithExportPassLock(storage.BrainDir, wait, func() {
+		reportExportStatus(exportOpts.progress, "another session export is running; skipped this one")
+	}, func() error {
+		return runExportPass(ctx, cmd, opts, exportOpts, repoDir, outputExplicit)
+	})
+}
 
+// exportPassLockWait is how long an export someone asked for waits for a
+// running one before it gives up.
+var exportPassLockWait = 10 * time.Minute
+
+func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts exportCommandOptions, repoDir string, outputExplicit bool) error {
+	var err error
 	var warnings []string
 	var selected map[string]selectedSession
 	var checkpointsScanned int

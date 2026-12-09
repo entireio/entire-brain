@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"github.com/spf13/cobra"
@@ -1183,5 +1184,66 @@ func TestASkippedCopyDoesNotUndoAnotherExportsRetry(t *testing.T) {
 	}
 	if carried := state.unavailableSessions(); !slices.Contains(carried, session) {
 		t.Fatalf("the export skipped the checkpoint but does not carry its sessions: %+v", carried)
+	}
+}
+
+// holdExportPass holds the brain's export lock as another export would, until
+// the test ends.
+func holdExportPass(t *testing.T, brainDir string) {
+	t.Helper()
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- brainstore.WithExportPassLock(brainDir, 0, nil, func() error {
+			close(inside)
+			<-release
+			return nil
+		})
+	}()
+	<-inside
+	t.Cleanup(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("holding export: %v", err)
+		}
+	})
+}
+
+// Two exports over one brain read and write the record and the manifest in
+// separate steps, so the older view of one can overwrite what the other just
+// wrote. An unattended pass that finds another export running asks nothing
+// and writes nothing.
+func TestAnUnattendedPassSkipsWhileAnotherExportRuns(t *testing.T) {
+	opts, _, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	captureWorkerRelaunches(t)
+	holdExportPass(t, storage.BrainDir)
+
+	runWorkerOnce(t, opts)
+	if n := countCalls(runner, unreadableExplainKey()); n != 0 {
+		t.Fatalf("the pass asked Entire %d times while another export held the brain", n)
+	}
+	if _, err := os.Stat(unreadableCheckpointsFile(storage.BrainDir)); !os.IsNotExist(err) {
+		t.Fatalf("the pass wrote the record while another export held the brain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(storage.BrainDir, bmanifest.FileName)); !os.IsNotExist(err) {
+		t.Fatalf("the pass published a manifest while another export held the brain: %v", err)
+	}
+}
+
+// A refresh the user runs waits for the running export instead of running
+// alongside it, and says so if the wait runs out.
+func TestARequestedRefreshDoesNotRunAlongsideAnotherExport(t *testing.T) {
+	opts, _, storage, runner := unreadableCheckpointFixture(t, checkpointNotFound)
+	old := exportPassLockWait
+	exportPassLockWait = 30 * time.Millisecond
+	t.Cleanup(func() { exportPassLockWait = old })
+	holdExportPass(t, storage.BrainDir)
+
+	if _, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err == nil {
+		t.Fatal("the refresh succeeded while another export held the brain")
+	}
+	if n := countCalls(runner, unreadableExplainKey()); n != 0 {
+		t.Fatalf("the refresh asked Entire %d times while another export held the brain", n)
 	}
 }
