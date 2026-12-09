@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9E155BK5YAR04AYC5348NRK",
+  "strategy": "manual-commit",
+  "branch": "evisdren/brain-memory-worker-checkpoints-review",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 188968,
+    "cache_read_tokens": 839779,
+    "output_tokens": 13519,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 50,
+      "cache_creation_tokens": 157983,
+      "cache_read_tokens": 2600316,
+      "output_tokens": 48849,
+      "api_call_count": 25
+    }
+  },
+  "redaction": {
+    "replacements": 17,
+    "layers": {
+      "betterleaks": 6,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 2,
+      "entropy": 10,
+      "key_context": 1,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

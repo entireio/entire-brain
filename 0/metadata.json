@@ -1,0 +1,79 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9E155BK5YAR04AYC5348NRK",
+  "session_id": "f0ce8898-fe67-4653-9f7a-06abe2f81df3",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-09T18:30:52.265119Z",
+  "branch": "evisdren/brain-memory-worker-checkpoints-review",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "agent": "Claude Code",
+  "model": "claude-fable-5",
+  "turn_id": "8d13395bd9fc",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 188968,
+    "cache_read_tokens": 839779,
+    "output_tokens": 13519,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 50,
+      "cache_creation_tokens": 157983,
+      "cache_read_tokens": 2600316,
+      "output_tokens": 48849,
+      "api_call_count": 25
+    }
+  },
+  "redaction": {
+    "replacements": 17,
+    "layers": {
+      "betterleaks": 6,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 2,
+      "entropy": 10,
+      "key_context": 1,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_01EA8VkpaXh8Qg5jLeyTyWBc",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "8d13395bd9fc",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 97,
+        "end": 98,
+        "entry_ids": [
+          "d41323a6-701f-4e01-b068-82471e0cef40"
+        ],
+        "tool_use_id": "toolu_01EA8VkpaXh8Qg5jLeyTyWBc"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01EA8VkpaXh8Qg5jLeyTyWBc"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: code-review",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
