@@ -1036,8 +1036,16 @@ func runWorkspaceRetrieve(cmd *cobra.Command, opts Options, retrieveOpts workspa
 	}
 	dirs, dirsErr := base.ResolvePluginDirs(opts.Env)
 	var results []workspaceRetrieveResult
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ropts.FactIndex = &retrieval.FactIndexOptions{Context: ctx, Env: opts.Env}
 	for _, repo := range manifest.Repos {
-		freshness := workspaceRepoFreshnessForRepo(cmd.Context(), opts, repo)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		freshness := workspaceRepoFreshnessForRepo(ctx, opts, repo)
 		result := workspaceRetrieveResult{RepoKey: repo.RepoKey, Name: repo.Name, Freshness: freshness, Results: []unifiedResult{}}
 		brainDir, err := base.BrainDirForKey(opts.Env, repo.RepoKey)
 		if err != nil {
@@ -1052,9 +1060,12 @@ func runWorkspaceRetrieve(cmd *cobra.Command, opts Options, retrieveOpts workspa
 		result.Branch = branch
 		var repoDir string
 		if dirsErr == nil {
-			repoDir, _ = resolveWorkspaceMemberRepoDir(cmd.Context(), opts, dirs.Config, repo)
+			repoDir, _ = resolveWorkspaceMemberRepoDir(ctx, opts, dirs.Config, repo)
 		}
 		found, err := retrieveUnifiedWithOptions(repoDir, brainDir, branch, query, retrieveOpts.limit, mode, ropts)
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return cancelErr
+		}
 		if err != nil {
 			result.Error = err.Error()
 		} else {
@@ -1087,6 +1098,9 @@ func runWorkspaceRetrieve(cmd *cobra.Command, opts Options, retrieveOpts workspa
 				Results: graphResults,
 			})
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if retrieveOpts.json {
 		if len(ropts.Concepts) > 0 {

@@ -105,11 +105,7 @@ func warnLegacyTombstones(out io.Writer, brainDir string) {
 // A partial catalog (branch-scoped or checkpoint-limited export, or no
 // session source at all) makes the whole pass a no-op: membership can only be
 // judged against the full catalog.
-func mirrorBrainToCheckpointCatalog(brainDir string, now time.Time) (mirrorCounts, error) {
-	return mirrorBrainToCheckpointCatalogContext(context.Background(), brainDir, now)
-}
-
-func mirrorBrainToCheckpointCatalogContext(ctx context.Context, brainDir string, now time.Time) (mirrorCounts, error) {
+func mirrorBrainToCheckpointCatalog(ctx context.Context, env EntireEnv, brainDir string, now time.Time) (mirrorCounts, error) {
 	var counts mirrorCounts
 	manifest, err := bmanifest.Load(brainDir)
 	if err != nil {
@@ -120,7 +116,7 @@ func mirrorBrainToCheckpointCatalogContext(ctx context.Context, brainDir string,
 		return counts, nil
 	}
 	err = brainstore.WithBrainWriteLockContext(ctx, brainDir, func() error {
-		deleted, stripped, err := dropFactsForMissingSessionsLocked(brainDir, catalog, now)
+		deleted, stripped, err := dropFactsForMissingSessionsLocked(ctx, env, brainDir, catalog, now)
 		if err != nil {
 			return err
 		}
@@ -130,7 +126,7 @@ func mirrorBrainToCheckpointCatalogContext(ctx context.Context, brainDir string,
 	return counts, err
 }
 
-func dropFactsForMissingSessionsLocked(brainDir string, catalog checkpointCatalog, now time.Time) (int, int, error) {
+func dropFactsForMissingSessionsLocked(ctx context.Context, env EntireEnv, brainDir string, catalog checkpointCatalog, now time.Time) (int, int, error) {
 	anchorPresent := func(anchor factAnchor, localSessions map[string]bool) bool {
 		id := strings.TrimSpace(anchor.SessionID)
 		rel := brainstore.NormalizeTranscriptPath(anchor.Transcript)
@@ -195,7 +191,12 @@ func dropFactsForMissingSessionsLocked(brainDir string, catalog checkpointCatalo
 		if !changed {
 			return deletedTotal, strippedTotal, nil
 		}
-		if err := factstore.Write(brainDir, kept); err != nil {
+		write := func() error { return factstore.Write(brainDir, kept) }
+		if deletedTotal > 0 {
+			if err := withFactIndexDeletion(ctx, env, brainDir, write); err != nil {
+				return deletedTotal, strippedTotal, fmt.Errorf("clear fact index for checkpoint deletion: %w", err)
+			}
+		} else if err := write(); err != nil {
 			return deletedTotal, strippedTotal, err
 		}
 	}

@@ -128,6 +128,10 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx := context.Background()
+	oldSnapshot := factstore.CaptureRepositorySnapshot(brain)
+	_, oldCache := factIndexTestArtifact(t, opts.Env, brain, facts)
+
 	// Precondition: the canary is indexed and the secret fact is served.
 	index, err := historystore.LoadIndex(brain, manifest.Sources.History)
 	if err != nil {
@@ -149,12 +153,21 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 	git("-c", "commit.gpgsign=false", "commit", "-qm", "delete secret checkpoint")
 	git("update-ref", v1MainRef, "HEAD")
 	runFilelessExport(t, opts, "", true)
-	if _, err := mirrorBrainToCheckpointCatalog(brain, now.Add(time.Minute)); err != nil {
+	if _, err := mirrorBrainToCheckpointCatalog(ctx, opts.Env, brain, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
 	// The secret is gone from every artifact...
 	assertCanaryAbsent(t, brain)
+	if _, err := os.Stat(oldCache); !os.IsNotExist(err) {
+		t.Fatalf("checkpoint mirror did not remove the previous lexical cache: %v", err)
+	}
+	if _, err := openFactPreparedIndexWithGuard(ctx, opts.Env, brain, facts, oldSnapshot.Current); err == nil {
+		t.Fatal("an earlier fact snapshot could publish after checkpoint deletion")
+	}
+	if _, err := os.Stat(oldCache); !os.IsNotExist(err) {
+		t.Fatalf("the earlier lexical cache reappeared: %v", err)
+	}
 	after, err := bmanifest.Load(brain)
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +178,9 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 	remaining, err := factstore.Load(brain)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := openFactPreparedIndexWithGuard(ctx, opts.Env, brain, remaining, factstore.CaptureRepositorySnapshot(brain).Current); err != nil {
+		t.Fatalf("the current facts could not rebuild lexical preparation: %v", err)
 	}
 	byID := map[string]factRecord{}
 	for _, fact := range remaining {
@@ -269,7 +285,7 @@ func TestMirrorKeepsFactsForUnavailableCatalogSessions(t *testing.T) {
 	if !foundUnavailable {
 		t.Fatalf("manifest did not record the unavailable catalog member: %+v", after.Sources.Sessions.UnavailableSessions)
 	}
-	if _, err := mirrorBrainToCheckpointCatalog(brain, now.Add(time.Minute)); err != nil {
+	if _, err := mirrorBrainToCheckpointCatalog(context.Background(), opts.Env, brain, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	remaining, err := factstore.Load(brain)
@@ -311,7 +327,7 @@ func TestMirrorSkipsPartialCatalogs(t *testing.T) {
 			if err := factstore.Write(brainDir, facts); err != nil {
 				t.Fatal(err)
 			}
-			counts, err := mirrorBrainToCheckpointCatalog(brainDir, now)
+			counts, err := mirrorBrainToCheckpointCatalog(context.Background(), factIndexTestEnv(t), brainDir, now)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -12,6 +12,7 @@
 package retrieval
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
+	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/docstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
@@ -32,7 +34,8 @@ import (
 // crosses this boundary.
 type Deps struct {
 	// RankFacts ranks facts against a query (BM25), highest score first.
-	RankFacts func(facts []factmerge.Record, query string, limit int, includeAll bool) []factmerge.Record
+	RankFacts        func(facts []factmerge.Record, query string, limit int, includeAll bool) []factmerge.Record
+	RankFactsInStore func(context.Context, base.EntireEnv, factstore.RepositorySnapshot, []factmerge.Record, []factmerge.Record, string, int, bool) ([]factmerge.Record, error)
 	// RankHistoryLexical is the common BM25-only history path: it hydrates its
 	// small result window from the fresh FTS payload table, then merges the
 	// short-term tier. Legacy/stale/corrupt caches fall back through the
@@ -138,6 +141,9 @@ const (
 // rather than widening positional signatures (cross-cutting rule of the
 // conversational-memory plan).
 type Options struct {
+	// FactIndex is runtime-only, explicitly supplied by CLI boundaries. Direct
+	// engine callers without it retain the scanner and perform no cache I/O.
+	FactIndex *FactIndexOptions
 	// Source selects the layer(s) to rank: "" or "all" is the default set.
 	Source string
 	// Recency turns on time-weighted ranking: a soft multiplier on the fused
@@ -177,6 +183,11 @@ type Options struct {
 	// NoGlobalFacts is the per-request off switch, matching recall's
 	// --no-global. The environment switch is checked alongside it.
 	NoGlobalFacts bool
+}
+
+type FactIndexOptions struct {
+	Context context.Context
+	Env     base.EntireEnv
 }
 
 // HasConversationOnlyFilters reports filters that have no meaning outside the
@@ -264,7 +275,11 @@ func UnifiedWithOptions(deps Deps, repoDir, brainDir, branch, query string, limi
 	var all []factmerge.Record
 	var globalFactIDs map[string]bool
 	var active []factmerge.Record
+	var snapshot factstore.RepositorySnapshot
 	if includeFacts {
+		if opts.FactIndex != nil {
+			snapshot = factstore.CaptureRepositorySnapshot(brainDir)
+		}
 		var err error
 		all, err = factstore.Load(brainDir)
 		if err != nil {
@@ -293,7 +308,17 @@ func UnifiedWithOptions(deps Deps, repoDir, brainDir, branch, query string, limi
 	// Facts.
 	if includeFacts && len(active) > 0 {
 		factLimit := min(len(active), candidateLimit)
-		factResults := FactsToUnified(deps.RankFacts(active, query, factLimit, false))
+		var ranked []factmerge.Record
+		if opts.FactIndex != nil && deps.RankFactsInStore != nil {
+			var err error
+			ranked, err = deps.RankFactsInStore(opts.FactIndex.Context, opts.FactIndex.Env, snapshot, all, active, query, factLimit, false)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			ranked = deps.RankFacts(active, query, factLimit, false)
+		}
+		factResults := FactsToUnified(ranked)
 		// Locus checks apply only to repository facts.
 		localFacts := FactsEligibleForLocusDrift(all, globalFactIDs)
 		for i := range factResults {
