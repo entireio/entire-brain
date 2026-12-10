@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,8 +25,14 @@ func TestWorkerRecoversCommittedFinalAttemptAfterCheckpointAdvance(t *testing.T)
 
 func checkCommittedFinalAttempt(t *testing.T, evidence string) {
 	t.Helper()
-	const repoKey = "github.com/acme/worker"
+	opts, dir := memoryAdminCommandFixture(t)
+	fixture, err := bmanifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoKey := fixture.RepoKey
 	now := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	opts.Now = func() time.Time { return now }
 	type input struct{ name, body, digest, ref, jobID string }
 	makeInput := func(name, text string) input {
 		body := fmt.Sprintf("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":%q}}\n", text)
@@ -35,16 +42,21 @@ func checkCommittedFinalAttempt(t *testing.T, evidence string) {
 	}
 	a, b := makeInput("alpha", "A"), makeInput("alpha", "B")
 	peer, newPeer := makeInput("peer", "original peer"), makeInput("peer", "new peer")
-	dir := writeEpisodeFixture(t, now, repoKey, []sessionFixture{
-		{id: a.name, branch: "main", relPath: "sessions/alpha.jsonl", transcript: a.body},
-		{id: peer.name, branch: "main", relPath: "sessions/peer.jsonl", transcript: peer.body},
+	writeEpisodeFixtureManifest(t, dir, now, repoKey, []sessionFixture{
+		{id: a.name, branch: "main", relPath: "sessions/alpha.jsonl"},
+		{id: peer.name, branch: "main", relPath: "sessions/peer.jsonl"},
 	})
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	write := func(in input) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "sessions", in.name+".jsonl"), []byte(in.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write(a)
+	write(peer)
 	job := func(in input) memoryJob {
 		t.Helper()
 		j, err := memoryJobByID(dir, in.jobID)
@@ -114,8 +126,8 @@ func checkCommittedFinalAttempt(t *testing.T, evidence string) {
 	if evidence == "receipt for different input" {
 		// A second writer has replaced the active generation. Its receipt is
 		// authentic and names the same session, but proves A rather than B.
-		if _, err := writeBrainHistoryIndexAndSourceContext(context.Background(), dir, now, nil); err != nil {
-			t.Fatal(err)
+		if out, err := execute(t, NewRootCommand(opts), "refresh", "history"); err != nil {
+			t.Fatalf("replace active proof: %v %s", err, out)
 		}
 		requireProof(a, peer)
 	}
@@ -191,6 +203,43 @@ func checkCommittedFinalAttempt(t *testing.T, evidence string) {
 			t.Fatalf("%s authorized an unproved extra claim: %+v, %+v", evidence, restored, final)
 		}
 		requireProof(a, newPeer)
+		if evidence == "receipt for different input" {
+			digest, err := sessionTranscriptDigest(dir, "sessions/alpha.jsonl")
+			if err != nil || digest != restored.InputDigest || restored.JobID != b.jobID {
+				t.Fatalf("parked job does not match the canonical input: %+v, digest=%s %v", restored, digest, err)
+			}
+			now = now.Add(3 * time.Second)
+			writes := 0
+			historyProjectionWriteFile = func(d, path string, data []byte, mode os.FileMode) error {
+				err := commitWrite(d, path, data, mode)
+				if err == nil && d == dir && path == bmanifest.FileName {
+					writes++
+				}
+				return err
+			}
+			out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "retry", restored.JobID, "--json")
+			var retry struct {
+				Matched  int `json:"jobs_matched"`
+				Eligible int `json:"jobs_eligible"`
+			}
+			if err != nil || json.Unmarshal([]byte(out), &retry) != nil || retry.Matched != 1 || retry.Eligible != 1 ||
+				job(b).State != memoryJobStatePending || job(b).Attempt != restored.Attempt || writes != 0 {
+				t.Fatalf("retry did not release the original parked job: %s %s %v writes=%d", out, stderr, err, writes)
+			}
+			// The exported fixture supplies this pass's canonical input.
+			prepass, launch := memoryWorkerPrepass, memoryWorkerLaunchAfter
+			memoryWorkerPrepass = func(context.Context, Options, string) error { return nil }
+			memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
+			t.Cleanup(func() { memoryWorkerPrepass, memoryWorkerLaunchAfter = prepass, launch })
+			out, stderr, err = executeSplit(t, NewRootCommand(opts), "memory", "worker", "--once")
+			var stats memoryWorkerStats
+			recovered := job(b)
+			if err != nil || json.Unmarshal([]byte(out), &stats) != nil || stats.Paused || stats.AlreadyActive || stats.PrepassFailed ||
+				stats.JobsCompleted != 1 || stats.JobsRetried != 0 || writes != 1 || recovered.JobID != restored.JobID || recovered.State != memoryJobStateComplete || recovered.Attempt != restored.Attempt+1 {
+				t.Fatalf("authorized worker failed to recover original job: %+v, %s %s %v writes=%d", recovered, out, stderr, err, writes)
+			}
+			requireProof(b, newPeer)
+		}
 	}
 	if j := job(newPeer); j.Attempt != settledPeer.Attempt || j.FinishedAt == nil || !j.FinishedAt.Equal(*settledPeer.FinishedAt) {
 		t.Fatalf("restoring B repeated the peer's completed work: %+v -> %+v", settledPeer, j)

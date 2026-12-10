@@ -427,12 +427,33 @@ func memoryProjectionCommit(source *historySourceManifest) string {
 // returning canonical bytes as already published work only with evidence that
 // the matching receipt followed the claim. Equal or missing legacy times are
 // ambiguous and keep the hold.
-func receiptFollowsSupersededClaim(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
+func receiptFollowsCancellation(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
 	if job.ClaimProjection != "" {
 		return brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentCommit
 	}
 	return job.FinishedAt != nil && !job.FinishedAt.IsZero() && !cancelledAt.IsZero() &&
 		!cancelledAt.After(*job.FinishedAt) && publishedAt.After(*job.FinishedAt) && publishedAt.After(cancelledAt)
+}
+
+// Repeated cancellation of a legacy superseded claim races an independent
+// history publisher. Use the same authenticated receipt and ordering rule
+// as reconciliation before erasing the outstanding request.
+func supersededCancellationOutcome(dir string, job memoryJob, request *memoryCancellationRequest) (string, error) {
+	manifest, err := bmanifest.Load(dir)
+	if err != nil {
+		return "", err
+	}
+	source := existingHistorySource(manifest)
+	proofs, state, err := loadProjectionStateChecked(dir, source)
+	if state == projectionStateUnsafe || state == projectionStateUnsupported {
+		return "", err
+	}
+	proof, ok := proofs.receiptFor(job.SessionRef)
+	if ok && proof.InputDigest == job.InputDigest &&
+		receiptFollowsCancellation(job, request.RequestedAt, proof.CompletedAt, memoryProjectionCommit(source)) {
+		return memoryJobStateComplete, nil
+	}
+	return memoryJobStateCancelled, nil
 }
 
 type memoryReconcileSnapshot struct {
@@ -768,15 +789,25 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			held := false
 			if existing, exists := byID[jobID]; exists {
 				switch existing.State {
-				case memoryJobStateCancelled, memoryJobStateExcluded:
+				case memoryJobStateExcluded:
 					held = true
 				case memoryJobStateComplete, memoryJobStateRunning:
 					// Preserve completed work and the active owner's claim.
 				default:
 					request, _ := loadMemoryCancellationRequest(brainDir, existing.JobID)
 					state := memoryJobStateComplete
+					if existing.State == memoryJobStateCancelled {
+						cancelledAt := existing.CancelRequestedAt
+						if cancelledAt == nil {
+							cancelledAt = existing.FinishedAt
+						}
+						if cancelledAt == nil || !receiptFollowsCancellation(existing, *cancelledAt, receipt.CompletedAt, snapshot.projectionCommit) {
+							held = true
+							break
+						}
+					}
 					if existing.State == memoryJobStateSuperseded && request != nil &&
-						!receiptFollowsSupersededClaim(existing, request.RequestedAt, receipts.GeneratedAt, snapshot.projectionCommit) {
+						!receiptFollowsCancellation(existing, request.RequestedAt, receipt.CompletedAt, snapshot.projectionCommit) {
 						state, held = memoryJobStateCancelled, true
 					}
 					updated, err := recordSettlement(existing, state, request)
@@ -1999,15 +2030,24 @@ func newMemoryCancelCommand(opts Options) *cobra.Command {
 								// Older workers could retire a claimed job while its
 								// cancellation was still pending. Persist the hold
 								// before cleaning up the original request.
+								outcome, err := supersededCancellationOutcome(storage.BrainDir, job, request)
+								if err != nil {
+									return err
+								}
 								artifact := &receipt.Artifacts[len(receipt.Artifacts)-1]
-								artifact.NewState = memoryJobStateCancelled
+								artifact.NewState = outcome
 								if !dryRun {
 									artifact.NewState = "write_outcome_unknown"
-									job.CancelRequestedAt = &request.RequestedAt
-									if _, err := memoryAdminTransitionJob(storage.BrainDir, job, memoryJobStateCancelled, startedAt, ""); err != nil {
+									if outcome == memoryJobStateComplete {
+										_, err = settleUnclaimedMemoryJob(storage.BrainDir, job, outcome, startedAt, nil)
+									} else {
+										job.CancelRequestedAt = &request.RequestedAt
+										_, err = memoryAdminTransitionJob(storage.BrainDir, job, outcome, startedAt, "")
+									}
+									if err != nil {
 										return err
 									}
-									artifact.NewState = memoryJobStateCancelled
+									artifact.NewState = outcome
 								}
 							}
 							artifactIndex := len(receipt.Artifacts)
