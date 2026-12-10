@@ -23,7 +23,7 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 	memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
 	t.Cleanup(func() { memoryWorkerPrepass, memoryWorkerLaunchAfter = prepass, launch })
 
-	for _, scenario := range []string{"duplicate paths", "obsolete owner settles", "fifth claim displaced"} {
+	for _, scenario := range []string{"duplicate paths", "obsolete owner settles", "fifth claim displaced", "legacy fifth claim displaced", "cancelled fifth claim displaced"} {
 		t.Run(scenario, func(t *testing.T) {
 			opts, dir := memoryAdminCommandFixture(t)
 			if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
@@ -136,7 +136,7 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 				return
 			}
 
-			if scenario == "fifth claim displaced" {
+			if strings.HasSuffix(scenario, "fifth claim displaced") {
 				catalog(a)
 				write := historyProjectionWriteFile
 				t.Cleanup(func() { historyProjectionWriteFile = write })
@@ -166,21 +166,58 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 						if live.State != memoryJobStateRunning || live.Attempt != memoryJobMaxAttempts || live.OwnerToken == "" {
 							t.Fatalf("expected A's owned final attempt: %+v", live)
 						}
+						if scenario == "cancelled fifth claim displaced" {
+							command("memory", "cancel", a.id, "--json")
+							if req, err := loadMemoryCancellationRequest(dir, a.id); err != nil || req == nil {
+								t.Fatalf("cancellation not accepted: %v %v", req, err)
+							}
+						}
 						catalog(b)
 						command("memory", "reconcile")
+						// Reconciliation must leave the live owner to settle itself.
+						if kept := job(a); kept.State != memoryJobStateRunning || kept.OwnerToken != live.OwnerToken || kept.Attempt != live.Attempt {
+							t.Fatalf("reconcile displaced A's live claim: %+v", kept)
+						}
 					}
 					return nil
 				}
-				// Older workers explicitly report a displaced claim at settlement;
-				// whichever outcome they report, this attempt cannot prove A.
 				out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "worker", "--once")
-				if !displaced || (err != nil && !strings.Contains(err.Error(), "projection job ownership changed during execution")) || manifest().Sources.History != nil {
+				if !displaced || err != nil || manifest().Sources.History != nil {
 					t.Fatalf("fifth attempt was not displaced before publication: %s %s %v", out, stderr, err)
 				}
 				historyProjectionWriteFile = write
+				if scenario == "cancelled fifth claim displaced" {
+					// A's owner honored the accepted cancellation at the publication
+					// boundary: no ownership error, no stranded request, same attempt.
+					got := job(a)
+					req, reqErr := loadMemoryCancellationRequest(dir, a.id)
+					if got.State != memoryJobStateCancelled || got.Attempt != memoryJobMaxAttempts || req != nil || reqErr != nil {
+						t.Fatalf("cancelled claim not settled by its owner: %+v %v %v", got, req, reqErr)
+					}
+					worker()
+					proven(b)
+					return
+				}
 				worker()
 				proven(b)
 				bGeneration := manifest().Sources.History.IndexPath
+
+				if scenario == "legacy fifth claim displaced" {
+					// The pinned writer discarded the origin and error on supersession.
+					// Recreate exactly those old serialized fields after the real fifth claim.
+					old := job(a)
+					if old.State != memoryJobStateSuperseded || old.Attempt != memoryJobMaxAttempts || old.AvailableAt.After(opts.Now()) {
+						t.Fatalf("unexpected historical input: %+v", old)
+					}
+					row := memoryJob{
+						JobID: old.JobID, Kind: old.Kind, RepoKey: old.RepoKey, SessionID: old.SessionID, SessionRef: old.SessionRef, Branch: old.Branch,
+						InputDigest: old.InputDigest, Trigger: old.Trigger, State: old.State, Attempt: old.Attempt, CreatedAt: old.CreatedAt,
+						AvailableAt: old.AvailableAt, StartedAt: old.StartedAt, FinishedAt: old.FinishedAt,
+					}
+					if err := saveMemoryJob(dir, row); err != nil {
+						t.Fatal(err)
+					}
+				}
 
 				catalog(a)
 				stats := worker()

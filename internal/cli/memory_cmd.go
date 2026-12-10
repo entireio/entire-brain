@@ -614,7 +614,11 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	}
 	// retireObsolete supersedes every older non-excluded projection job of the
 	// session scope whose digest differs from the canonical one. Running claims
-	// are retired only when includeRunning is set (a genuinely new digest).
+	// are retired only when includeRunning is set. A live owner is never
+	// displaced by reconciliation: it settles its own claim (including an
+	// accepted cancellation) at the publication boundary, and a later pass
+	// retires whatever it leaves behind. keepComplete leaves finished jobs
+	// as history, which is what an operator-held canonical job requires.
 	// scopeJobIDs indexes projection job IDs by session ref so the scan is
 	// proportional to the session's own history, not the whole inventory.
 	scopeJobIDs := map[string][]string{}
@@ -627,14 +631,18 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		byID[job.JobID] = job
 		scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
 	}
-	retireObsolete := func(ref, digest string, includeRunning bool) error {
+	retireObsolete := func(ref, digest string, includeRunning, keepComplete bool) error {
 		for _, scopedID := range scopeJobIDs[ref] {
 			job := byID[scopedID]
 			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
 				continue
 			}
 			switch job.State {
-			case memoryJobStatePending, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateComplete:
+			case memoryJobStatePending, memoryJobStateRetryable, memoryJobStateInvalid:
+			case memoryJobStateComplete:
+				if keepComplete {
+					continue
+				}
 			case memoryJobStateRunning:
 				if !includeRunning {
 					continue
@@ -714,8 +722,12 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
 			if held, exists := byID[jobID]; exists && (held.State == memoryJobStateExcluded || held.State == memoryJobStateCancelled) {
-				// An operator hold on the canonical job leaves it and its
-				// neighbours untouched.
+				// An operator hold on the canonical job leaves it untouched.
+				// Queued replacements for other digests are obsolete and must
+				// not run; finished ones remain history.
+				if err := retireObsolete(ref, digest, false, true); err != nil {
+					return created, err
+				}
 				continue
 			}
 			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
@@ -728,7 +740,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// The canonical input is current again, so a queued replacement
 			// for a different digest can never be needed. Unowned ones are
 			// retired here; a running claim keeps its owner.
-			if err := retireObsolete(ref, digest, false); err != nil {
+			if err := retireObsolete(ref, digest, false, false); err != nil {
 				return created, err
 			}
 			continue // current: receipts, not jobs, are the proof
@@ -744,7 +756,10 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// the canonical input is this identity again but nothing proves it.
 			// Restoring a superseded job must not bypass the automatic retry
 			// bound or a retry delay it carried when it was superseded.
-			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.AvailableAt.After(now)) {
+			// A row superseded before the origin was recorded cannot show whether
+			// its last attempt finished, so at the attempt limit it is parked.
+			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && existing.SupersededFrom != memoryJobStateComplete
+			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.AvailableAt.After(now) || unprovenAtLimit) {
 				// Older rows may carry just the prior retry deadline. Restoring
 				// retryable state preserves backoff and lets an explicit retry
 				// release it, including a park at the automatic attempt limit.
@@ -765,16 +780,16 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			}
 			// Whatever state the canonical job is in, unowned obsolete jobs
 			// must not survive to run again after a live claim settles.
-			// An operator hold (excluded or cancelled) leaves neighbours alone.
-			if existing.State != memoryJobStateExcluded && existing.State != memoryJobStateCancelled {
-				if err := retireObsolete(ref, digest, false); err != nil {
-					return created, err
-				}
+			// An operator hold (excluded or cancelled) keeps finished neighbours.
+			held := existing.State == memoryJobStateExcluded || existing.State == memoryJobStateCancelled
+			if err := retireObsolete(ref, digest, false, held); err != nil {
+				return created, err
 			}
 			continue
 		}
-		// A new digest supersedes every older non-excluded job for the scope.
-		if err := retireObsolete(ref, digest, true); err != nil {
+		// A new digest supersedes every older non-excluded, unowned job for the
+		// scope. A running claim keeps its owner and settles itself.
+		if err := retireObsolete(ref, digest, false, false); err != nil {
 			return created, err
 		}
 		job := memoryJob{

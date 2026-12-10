@@ -260,10 +260,112 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 			if err := saveMemoryJob(f.dir, a); err != nil {
 				t.Fatal(err)
 			}
+			runJSON := func(result any, args ...string) {
+				t.Helper()
+				out, stderr, err := executeSplit(t, NewRootCommand(f.opts), args...)
+				if err != nil || json.Unmarshal([]byte(out), result) != nil {
+					t.Fatalf("%v: %v, stdout=%s stderr=%s", args, err, out, stderr)
+				}
+			}
 			before := snapshot(t, f.dir)
-			reconcile(t, f)
-			if after := snapshot(t, f.dir); after != before {
-				t.Fatalf("%s job was reopened or its neighbours changed:\n%s\n%s", state, before, after)
+			var plan struct {
+				Created     int                    `json:"jobs_created"`
+				WouldCreate int                    `json:"jobs_would_create"`
+				Changed     int                    `json:"jobs_changed"`
+				Receipt     memoryOperationReceipt `json:"receipt"`
+			}
+			runJSON(&plan, "memory", "reconcile", "--dry-run", "--json")
+			wantChanges := 1
+			if hold.publishedB {
+				wantChanges = 0
+			}
+			if !plan.Receipt.DryRun || plan.Created != 0 || plan.WouldCreate != 0 || plan.Changed != wantChanges || len(plan.Receipt.Artifacts) != wantChanges || snapshot(t, f.dir) != before {
+				t.Fatalf("held A dry run: %+v", plan)
+			}
+			if hold.publishedB {
+				reconcile(t, f)
+				if snapshot(t, f.dir) != before {
+					t.Fatal("reconcile changed held A or completed B")
+				}
+				return
+			}
+			change := plan.Receipt.Artifacts[0]
+			if change.Path != memoryJobRel(f.b.JobID) || change.PriorState != memoryJobStatePending || change.NewState != memoryJobStateSuperseded {
+				t.Fatalf("dry run did not identify the obsolete queued job: %+v", change)
+			}
+
+			write := historyProjectionWriteFile
+			t.Cleanup(func() { historyProjectionWriteFile = write })
+			publications := 0
+			historyProjectionWriteFile = func(dir, rel string, data []byte, mode os.FileMode) error {
+				err := write(dir, rel, data, mode)
+				if err == nil && rel == bmanifest.FileName {
+					publications++
+				}
+				return err
+			}
+			runWorker := func() memoryWorkerStats {
+				t.Helper()
+				var stats memoryWorkerStats
+				runJSON(&stats, "memory", "worker", "--once")
+				if stats.Paused || stats.AlreadyActive || stats.PrepassFailed || stats.HealthDegraded {
+					t.Fatalf("worker did not run: %+v", stats)
+				}
+				return stats
+			}
+			job := func(id string) memoryJob {
+				t.Helper()
+				j, err := memoryJobByID(f.dir, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return j
+			}
+			// Let the actual worker apply the dry run's sole transition.
+			stats := runWorker()
+			obsolete := job(f.b.JobID)
+			if stats.JobsCreated != 0 || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || publications != 0 ||
+				!reflect.DeepEqual(job(a.JobID), a) || obsolete.State != memoryJobStateSuperseded || obsolete.Attempt != 0 {
+				t.Fatalf("obsolete B drove work for held A: A=%+v B=%+v worker=%+v publications=%d", job(a.JobID), obsolete, stats, publications)
+			}
+
+			// A genuine independent claim can subsequently publish shared
+			// proof. Cancellation may settle from that proof; exclusion persists.
+			m, err := bmanifest.Load(f.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const peerPath = "sessions/peer.jsonl"
+			if err := os.WriteFile(filepath.Join(f.dir, peerPath), input("peer"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			m.Sources.Sessions.Sessions = append(m.Sources.Sessions.Sessions, exportSession{SessionID: "peer", Branch: "main", TranscriptPath: peerPath, CreatedAt: m.GeneratedAt})
+			if err := writeBrainManifestAndReadme(f.dir, *m); err != nil {
+				t.Fatal(err)
+			}
+			stats = runWorker()
+			m, err = bmanifest.Load(f.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof, current := loadProjectionState(f.dir, m.Sources.History)
+			peerDigest, err := sessionTranscriptDigest(f.dir, peerPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peerRef, _ := conversationSessionRef(m.RepoKey, "main", "peer", peerDigest)
+			peer := job(memoryJobID(m.RepoKey, peerRef, peerDigest, memoryJobKindProjection))
+			peerProof, hasPeer := proof.receiptFor(peerRef)
+			aProof, hasA := proof.receiptFor(a.SessionRef)
+			wantA, wantCompleted := state, 1
+			if state == memoryJobStateCancelled {
+				wantA, wantCompleted = memoryJobStateComplete, 2
+			}
+			gotA := job(a.JobID)
+			if publications != 1 || stats.JobsCreated != 1 || stats.JobsCompleted != wantCompleted || stats.JobsRetried != 0 ||
+				!current || !hasPeer || peerProof.InputDigest != peerDigest || peer.State != memoryJobStateComplete || peer.Attempt != 1 ||
+				!hasA || aProof.InputDigest != a.InputDigest || gotA.State != wantA || gotA.Attempt != a.Attempt || !reflect.DeepEqual(job(f.b.JobID), obsolete) {
+				t.Fatalf("independent worker/proof settlement: A=%+v peer=%+v worker=%+v publications=%d proof=%+v", gotA, peer, stats, publications, proof)
 			}
 		})
 	}

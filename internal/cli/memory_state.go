@@ -340,9 +340,13 @@ type memoryJob struct {
 	OwnerToken        string          `json:"owner_token,omitempty"`
 	CancelRequestedAt *time.Time      `json:"cancel_requested_at,omitempty"`
 	Supersedes        string          `json:"supersedes,omitempty"`
-	Error             *memoryJobError `json:"error,omitempty"`
-	HealthIssues      []string        `json:"health_issues,omitempty"`
-	sourcePaths       []string
+	// SupersededFrom records the state a job held when it was superseded, so a
+	// returning digest can tell a finished attempt from an abandoned one. Rows
+	// written before this field existed leave it empty.
+	SupersededFrom string          `json:"superseded_from,omitempty"`
+	Error          *memoryJobError `json:"error,omitempty"`
+	HealthIssues   []string        `json:"health_issues,omitempty"`
+	sourcePaths    []string
 }
 
 type memoryJobError struct {
@@ -682,7 +686,9 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	priorState, priorError := job.State, job.Error
 	job.State = state
 	job.Error = newMemoryJobError(errText)
+	job.SupersededFrom = ""
 	if state == memoryJobStateSuperseded {
+		job.SupersededFrom = priorState
 		switch priorState {
 		case memoryJobStateRetryable:
 			// Remember the failure so a returning digest resumes the same
@@ -777,6 +783,7 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 func completeMemoryJobFromProof(brainDir string, job memoryJob, now time.Time) (memoryJob, error) {
 	job.State = memoryJobStateComplete
 	job.Error = nil
+	job.SupersededFrom = ""
 	job.OwnerToken = ""
 	job.HeartbeatAt = nil
 	job.CancelRequestedAt = nil
