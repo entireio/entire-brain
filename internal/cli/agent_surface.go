@@ -2682,13 +2682,13 @@ var brainBriefPathPattern = regexp.MustCompile(`(?:^|[\s"'({\[])([A-Za-z0-9_@./-
 var briefBranchScope = true
 
 // rankBriefFacts ranks the brief's facts for the checked-out branch. The brief
-// answers "what should I know before working here", and the packet carries no
-// branch stamp, so a fact from another branch's opposing decision would read as
-// current. Facts stamped with the checkout branch, unstamped facts and global
-// facts are ranked first; the rest of the repository store is consulted only
-// when that scope has no match at all, so a branch that never recorded the topic
-// still gets the repository's knowledge of it. Nothing is deleted or re-stamped,
-// and `recall` (repository-wide by default) is untouched.
+// answers "what should I know before working here". Every emitted fact carries
+// its recording branch on the wire, so an other-branch fact is never dropped
+// merely for being stamped elsewhere; the consumer interprets each record in
+// scope. Ranking is repository-wide on lexical merit, and in-scope authored
+// companions (a rule's exception, a permission's prerequisite) are kept in the
+// packet. Nothing is deleted or re-stamped, and `recall` (repository-wide by
+// default) is untouched.
 func rankBriefFacts(facts []factRecord, task string, limit int, branch string, globalIDs map[string]bool) []factRecord {
 	branch = strings.TrimSpace(branch)
 	if !briefBranchScope || branch == "" {
@@ -2700,11 +2700,6 @@ func rankBriefFacts(facts []factRecord, task string, limit int, branch string, g
 	if limit <= 0 {
 		limit = 10
 	}
-	// Rank the whole repository, then drop only the other-branch facts that
-	// compete with an in-scope fact on the same topic (an opposing branch
-	// decision). An other-branch fact with no in-scope counterpart is a
-	// repository-wide rule and stays, ranked on its own merit, so one weak
-	// local lexical match cannot hide it.
 	// Recording branch is provenance, not proof of conflict: English token
 	// overlap cannot tell an opposing decision from a second rule that applies
 	// everywhere, so no other-branch fact is dropped on lexical similarity. The

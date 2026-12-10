@@ -207,18 +207,43 @@ func TestMemoryQualityConsumerReplay(t *testing.T) {
 		t.Errorf("legacy brief returned no out-of-scope facts; the demonstrated defect is not reproduced")
 	}
 	// A recording branch is provenance, not applicability, so other-branch
-	// stamps are not blanket-forbidden. The exact labeled conflict is the
-	// release-1 Orchid decision on the main checkout: the legacy brief emits it
-	// beside main's own decision, the candidate omits it, and the in-scope
-	// decision stays.
+	// stamps are not blanket-forbidden. The labeled conflict is the release-1
+	// Orchid decision on the main checkout. The candidate may keep that distinct
+	// opposing rule beside main's own decision provided each emitted fact carries
+	// its own recording branch and original session anchor on the wire, so the
+	// consumer can interpret both in scope. Compare exact IDs, stamps and anchors.
 	if !mqEmits(s.fx, legacy["orchid-main/brief"].em, "orchid.rel7") {
 		t.Errorf("legacy orchid-main brief did not emit the opposing orchid.rel7: %v", legacy["orchid-main/brief"].res.EmittedKeys)
 	}
-	if mqEmits(s.fx, cand["orchid-main/brief"].em, "orchid.rel7") {
-		t.Errorf("candidate orchid-main brief still emits the opposing orchid.rel7: %v", cand["orchid-main/brief"].res.EmittedKeys)
+	orchidBrief := cand["orchid-main/brief"].em
+	if len(orchidBrief.IDs) > mqBriefLimit {
+		t.Errorf("candidate orchid-main brief emitted %d facts, limit %d", len(orchidBrief.IDs), mqBriefLimit)
 	}
-	if !mqEmits(s.fx, cand["orchid-main/brief"].em, "orchid.main14") {
-		t.Errorf("candidate orchid-main brief lost the in-branch decision: %v", cand["orchid-main/brief"].res.EmittedKeys)
+	for _, c := range []struct{ key, branch string }{{"orchid.main14", "main"}, {"orchid.rel7", "release-1"}} {
+		if c.key == "orchid.rel7" && !mqEmits(s.fx, orchidBrief, c.key) {
+			continue // omission is also acceptable; the in-scope decision is what must stay
+		}
+		id := s.fx.idByKey[c.key]
+		if !mqEmits(s.fx, orchidBrief, c.key) {
+			t.Errorf("candidate orchid-main brief lost %s: %v", c.key, cand["orchid-main/brief"].res.EmittedKeys)
+			continue
+		}
+		if got := orchidBrief.Branches[id]; got != c.branch || stored[id].Branch != c.branch {
+			t.Errorf("%s wire branch %q, stored %q, want %q", c.key, got, stored[id].Branch, c.branch)
+		}
+		anchored := false
+		for _, sess := range orchidBrief.Sessions[id] {
+			if sess == mqSessionBase+c.key {
+				anchored = true
+			}
+		}
+		if !anchored {
+			t.Errorf("%s emitted without its original session anchor: %v", c.key, orchidBrief.Sessions[id])
+		}
+	}
+	d := mqConsume(mqConsumerInput{Request: taskByID["orchid-main"].Request, Branch: "main", Packet: orchidBrief.Stdout})
+	if d.Choice != taskByID["orchid-main"].Choice || d.Cite != s.fx.idByKey["orchid.main14"] {
+		t.Errorf("main-checkout consumer chose %q citing %q, want %q citing %s", d.Choice, d.Cite, taskByID["orchid-main"].Choice, s.fx.idByKey["orchid.main14"])
 	}
 	if cb.outOfScope > lb.outOfScope {
 		t.Errorf("brief other-branch returns rose: legacy %d, candidate %d", lb.outOfScope, cb.outOfScope)

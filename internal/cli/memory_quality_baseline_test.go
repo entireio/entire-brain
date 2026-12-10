@@ -249,7 +249,8 @@ type mqEmission struct {
 	Sessions   map[string][]string // fact ID -> cited source sessions
 	Bytes      int
 	Stdout     string
-	BranchKey  bool // every emitted fact object carried a "branch" key
+	Branches   map[string]string // fact ID -> branch stamp as emitted on the wire
+	BranchKey  bool              // every emitted fact object carried a "branch" key
 	FactsCount int
 }
 
@@ -411,7 +412,7 @@ func mqRecall(t *testing.T, opts Options, request, branch string) mqEmission {
 	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
 		t.Fatalf("decode recall: %v\n%s", err, out)
 	}
-	em := mqEmission{Stdout: out, Bytes: len(out), Sessions: map[string][]string{}, BranchKey: true, FactsCount: len(parsed.Facts)}
+	em := mqEmission{Stdout: out, Bytes: len(out), Sessions: map[string][]string{}, Branches: map[string]string{}, BranchKey: true, FactsCount: len(parsed.Facts)}
 	for _, raw := range parsed.Facts {
 		b, _ := json.Marshal(raw)
 		var rec factRecord
@@ -422,6 +423,7 @@ func mqRecall(t *testing.T, opts Options, request, branch string) mqEmission {
 			em.BranchKey = false
 		}
 		em.IDs = append(em.IDs, rec.ID)
+		em.Branches[rec.ID] = rec.Branch
 		for _, a := range rec.Provenance {
 			em.Sessions[rec.ID] = append(em.Sessions[rec.ID], a.SessionID)
 		}
@@ -442,11 +444,20 @@ func mqBrief(t *testing.T, opts Options, request string) mqEmission {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("decode brief report: %v\n%s", err, out)
 	}
-	em := mqEmission{Stdout: out, Bytes: len(out), Sessions: map[string][]string{}, BranchKey: true, FactsCount: len(parsed.Facts)}
+	em := mqEmission{Stdout: out, Bytes: len(out), Sessions: map[string][]string{}, Branches: map[string]string{}, BranchKey: true, FactsCount: len(parsed.Facts)}
 	for _, raw := range parsed.Facts {
 		if _, ok := raw["branch"]; !ok {
 			em.BranchKey = false
 		}
+		var wire struct {
+			ID     string `json:"id"`
+			Branch string `json:"branch"`
+		}
+		b, _ := json.Marshal(raw)
+		if err := json.Unmarshal(b, &wire); err != nil {
+			t.Fatalf("decode brief fact: %v", err)
+		}
+		em.Branches[wire.ID] = wire.Branch
 	}
 	for _, f := range report.Facts {
 		em.IDs = append(em.IDs, f.ID)
@@ -582,13 +593,21 @@ func TestMemoryQualityBaseline(t *testing.T) {
 	if len(dev.brief.IDs) == 0 || len(dev.recallAll.IDs) == 0 {
 		t.Fatalf("development query returned nothing: brief=%d recall=%d", len(dev.brief.IDs), len(dev.recallAll.IDs))
 	}
-	// Certain from source at the pinned base: brief's JSON projection drops the
-	// branch stamp that recall emits, so a consumer cannot scope a brief fact.
-	if dev.brief.BranchKey {
-		t.Errorf("baseline defect not reproduced: brief facts now carry a branch key")
+	// The candidate's brief JSON projection carries the recording branch stamp
+	// (the pinned base dropped it). Compare each emitted stamp per ID against the
+	// stored fixture rather than assuming presence or absence.
+	for name, em := range map[string]mqEmission{"brief": dev.brief, "recall": dev.recallAll, "recall-branch": dev.recallMain} {
+		if len(em.Branches) != len(em.IDs) {
+			t.Errorf("dev %s: %d branch stamps for %d emitted facts", name, len(em.Branches), len(em.IDs))
+		}
+		for _, id := range em.IDs {
+			if got, want := em.Branches[id], stored[id].Branch; got != want {
+				t.Errorf("dev %s: %s emitted branch %q, stored %q", name, fx.keyByID[id], got, want)
+			}
+		}
 	}
-	if !dev.recallAll.BranchKey {
-		t.Errorf("recall --json facts must carry the branch stamp")
+	if !dev.brief.BranchKey || !dev.recallAll.BranchKey {
+		t.Errorf("brief and recall --json facts must carry the branch stamp (brief=%v recall=%v)", dev.brief.BranchKey, dev.recallAll.BranchKey)
 	}
 	for _, id := range dev.recallMain.IDs {
 		if stored[id].Branch != "main" {
@@ -611,8 +630,8 @@ func TestMemoryQualityBaseline(t *testing.T) {
 			t.Logf("dev: redundant/stale brief return %s first enters at: %s", fx.keyByID[id], mqFirstStage(fx, id, stored, devCurrent))
 		}
 	}
-	if len(branchesInBrief) > 1 && !dev.brief.BranchKey {
-		t.Logf("dev: brief returned facts from %d branches with no branch field: first enters at brief assembly (projection drops branch)", len(branchesInBrief))
+	if len(branchesInBrief) > 1 {
+		t.Logf("dev: brief returned facts from %d branches, each stamped with its own recording branch on the wire", len(branchesInBrief))
 	}
 	t.Logf("dev: brief emitted=%v bytes=%d family_members_emitted=%d; recall(repo-wide) emitted=%d; recall --branch main emitted=%d",
 		keysOf(fx, dev.brief.IDs), dev.brief.Bytes, familyEmitted, len(dev.recallAll.IDs), len(dev.recallMain.IDs))
@@ -630,6 +649,11 @@ func TestMemoryQualityBaseline(t *testing.T) {
 			{"brief", mqBrief(t, optsFor(task.Branch), task.Request)},
 		}
 		for _, s := range surfaces {
+			for _, id := range s.em.IDs {
+				if got, want := s.em.Branches[id], stored[id].Branch; got != want {
+					t.Errorf("%s %s: %s emitted branch %q, stored %q", task.ID, s.name, fx.keyByID[id], got, want)
+				}
+			}
 			if s.name == "recall-branch" {
 				for _, id := range s.em.IDs {
 					if stored[id].Branch != task.Branch {
