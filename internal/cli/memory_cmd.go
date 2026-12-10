@@ -615,8 +615,21 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	// retireObsolete supersedes every older non-excluded projection job of the
 	// session scope whose digest differs from the canonical one. Running claims
 	// are retired only when includeRunning is set (a genuinely new digest).
+	// scopeJobIDs indexes projection job IDs by session ref so the scan is
+	// proportional to the session's own history, not the whole inventory.
+	scopeJobIDs := map[string][]string{}
+	for _, job := range jobs {
+		if job.Kind == memoryJobKindProjection {
+			scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
+		}
+	}
+	indexCreated := func(job memoryJob) {
+		byID[job.JobID] = job
+		scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
+	}
 	retireObsolete := func(ref, digest string, includeRunning bool) error {
-		for _, job := range byID {
+		for _, scopedID := range scopeJobIDs[ref] {
+			job := byID[scopedID]
 			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
 				continue
 			}
@@ -686,7 +699,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			if err := recordCreate(job); err != nil {
 				return created, err
 			}
-			byID[jobID] = job
+			indexCreated(job)
 			created++
 			continue
 		}
@@ -743,7 +756,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		if err := recordCreate(job); err != nil {
 			return created, err
 		}
-		byID[jobID] = job
+		indexCreated(job)
 		created++
 	}
 	return created, nil
