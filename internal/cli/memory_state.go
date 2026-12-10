@@ -688,6 +688,10 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 			// Remember the failure so a returning digest resumes the same
 			// backoff (or manual-only park) instead of guessing from the deadline.
 			job.Error = priorError
+		case memoryJobStateRunning:
+			// An interrupted attempt still counts. Record it as a failure so a
+			// returning digest resumes the retry bound instead of reopening free.
+			job.Error = newMemoryJobError("memory_attempt_interrupted")
 		case memoryJobStateComplete:
 			// A finished job has no retry to wait for; shed a stale deadline.
 			if job.AvailableAt.After(now) {
