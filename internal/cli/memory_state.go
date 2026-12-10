@@ -338,7 +338,8 @@ type memoryJob struct {
 	FinishedAt        *time.Time      `json:"finished_at,omitempty"`
 	HeartbeatAt       *time.Time      `json:"heartbeat_at,omitempty"`
 	OwnerToken        string          `json:"owner_token,omitempty"`
-	ClaimProjection   string          `json:"claim_projection,omitempty"` // active receipt commitment when this attempt started
+	ClaimProjection   string          `json:"claim_projection,omitempty"`  // commitment at claim, retained through an accepted cancellation
+	CancelProjection  *string         `json:"cancel_projection,omitempty"` // commitment at cancellation settlement, nil on older rows
 	CancelRequestedAt *time.Time      `json:"cancel_requested_at,omitempty"`
 	Supersedes        string          `json:"supersedes,omitempty"`
 	Error             *memoryJobError `json:"error,omitempty"`
@@ -721,6 +722,9 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 		job.CancelRequestedAt = nil
 	case memoryJobStateComplete, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateExcluded, memoryJobStateSuperseded, memoryJobStateCancelled:
 		finished := now
+		if state == memoryJobStateCancelled && job.CancelRequestedAt != nil && job.CancelRequestedAt.After(finished) {
+			finished = *job.CancelRequestedAt
+		}
 		job.FinishedAt = &finished
 		if state == memoryJobStateRetryable && !restoredRetry {
 			delayIndex := job.Attempt - 1
@@ -732,9 +736,23 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 			}
 		}
 	}
+	// History commits its manifest under this same Brain write lock. Record
+	// the active publication in the cancelled row, including the known empty
+	// history. A failed manifest read still permits cancellation, but cannot
+	// establish that a later matching receipt is different.
+	job.CancelProjection = nil
+	if state == memoryJobStateCancelled && job.Kind == memoryJobKindProjection {
+		commit := ""
+		if manifest, err := bmanifest.Load(brainDir); err == nil {
+			commit = memoryProjectionCommit(existingHistorySource(manifest))
+		}
+		job.CancelProjection = &commit
+	}
 	if state != memoryJobStateRunning {
 		job.OwnerToken = ""
-		job.ClaimProjection = ""
+		if state != memoryJobStateCancelled {
+			job.ClaimProjection = ""
+		}
 		job.HeartbeatAt = nil
 	}
 	if state == memoryJobStatePending {
@@ -796,6 +814,7 @@ func settleUnclaimedMemoryJob(brainDir string, job memoryJob, state string, now 
 		job.SupersededFrom = ""
 		job.OwnerToken = ""
 		job.ClaimProjection = ""
+		job.CancelProjection = nil
 		job.HeartbeatAt = nil
 		job.CancelRequestedAt = nil
 		job.FinishedAt = &now

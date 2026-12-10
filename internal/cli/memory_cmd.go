@@ -423,16 +423,25 @@ func memoryProjectionCommit(source *historySourceManifest) string {
 	return "sha256:" + hex.EncodeToString(hash[:])
 }
 
-// A superseded legacy claim can still have an accepted cancellation. Treat
-// returning canonical bytes as already published work only with evidence that
-// the matching receipt followed the claim. Equal or missing legacy times are
-// ambiguous and keep the hold.
+// New cancellations record the immutable publication under the same lock
+// as the manifest commit. A matching receipt prepared before cancellation
+// can thus count when it commits afterward. Reactivating the same settlement
+// or preclaim receipt cannot release the hold.
 func receiptFollowsCancellation(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
-	if job.ClaimProjection != "" {
-		return brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentCommit
+	if job.ClaimProjection != "" && (!brainstore.ValidSHA256Identity(job.ClaimProjection) || job.ClaimProjection == currentCommit) {
+		return false
 	}
+	if job.CancelProjection != nil {
+		return brainstore.ValidSHA256Identity(*job.CancelProjection) && *job.CancelProjection != currentCommit
+	}
+	if job.ClaimProjection != "" {
+		return true
+	}
+	// Legacy rows lack a publication identity. Use proof strictly later than
+	// both durable times, even if the worker sampled its clock before the
+	// cancellation acquired the write lock.
 	return job.FinishedAt != nil && !job.FinishedAt.IsZero() && !cancelledAt.IsZero() &&
-		!cancelledAt.After(*job.FinishedAt) && publishedAt.After(*job.FinishedAt) && publishedAt.After(cancelledAt)
+		publishedAt.After(*job.FinishedAt) && publishedAt.After(cancelledAt)
 }
 
 // Repeated cancellation of a legacy superseded claim races an independent
