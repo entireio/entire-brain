@@ -54,7 +54,10 @@ var (
 	mqRestrictRe        = regexp.MustCompile(`(?:restricted|limited|reserved) to (?:the )?([a-z][a-z ]*?)(?:[.,;]|$)`)
 	// "only inside", "only within", "only run inside", "run only inside".
 	mqWindowOnlyRe = regexp.MustCompile(`\bonly\b(?:\s+[a-z]+){0,2}?\s+(?:inside|within)\b`)
-	mqWordNum      = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
+	// The stated reason of an exception: "for security fixes", not a passing
+	// mention such as "cosmetic fixes after security review".
+	mqSecurityReasonRe = regexp.MustCompile(`\b(?:for|to (?:ship|apply|deploy))\s+(?:(?:the|urgent|critical|emergency)\s+)*security\s+(?:fix|fixes|patch|patches|update|updates|hotfix|hotfixes)\b`)
+	mqWordNum          = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
 	mqQuestion     = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
 		"which": true, "is": true, "are": true, "where": true, "why": true, "should": true, "may": true}
 )
@@ -107,7 +110,7 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 		window, exception := "", ""
 		for _, f := range scoped {
 			t := strings.ToLower(f.Text)
-			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !mqNegated(t) && strings.Contains(t, "security")
+			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !mqNegated(t) && mqSecurityReasonRe.MatchString(t)
 			switch {
 			case isException && exception == "":
 				exception = f.ID

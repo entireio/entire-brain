@@ -330,10 +330,16 @@ func TestMemoryQualityDownstreamChoices(t *testing.T) {
 			if !lok {
 				t.Logf("%s: legacy choice wrong: %s", key, lwhy)
 			}
-			// Packet anchors are reported, not required: citations resolve via the store.
+			// The emitted packet must itself carry the cited fact's anchor; store resolution alone is not evidence.
 			if cok && task.Choice != "abstain" {
-				if sessions := cand[key].em.Sessions[cd.Cite]; len(sessions) == 0 {
-					t.Logf("%s: packet carried no source anchor for the cited fact", key)
+				anchored := false
+				for _, s := range cand[key].em.Sessions[cd.Cite] {
+					if s == mqSessionBase+fx.keyByID[cd.Cite] {
+						anchored = true
+					}
+				}
+				if !anchored {
+					t.Errorf("%s: emitted packet carries no source anchor for cited fact %s", key, cd.Cite)
 				}
 			}
 		}
