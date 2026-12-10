@@ -30,7 +30,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		return []byte(`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"` + text + `"}]}}` + "\n")
 	}
 	// setup leaves A superseded by B, and the canonical input restored to A.
-	setup := func(t *testing.T, publishB bool) fixture {
+	setup := func(t *testing.T, publishB bool, beforeReplacement func(Options, string, memoryJob)) fixture {
 		t.Helper()
 		opts, dir := memoryAdminCommandFixture(t)
 		write := func(data []byte) {
@@ -63,6 +63,9 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		for _, j := range loadMemoryJobs(dir) {
 			f.a = j
 		}
+		if beforeReplacement != nil {
+			beforeReplacement(opts, dir, f.a)
+		}
 		write(input("replacement input"))
 		if publishB {
 			run("memory", "worker", "--once")
@@ -74,7 +77,9 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 				f.b = j
 			}
 		}
-		if a, _ := memoryJobByID(dir, f.a.JobID); f.b.JobID == "" || a.State != memoryJobStateSuperseded {
+		a, err := memoryJobByID(dir, f.a.JobID)
+		parked := a.State == memoryJobStateRetryable && a.Attempt >= memoryJobMaxAttempts
+		if err != nil || f.b.JobID == "" || (a.State != memoryJobStateSuperseded && !parked) {
 			t.Fatalf("A->B history not established: a=%+v b=%+v", a, f.b)
 		}
 		write(input("alpha"))
@@ -95,8 +100,68 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		return string(data)
 	}
 
+	for _, tc := range []struct {
+		name    string
+		attempt int
+		settled string
+	}{
+		{"parked at retry limit", memoryJobMaxAttempts, memoryJobStateRetryable},
+		{"waiting for retry", 2, memoryJobStateRetryable},
+		{"succeeded at last attempt", memoryJobMaxAttempts, memoryJobStateComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var settled memoryJob
+			f := setup(t, true, func(opts Options, dir string, a memoryJob) {
+				// Restore an existing worker's persisted claim and drive its real
+				// settlement, including the deadline on a failed attempt.
+				a.State, a.Attempt = memoryJobStateRunning, tc.attempt
+				var err error
+				reason := ""
+				if tc.settled == memoryJobStateRetryable {
+					reason = "memory_source_stale"
+				}
+				settled, err = transitionMemoryJob(dir, a, tc.settled, opts.Now(), reason)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			run := func(args ...string) {
+				t.Helper()
+				if out, err := execute(t, NewRootCommand(f.opts), args...); err != nil {
+					t.Fatalf("%v: %s %v", args, out, err)
+				}
+			}
+			run("memory", "worker", "--once")
+			got, err := memoryJobByID(f.dir, f.a.JobID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.settled == memoryJobStateComplete {
+				if got.State != memoryJobStateComplete || got.Attempt != settled.Attempt+1 {
+					t.Fatalf("previous success was treated as exhausted: %+v", got)
+				}
+				return
+			}
+			if got.Attempt != settled.Attempt || !got.AvailableAt.Equal(settled.AvailableAt) {
+				t.Fatalf("restoration bypassed retry deadline or attempt cap: %+v -> %+v", settled, got)
+			}
+			if tc.attempt == memoryJobMaxAttempts {
+				// A parked job must still be reachable through the public retry command.
+				run("memory", "retry", got.JobID)
+			} else {
+				due := settled.AvailableAt.Add(time.Second)
+				f.opts.Now = func() time.Time { return due }
+			}
+			run("memory", "worker", "--once")
+			got, err = memoryJobByID(f.dir, f.a.JobID)
+			if err != nil || got.State != memoryJobStateComplete || got.Attempt != settled.Attempt+1 {
+				t.Fatalf("eligible retry did not settle: %+v, %v", got, err)
+			}
+		})
+	}
+
 	t.Run("live claim", func(t *testing.T) {
-		f := setup(t, false)
+		f := setup(t, false, nil)
 		now := time.Now().UTC()
 		claimed, err := transitionMemoryJob(f.dir, f.b, memoryJobStateRunning, now, "")
 		if err != nil {
@@ -141,7 +206,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 
 	for _, state := range []string{memoryJobStateExcluded, memoryJobStateCancelled} {
 		t.Run(state, func(t *testing.T) {
-			f := setup(t, true)
+			f := setup(t, true, nil)
 			a, err := memoryJobByID(f.dir, f.a.JobID)
 			if err != nil {
 				t.Fatal(err)

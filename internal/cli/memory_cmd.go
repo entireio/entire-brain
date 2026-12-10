@@ -739,8 +739,18 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// the canonical input is this identity again but nothing proves it.
 			// Restoring a superseded job must not bypass the automatic retry
 			// bound or a retry delay it carried when it was superseded.
-			if existing.State == memoryJobStateComplete ||
-				(existing.State == memoryJobStateSuperseded && existing.Attempt < memoryJobMaxAttempts) {
+			if existing.State == memoryJobStateSuperseded && existing.Attempt >= memoryJobMaxAttempts && existing.AvailableAt.After(now) {
+				// Superseded after a failed final attempt: the manual-only parked
+				// state. Return to retryable_error with the deadline kept so
+				// memory retry reaches it and the worker never claims it. A job
+				// that succeeded on its last attempt has no future deadline and
+				// takes the ordinary reopen below.
+				updated, terr := recordTransition(existing, memoryJobStateRetryable)
+				if terr != nil {
+					return created, terr
+				}
+				byID[jobID] = updated
+			} else if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
 				if existing.State == memoryJobStateComplete || !existing.AvailableAt.After(now) {
 					existing.AvailableAt = now
 				}
@@ -752,7 +762,8 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			}
 			// Whatever state the canonical job is in, unowned obsolete jobs
 			// must not survive to run again after a live claim settles.
-			if existing.State != memoryJobStateExcluded {
+			// An operator hold (excluded or cancelled) leaves neighbours alone.
+			if existing.State != memoryJobStateExcluded && existing.State != memoryJobStateCancelled {
 				if err := retireObsolete(ref, digest, false); err != nil {
 					return created, err
 				}

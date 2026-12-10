@@ -398,7 +398,9 @@ var memoryJobTransitions = map[string]map[string]bool{
 	memoryJobStateCancelled: {memoryJobStatePending: true, memoryJobStateComplete: true},
 	// Superseded is only reopened by reconciliation when the canonical input
 	// digest returns to this job's identity without a matching receipt.
-	memoryJobStateSuperseded: {memoryJobStatePending: true},
+	// A superseded job that had exhausted its automatic retries returns to
+	// retryable_error (manual-only) rather than pending.
+	memoryJobStateSuperseded: {memoryJobStatePending: true, memoryJobStateRetryable: true},
 }
 
 func saveMemoryJob(brainDir string, job memoryJob) error {
@@ -674,6 +676,9 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 		return job, fmt.Errorf("memory_state_corrupt: job %s cannot move %s -> %s", job.JobID, job.State, state)
 	}
 	ownerForLog := job.OwnerToken
+	// Reconstituting a parked retry keeps its persisted deadline; it is not a
+	// new failure.
+	restoredRetry := job.State == memoryJobStateSuperseded && state == memoryJobStateRetryable
 	job.State = state
 	job.Error = newMemoryJobError(errText)
 	switch state {
@@ -686,7 +691,7 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	case memoryJobStateComplete, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateExcluded, memoryJobStateSuperseded, memoryJobStateCancelled:
 		finished := now
 		job.FinishedAt = &finished
-		if state == memoryJobStateRetryable {
+		if state == memoryJobStateRetryable && !restoredRetry {
 			delayIndex := job.Attempt - 1
 			if delayIndex >= 0 && delayIndex < len(memoryJobRetryDelays) {
 				job.AvailableAt = now.Add(memoryJobRetryDelays[delayIndex])

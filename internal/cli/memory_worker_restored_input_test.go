@@ -41,7 +41,7 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 				t.Helper()
 				out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "worker", "--once")
 				var stats memoryWorkerStats
-				if err != nil || json.Unmarshal([]byte(out), &stats) != nil || stats.PrepassFailed {
+				if err != nil || json.Unmarshal([]byte(out), &stats) != nil || stats.PrepassFailed || stats.AlreadyActive || stats.Paused {
 					t.Fatalf("worker: %v, stdout %s, stderr %s", err, out, stderr)
 				}
 				return stats
@@ -96,6 +96,20 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			if displaced.JobID == "" || (stage == "queued replacement" && displaced.State != memoryJobStatePending) {
 				t.Fatalf("replacement job: %+v", displaced)
 			}
+			requireReceipt := func(j memoryJob) {
+				t.Helper()
+				s, current := loadProjectionState(dir, load().Sources.History)
+				r, ok := s.receiptFor(j.SessionRef)
+				if !current || !ok || r.InputDigest != j.InputDigest {
+					t.Fatalf("receipt for %s: %+v, current=%t, want digest %s", j.JobID, r, current, j.InputDigest)
+				}
+			}
+			if stage == "queued replacement" {
+				requireReceipt(a)
+			} else {
+				requireReceipt(displaced)
+			}
+			requireReceipt(peer)
 			active := load().Sources.History.IndexPath
 			manifestWrites := 0
 			originalWrite := historyProjectionWriteFile
@@ -116,28 +130,26 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			if manifestWrites != wantWrites {
 				t.Fatalf("restoration wrote the projection manifest %d times, want %d", manifestWrites, wantWrites)
 			}
-			state, _ := loadProjectionState(dir, load().Sources.History)
-			if r, ok := state.receiptFor(a.SessionRef); !ok || r.InputDigest != a.InputDigest {
-				t.Fatalf("active receipt after restoration = %+v (present=%v), want %q", r, ok, a.InputDigest)
+			requireReceipt(a)
+			requireReceipt(peer)
+			restored, obsolete := job(a.JobID), job(displaced.JobID)
+			if restored.State != memoryJobStateComplete || obsolete.State != memoryJobStateSuperseded {
+				t.Fatalf("restored job=%+v, obsolete job=%+v", restored, obsolete)
 			}
-			if b := job(displaced.JobID); b.State != memoryJobStateSuperseded || (stage == "queued replacement" && b.Attempt != 0) {
-				t.Fatalf("obsolete replacement not retired without running: %+v", b)
+			if stage == "queued replacement" && (obsolete.Attempt != 0 || restored.Attempt != a.Attempt) {
+				t.Fatalf("current proof should settle without a claim: restored=%+v, obsolete=%+v", restored, obsolete)
 			}
 			m = load()
 			changed := m.Sources.History.IndexPath != active
 			if stage == "published replacement" && (stats.JobsCompleted != 1 || !changed) {
 				t.Fatalf("restored canonical input remained stalled: %+v, generation changed=%v", stats, changed)
 			}
-			if stage == "queued replacement" && (changed || job(displaced.JobID).Attempt != displaced.Attempt) {
-				t.Fatalf("queued replacement was processed after its input disappeared: %+v, generation changed=%v", stats, changed)
-			}
-			s, current := loadProjectionState(dir, m.Sources.History)
-			r, ok := s.receiptFor(a.SessionRef)
-			if !current || !ok || r.InputDigest != a.InputDigest || job(a.JobID).State != memoryJobStateComplete || job(displaced.JobID).State != memoryJobStateSuperseded {
-				t.Fatalf("restored proof or job state is wrong: %+v, restored=%+v, displaced=%+v", r, job(a.JobID), job(displaced.JobID))
-			}
-			if p := job(peer.JobID); p.Attempt != peer.Attempt || p.FinishedAt == nil || !p.FinishedAt.Equal(*peer.FinishedAt) {
+			if p := job(peer.JobID); p.State != memoryJobStateComplete || p.Attempt != peer.Attempt || p.FinishedAt == nil || !p.FinishedAt.Equal(*peer.FinishedAt) {
 				t.Fatalf("healthy peer reprocessed: %+v -> %+v", peer, p)
+			}
+			// The three exact IDs have been read above. Any extra row is a duplicate.
+			if jobs := loadMemoryJobs(dir); len(jobs) != 3 {
+				t.Fatalf("restoration created extra jobs: %+v", jobs)
 			}
 			before := manifestWrites
 			if s := worker(); s.JobsCompleted != 0 || manifestWrites != before || load().Sources.History.IndexPath != m.Sources.History.IndexPath {
