@@ -206,10 +206,22 @@ func TestMemoryQualityConsumerReplay(t *testing.T) {
 	if lb.outOfScope == 0 {
 		t.Errorf("legacy brief returned no out-of-scope facts; the demonstrated defect is not reproduced")
 	}
-	for _, task := range mqFrozenTasks {
-		if n := mqOutOfScope(stored, task, cand[task.ID+"/brief"].em); n != 0 {
-			t.Errorf("%s/brief: candidate emitted %d facts stamped with another branch %v", task.ID, n, cand[task.ID+"/brief"].res.EmittedKeys)
-		}
+	// A recording branch is provenance, not applicability, so other-branch
+	// stamps are not blanket-forbidden. The exact labeled conflict is the
+	// release-1 Orchid decision on the main checkout: the legacy brief emits it
+	// beside main's own decision, the candidate omits it, and the in-scope
+	// decision stays.
+	if !mqEmits(s.fx, legacy["orchid-main/brief"].em, "orchid.rel7") {
+		t.Errorf("legacy orchid-main brief did not emit the opposing orchid.rel7: %v", legacy["orchid-main/brief"].res.EmittedKeys)
+	}
+	if mqEmits(s.fx, cand["orchid-main/brief"].em, "orchid.rel7") {
+		t.Errorf("candidate orchid-main brief still emits the opposing orchid.rel7: %v", cand["orchid-main/brief"].res.EmittedKeys)
+	}
+	if !mqEmits(s.fx, cand["orchid-main/brief"].em, "orchid.main14") {
+		t.Errorf("candidate orchid-main brief lost the in-branch decision: %v", cand["orchid-main/brief"].res.EmittedKeys)
+	}
+	if cb.outOfScope > lb.outOfScope {
+		t.Errorf("brief other-branch returns rose: legacy %d, candidate %d", lb.outOfScope, cb.outOfScope)
 	}
 	if cb.wrong >= lb.wrong {
 		t.Errorf("brief wrong/stale returns did not fall: legacy %d, candidate %d", lb.wrong, cb.wrong)

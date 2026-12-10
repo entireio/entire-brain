@@ -105,11 +105,11 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 		window, exception := "", ""
 		for _, f := range scoped {
 			t := strings.ToLower(f.Text)
-			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !strings.Contains(t, "never")
+			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !mqNegated(t)
 			switch {
 			case isException && exception == "":
 				exception = f.ID
-			case !isException && window == "" && (strings.Contains(t, "only inside") || strings.Contains(t, "only within") || strings.Contains(t, "never run outside")):
+			case !isException && window == "" && (strings.Contains(t, "only inside") || strings.Contains(t, "only within") || strings.Contains(t, "never run outside") || (strings.Contains(t, "outside") && mqNegated(t))):
 				window = f.ID
 			}
 		}
@@ -153,6 +153,16 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 		}
 	}
 	return mqConsumerDecision{Choice: "abstain", Why: "evidence does not answer the request"}
+}
+
+// mqNegated reports a negative polarity in lowercase fact text.
+func mqNegated(t string) bool {
+	for _, w := range []string{"never", "not ", "n't", "forbidden", "prohibited", "no one"} {
+		if strings.Contains(t, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // mqSubjects returns the lowercase proper-noun subjects named by a request.
