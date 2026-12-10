@@ -109,6 +109,8 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		{"waiting for retry", 2, memoryJobStateRetryable},
 		{"legacy backoff released by manual retry", 2, memoryJobStateRetryable},
 		{"succeeded at last attempt", memoryJobMaxAttempts, memoryJobStateComplete},
+		{"successful last attempt displaced before reclaim", memoryJobMaxAttempts, memoryJobStateComplete},
+		{"explicit retry displaced before reclaim", memoryJobMaxAttempts, memoryJobStateRetryable},
 		{"satisfied by published receipt while parked", memoryJobMaxAttempts, "proof"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,14 +165,58 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 					t.Fatalf("%v: %s %v", args, out, err)
 				}
 			}
+			manual := tc.name == "explicit retry displaced before reclaim"
+			repeated := tc.name == "successful last attempt displaced before reclaim" || manual
+			writes := 0
+			if repeated {
+				run("memory", "reconcile")
+				if manual {
+					run("memory", "retry", f.a.JobID)
+				}
+				if j, err := memoryJobByID(f.dir, f.a.JobID); err != nil || j.State != memoryJobStatePending || j.Attempt != memoryJobMaxAttempts {
+					t.Fatalf("restored A was not authorized: %+v %v", j, err)
+				}
+				path := filepath.Join(f.dir, "sessions", "alpha.jsonl")
+				if err := os.WriteFile(path, input("replacement input"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				run("memory", "reconcile")
+				if j, err := memoryJobByID(f.dir, f.a.JobID); err != nil || j.State != memoryJobStateSuperseded || j.Attempt != memoryJobMaxAttempts {
+					t.Fatalf("A was not displaced before its claim: %+v %v", j, err)
+				}
+				if err := os.WriteFile(path, input("alpha"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writer := historyProjectionWriteFile
+				historyProjectionWriteFile = func(dir, rel string, data []byte, mode os.FileMode) error {
+					err := writer(dir, rel, data, mode)
+					if err == nil && rel == bmanifest.FileName {
+						writes++
+					}
+					return err
+				}
+				t.Cleanup(func() { historyProjectionWriteFile = writer })
+			}
+
 			run("memory", "worker", "--once")
 			got, err := memoryJobByID(f.dir, f.a.JobID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.settled == memoryJobStateComplete || tc.settled == "proof" {
+			if tc.settled == memoryJobStateComplete || tc.settled == "proof" || repeated {
 				if got.State != memoryJobStateComplete || got.Attempt != settled.Attempt+1 {
 					t.Fatalf("previous success was treated as exhausted: %+v", got)
+				}
+				if repeated {
+					m, err := bmanifest.Load(f.dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					proof, current := loadProjectionState(f.dir, m.Sources.History)
+					receipt, ok := proof.receiptFor(f.a.SessionRef)
+					if !current || !ok || receipt.InputDigest != f.a.InputDigest || writes != 1 {
+						t.Fatalf("second restoration: proof=%+v writes=%d", receipt, writes)
+					}
 				}
 				return
 			}

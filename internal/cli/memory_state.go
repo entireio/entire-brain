@@ -689,18 +689,9 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	priorState, priorError := job.State, job.Error
 	job.State = state
 	job.Error = newMemoryJobError(errText)
-	priorOrigin := job.SupersededFrom
 	job.SupersededFrom = ""
-	if state == memoryJobStatePending && priorState == memoryJobStateSuperseded {
-		// A reopened job has not run yet; keep the origin so superseding it
-		// again does not erase an earlier finished attempt.
-		job.SupersededFrom = priorOrigin
-	}
 	if state == memoryJobStateSuperseded {
 		job.SupersededFrom = priorState
-		if priorState == memoryJobStatePending && priorOrigin != "" {
-			job.SupersededFrom = priorOrigin
-		}
 		switch priorState {
 		case memoryJobStateRetryable:
 			// Remember the failure so a returning digest resumes the same

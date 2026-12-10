@@ -522,7 +522,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	for _, job := range jobs {
 		byID[job.JobID] = job
 	}
-	recordTransition := func(job memoryJob, state string, errText ...string) (memoryJob, error) {
+	recordTransition := func(job memoryJob, state, errorCode string) (memoryJob, error) {
 		artifactIndex := -1
 		if receipt != nil {
 			artifactIndex = len(receipt.Artifacts)
@@ -539,11 +539,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			job.State = state
 			return job, nil
 		}
-		detail := ""
-		if len(errText) > 0 {
-			detail = errText[0]
-		}
-		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, detail)
+		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, errorCode)
 		if transitionErr == nil && artifactIndex >= 0 {
 			receipt.Artifacts[artifactIndex].NewState = state
 		}
@@ -643,7 +639,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			default:
 				continue
 			}
-			updated, terr := recordTransition(job, memoryJobStateSuperseded)
+			updated, terr := recordTransition(job, memoryJobStateSuperseded, "")
 			if terr != nil {
 				return terr
 			}
@@ -688,9 +684,9 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				continue
 			}
 			if existing, exists := byID[jobID]; exists {
-				// A diagnostic retired while another digest was canonical comes
-				// back when the same unreadable input does.
-				if existing.State == memoryJobStateSuperseded && existing.SupersededFrom == memoryJobStateInvalid {
+				// The fallback ID identifies this exact scope and unreadable
+				// path, including jobs written before origin was recorded.
+				if existing.State == memoryJobStateSuperseded {
 					updated, terr := recordTransition(existing, memoryJobStateInvalid, "memory_source_unreadable")
 					if terr != nil {
 						return created, terr
@@ -760,12 +756,15 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// bound or a retry delay it carried when it was superseded.
 			// A row superseded before the origin was recorded cannot show whether
 			// its last attempt finished, so at the attempt limit it is parked.
-			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && existing.SupersededFrom != memoryJobStateComplete
+			// A pending job already had an authorized claim. Superseding it
+			// before the claim runs cannot spend that authorization.
+			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
+			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && !eligibleBeforeSupersession
 			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.AvailableAt.After(now) || unprovenAtLimit) {
 				// Older rows may carry just the prior retry deadline. Restoring
 				// retryable state preserves backoff and lets an explicit retry
 				// release it, including a park at the automatic attempt limit.
-				updated, terr := recordTransition(existing, memoryJobStateRetryable)
+				updated, terr := recordTransition(existing, memoryJobStateRetryable, "")
 				if terr != nil {
 					return created, terr
 				}
@@ -774,7 +773,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				if existing.State == memoryJobStateComplete || !existing.AvailableAt.After(now) {
 					existing.AvailableAt = now
 				}
-				updated, terr := recordTransition(existing, memoryJobStatePending)
+				updated, terr := recordTransition(existing, memoryJobStatePending, "")
 				if terr != nil {
 					return created, terr
 				}
