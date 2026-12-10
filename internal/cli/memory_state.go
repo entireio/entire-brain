@@ -396,6 +396,9 @@ var memoryJobTransitions = map[string]map[string]bool{
 	memoryJobStateComplete:  {memoryJobStatePending: true, memoryJobStateSuperseded: true},
 	memoryJobStateInvalid:   {memoryJobStatePending: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateCancelled: {memoryJobStatePending: true, memoryJobStateComplete: true},
+	// Superseded is only reopened by reconciliation when the canonical input
+	// digest returns to this job's identity without a matching receipt.
+	memoryJobStateSuperseded: {memoryJobStatePending: true},
 }
 
 func saveMemoryJob(brainDir string, job memoryJob) error {

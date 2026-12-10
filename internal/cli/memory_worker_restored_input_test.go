@@ -97,8 +97,32 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 				t.Fatalf("replacement job: %+v", displaced)
 			}
 			active := load().Sources.History.IndexPath
+			manifestWrites := 0
+			originalWrite := historyProjectionWriteFile
+			historyProjectionWriteFile = func(outputDir, rel string, data []byte, mode os.FileMode) error {
+				err := originalWrite(outputDir, rel, data, mode)
+				if err == nil && rel == bmanifest.FileName {
+					manifestWrites++
+				}
+				return err
+			}
+			t.Cleanup(func() { historyProjectionWriteFile = originalWrite })
 			write("alpha", "alpha")
 			stats := worker()
+			wantWrites := 1
+			if stage == "queued replacement" {
+				wantWrites = 0
+			}
+			if manifestWrites != wantWrites {
+				t.Fatalf("restoration wrote the projection manifest %d times, want %d", manifestWrites, wantWrites)
+			}
+			state, _ := loadProjectionState(dir, load().Sources.History)
+			if r, ok := state.receiptFor(a.SessionRef); !ok || r.InputDigest != a.InputDigest {
+				t.Fatalf("active receipt after restoration = %+v (present=%v), want %q", r, ok, a.InputDigest)
+			}
+			if b := job(displaced.JobID); b.State != memoryJobStateSuperseded || (stage == "queued replacement" && b.Attempt != 0) {
+				t.Fatalf("obsolete replacement not retired without running: %+v", b)
+			}
 			m = load()
 			changed := m.Sources.History.IndexPath != active
 			if stage == "published replacement" && (stats.JobsCompleted != 1 || !changed) {
@@ -115,7 +139,8 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			if p := job(peer.JobID); p.Attempt != peer.Attempt || p.FinishedAt == nil || !p.FinishedAt.Equal(*peer.FinishedAt) {
 				t.Fatalf("healthy peer reprocessed: %+v -> %+v", peer, p)
 			}
-			if s := worker(); s.JobsCompleted != 0 || load().Sources.History.IndexPath != m.Sources.History.IndexPath {
+			before := manifestWrites
+			if s := worker(); s.JobsCompleted != 0 || manifestWrites != before || load().Sources.History.IndexPath != m.Sources.History.IndexPath {
 				t.Fatalf("idle replay replaced the restored projection: %+v", s)
 			}
 		})

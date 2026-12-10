@@ -612,6 +612,31 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		return updated, completeErr
 	}
+	// retireObsolete supersedes every older non-excluded projection job of the
+	// session scope whose digest differs from the canonical one. Running claims
+	// are retired only when includeRunning is set (a genuinely new digest).
+	retireObsolete := func(ref, digest string, includeRunning bool) error {
+		for _, job := range byID {
+			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
+				continue
+			}
+			switch job.State {
+			case memoryJobStatePending, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateComplete:
+			case memoryJobStateRunning:
+				if !includeRunning {
+					continue
+				}
+			default:
+				continue
+			}
+			updated, terr := recordTransition(job, memoryJobStateSuperseded)
+			if terr != nil {
+				return terr
+			}
+			byID[updated.JobID] = updated
+		}
+		return nil
+	}
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return 0, nil
 	}
@@ -668,12 +693,18 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		ref, _ := conversationSessionRef(manifest.RepoKey, branch, id, digest)
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
-			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded {
+			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
 				updated, settleErr := recordProofCompletion(existing)
 				if settleErr != nil {
 					return created, settleErr
 				}
 				byID[jobID] = updated
+			}
+			// The canonical input is current again, so a queued replacement
+			// for a different digest can never be needed. Unowned ones are
+			// retired here; a running claim keeps its owner.
+			if err := retireObsolete(ref, digest, false); err != nil {
+				return created, err
 			}
 			continue // current: receipts, not jobs, are the proof
 		}
@@ -684,29 +715,24 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// A completed job is history, not proof. If its receipt is missing
 			// or stale, reactivate the same identity immediately so loss of a
 			// disposable receipt cannot suppress repair until pruning.
-			if existing.State == memoryJobStateComplete {
+			// A superseded job whose digest has returned is the same case:
+			// the canonical input is this identity again but nothing proves it.
+			if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
 				existing.AvailableAt = now
 				updated, terr := recordTransition(existing, memoryJobStatePending)
 				if terr != nil {
 					return created, terr
 				}
 				byID[jobID] = updated
+				if err := retireObsolete(ref, digest, false); err != nil {
+					return created, err
+				}
 			}
 			continue
 		}
 		// A new digest supersedes every older non-excluded job for the scope.
-		for _, job := range byID {
-			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
-				continue
-			}
-			switch job.State {
-			case memoryJobStatePending, memoryJobStateRunning, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateComplete:
-				updated, terr := recordTransition(job, memoryJobStateSuperseded)
-				if terr != nil {
-					return created, terr
-				}
-				byID[updated.JobID] = updated
-			}
+		if err := retireObsolete(ref, digest, true); err != nil {
+			return created, err
 		}
 		job := memoryJob{
 			SchemaVersion: memoryJobSchemaVersion, JobID: jobID, Kind: memoryJobKindProjection,
