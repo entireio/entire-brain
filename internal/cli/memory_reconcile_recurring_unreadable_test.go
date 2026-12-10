@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -21,48 +23,25 @@ func TestMemoryReconcileRecurringUnreadableTranscript(t *testing.T) {
 		t.Fatalf("missing initial published proof: %+v", state)
 	}
 	const missing = "sessions/main/missing-transcript.jsonl"
-	run := func(args ...string) string {
-		t.Helper()
-		out, stderr, err := executeSplit(t, NewRootCommand(opts), args...)
-		if err != nil {
-			t.Fatalf("%v: %v\n%s\n%s", args, err, out, stderr)
-		}
-		return out
-	}
 	reconcilePath := func(path string) {
 		t.Helper()
 		m.Sources.Sessions.Sessions[0].TranscriptPath = path
 		if err := writeBrainManifestAndReadme(dir, *m); err != nil {
 			t.Fatal(err)
 		}
-		run("memory", "reconcile")
-	}
-	invalid := func() memoryJob {
-		t.Helper()
-		var list struct {
-			Jobs []memoryJob `json:"jobs"`
-		}
-		out := run("memory", "jobs", "--session-ref", ref, "--state", "invalid", "--json")
-		if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Jobs) != 1 {
-			t.Fatalf("expected one visible invalid job: %s (%v)", out, err)
-		}
-		j := list.Jobs[0]
-		if j.JobID == "" || j.InputDigest == "" || j.State != memoryJobStateInvalid || j.Attempt != 0 || j.Error == nil || j.Error.Code != "memory_source_unreadable" {
-			t.Fatalf("unreadable transcript diagnostic: %+v", j)
-		}
-		return j
+		runMissingTranscriptCommand(t, opts, "memory", "reconcile")
 	}
 
 	reconcilePath(missing)
-	first := invalid()
+	first := visibleMissingTranscriptJob(t, opts, ref)
 	reconcilePath(readable)
 	reconcilePath(missing)
-	again := invalid()
+	again := visibleMissingTranscriptJob(t, opts, ref)
 	if again.JobID != first.JobID || again.InputDigest != first.InputDigest || !again.CreatedAt.Equal(first.CreatedAt) {
 		t.Fatalf("recurring missing path replaced its original job: %+v -> %+v", first, again)
 	}
 	before := loadMemoryJobs(dir)
-	out := run("memory", "retry", first.JobID, "--dry-run", "--json")
+	out := runMissingTranscriptCommand(t, opts, "memory", "retry", first.JobID, "--dry-run", "--json")
 	var plan struct {
 		Matched  int                    `json:"jobs_matched"`
 		Eligible int                    `json:"jobs_eligible"`
@@ -74,5 +53,106 @@ func TestMemoryReconcileRecurringUnreadableTranscript(t *testing.T) {
 	artifact := plan.Receipt.Artifacts[0]
 	if artifact.Path != memoryJobRel(first.JobID) || artifact.PriorState != memoryJobStateInvalid || artifact.NewState != memoryJobStatePending || !reflect.DeepEqual(loadMemoryJobs(dir), before) {
 		t.Fatalf("unexpected retry plan or durable mutation: %+v", plan)
+	}
+
+	for _, order := range []string{"readable first", "missing first"} {
+		t.Run(order, func(t *testing.T) {
+			testMixedTranscriptPaths(t, order == "missing first")
+		})
+	}
+}
+
+func runMissingTranscriptCommand(t *testing.T, opts Options, args ...string) string {
+	t.Helper()
+	out, stderr, err := executeSplit(t, NewRootCommand(opts), args...)
+	if err != nil {
+		t.Fatalf("%v: %v\n%s\n%s", args, err, out, stderr)
+	}
+	return out
+}
+
+func visibleMissingTranscriptJob(t *testing.T, opts Options, ref string) memoryJob {
+	t.Helper()
+	var list struct {
+		Jobs []memoryJob `json:"jobs"`
+	}
+	out := runMissingTranscriptCommand(t, opts, "memory", "jobs", "--session-ref", ref, "--state", "invalid", "--json")
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Jobs) != 1 {
+		t.Fatalf("expected one visible invalid job: %s (%v)", out, err)
+	}
+	j := list.Jobs[0]
+	if j.JobID == "" || j.InputDigest == "" || j.State != memoryJobStateInvalid || j.Attempt != 0 || j.Error == nil || j.Error.Code != "memory_source_unreadable" {
+		t.Fatalf("unreadable transcript diagnostic: %+v", j)
+	}
+	return j
+}
+
+func testMixedTranscriptPaths(t *testing.T, missingFirst bool) {
+	t.Helper()
+	opts, dir := memoryAdminCommandFixture(t)
+	ref := addMemoryAdminConversationFixture(t, dir, opts.Now())
+	m, err := bmanifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readable := m.Sources.Sessions.Sessions[0]
+	duplicate := readable
+	duplicate.TranscriptPath = "sessions/main/duplicate.jsonl"
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(readable.TranscriptPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicateFile := filepath.Join(dir, filepath.FromSlash(duplicate.TranscriptPath))
+	// Identical bytes make the surviving transcript's receipt current in
+	// either manifest order, including when the first entry disappears.
+	if err := os.WriteFile(duplicateFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Sources.Sessions.Sessions = []exportSession{readable, duplicate}
+	if missingFirst {
+		m.Sources.Sessions.Sessions = []exportSession{duplicate, readable}
+	}
+	if err := writeBrainManifestAndReadme(dir, *m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeBrainHistoryIndexAndSource(dir, opts.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err = bmanifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, current := loadProjectionState(dir, m.Sources.History)
+	receipt, ok := proof.receiptFor(ref)
+	digest, err := sessionTranscriptDigest(dir, readable.TranscriptPath)
+	if err != nil || !current || !ok || receipt.InputDigest != digest {
+		t.Fatalf("shared receipt before file removal: %+v %v", receipt, err)
+	}
+	if err := os.Remove(duplicateFile); err != nil {
+		t.Fatal(err)
+	}
+
+	runMissingTranscriptCommand(t, opts, "memory", "reconcile")
+	first := visibleMissingTranscriptJob(t, opts, ref)
+	for pass := 0; pass < 2; pass++ {
+		for _, dry := range []bool{true, false} {
+			args := []string{"memory", "reconcile", "--json"}
+			if dry {
+				args = append(args, "--dry-run")
+			}
+			out := runMissingTranscriptCommand(t, opts, args...)
+			var result struct {
+				Changed     int                    `json:"jobs_changed"`
+				Created     int                    `json:"jobs_created"`
+				WouldCreate int                    `json:"jobs_would_create"`
+				Receipt     memoryOperationReceipt `json:"receipt"`
+			}
+			if err := json.Unmarshal([]byte(out), &result); err != nil || result.Receipt.DryRun != dry || result.Changed != 0 || result.Created != 0 || result.WouldCreate != 0 || len(result.Receipt.Artifacts) != 0 {
+				t.Fatalf("unchanged mixed catalog on pass %d dry-run=%t: %s (%v)", pass, dry, out, err)
+			}
+			if got := visibleMissingTranscriptJob(t, opts, ref); !reflect.DeepEqual(got, first) {
+				t.Fatalf("fallback job changed: %+v -> %+v", first, got)
+			}
+		}
 	}
 }

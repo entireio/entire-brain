@@ -414,6 +414,12 @@ type memoryTranscriptDigest struct {
 type memoryReconcileSnapshot struct {
 	manifestIdentity string
 	digests          map[string]memoryTranscriptDigest
+	unreadable       map[string]bool // fallback digests for paths still present but unreadable
+}
+
+func unreadableMemoryInputDigest(repoKey, branch, id, rel string) string {
+	sum := sha256.Sum256([]byte(repoKey + "\x00" + branch + "\x00" + id + "\x00" + rel))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 var memoryReconcileTranscriptDigest = sessionTranscriptDigest
@@ -436,7 +442,7 @@ func prepareMemoryReconcileSnapshot(ctx context.Context, brainDir string) (*memo
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &memoryReconcileSnapshot{manifestIdentity: identity, digests: map[string]memoryTranscriptDigest{}}
+	snapshot := &memoryReconcileSnapshot{manifestIdentity: identity, digests: map[string]memoryTranscriptDigest{}, unreadable: map[string]bool{}}
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return snapshot, nil
 	}
@@ -448,11 +454,18 @@ func prepareMemoryReconcileSnapshot(ctx context.Context, brainDir string) (*memo
 		if rel == "" {
 			continue
 		}
-		if _, exists := snapshot.digests[rel]; exists {
-			continue
+		entry, exists := snapshot.digests[rel]
+		if !exists {
+			entry.digest, entry.err = memoryReconcileTranscriptDigest(brainDir, rel)
+			snapshot.digests[rel] = entry
 		}
-		digest, digestErr := memoryReconcileTranscriptDigest(brainDir, rel)
-		snapshot.digests[rel] = memoryTranscriptDigest{digest: digest, err: digestErr}
+		if id := strings.TrimSpace(session.SessionID); entry.err != nil && id != "" {
+			branch := strings.TrimSpace(session.Branch)
+			if branch == "" {
+				branch = strings.TrimSpace(manifest.Sources.Sessions.DefaultBranch)
+			}
+			snapshot.unreadable[unreadableMemoryInputDigest(manifest.RepoKey, branch, id, rel)] = true
+		}
 	}
 	return snapshot, nil
 }
@@ -627,7 +640,9 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	retireObsolete := func(ref, digest string, keepComplete bool) error {
 		for _, scopedID := range scopeJobIDs[ref] {
 			job := byID[scopedID]
-			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
+			if job.InputDigest == digest || snapshot.unreadable[job.InputDigest] {
+				// One scope can have both a readable receipt and an independent
+				// missing path. That path's diagnostic is still current.
 				continue
 			}
 			switch job.State {
@@ -676,8 +691,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		digest, digestErr := preparedDigest.digest, preparedDigest.err
 		if digestErr != nil {
-			fallback := sha256.Sum256([]byte(manifest.RepoKey + "\x00" + branch + "\x00" + id + "\x00" + rel))
-			digest = "sha256:" + hex.EncodeToString(fallback[:])
+			digest = unreadableMemoryInputDigest(manifest.RepoKey, branch, id, rel)
 			ref, _ := conversationSessionRef(manifest.RepoKey, branch, id, digest)
 			jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 			if _, blocked := inventory.issueForJobID(jobID); blocked {
