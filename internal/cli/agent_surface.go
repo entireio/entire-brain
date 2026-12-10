@@ -2687,21 +2687,53 @@ var briefBranchScope = true
 // and `recall` (repository-wide by default) is untouched.
 func rankBriefFacts(facts []factRecord, task string, limit int, branch string, globalIDs map[string]bool) []factRecord {
 	branch = strings.TrimSpace(branch)
-	if briefBranchScope && branch != "" {
-		scoped := make([]factRecord, 0, len(facts))
-		for _, f := range facts {
-			if f.Branch == "" || f.Branch == branch || globalIDs[f.ID] {
-				scoped = append(scoped, f)
-			}
-		}
-		if len(scoped) < len(facts) {
-			if ranked := rankFacts(scoped, task, limit, false); len(ranked) > 0 {
-				return ranked
-			}
+	if !briefBranchScope || branch == "" {
+		return rankFacts(facts, task, limit, false)
+	}
+	inScope := func(f factRecord) bool {
+		return f.Branch == "" || f.Branch == branch || globalIDs[f.ID]
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	// Rank the whole repository, then drop only the other-branch facts that
+	// compete with an in-scope fact on the same topic (an opposing branch
+	// decision). An other-branch fact with no in-scope counterpart is a
+	// repository-wide rule and stays, ranked on its own merit, so one weak
+	// local lexical match cannot hide it.
+	pool := rankFacts(facts, task, limit*4, false)
+	var local []map[string]struct{}
+	for _, f := range pool {
+		if inScope(f) {
+			local = append(local, factContentTokenSet(f.Text))
 		}
 	}
-	return rankFacts(facts, task, limit, false)
+	out := make([]factRecord, 0, limit)
+	for _, f := range pool {
+		if !inScope(f) {
+			tokens := factContentTokenSet(f.Text)
+			competes := false
+			for _, lt := range local {
+				if tokenSetJaccard(lt, tokens) >= briefCompetingJaccard {
+					competes = true
+					break
+				}
+			}
+			if competes {
+				continue
+			}
+		}
+		out = append(out, f)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
 }
+
+// briefCompetingJaccard is the content-token overlap at which an other-branch
+// fact counts as the opposing branch's version of an in-scope fact.
+const briefCompetingJaccard = 0.4
 
 // brainBriefFactsCount sizes the brief's facts section to the requested brief
 // limit so a compact request (e.g. the Opus compact mode's limit 3) gets

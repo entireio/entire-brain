@@ -185,7 +185,7 @@ func demoteNearDuplicateFacts(scored []scoredFact) []scoredFact {
 	}
 	type keptEntry struct {
 		branch, paths string
-		tokens        map[string]struct{}
+		tokens, plain map[string]struct{}
 	}
 	kept := make([]scoredFact, 0, len(scored))
 	demoted := make([]scoredFact, 0, 2)
@@ -195,11 +195,14 @@ func demoteNearDuplicateFacts(scored []scoredFact) []scoredFact {
 			branch: s.Record.Branch,
 			paths:  strings.Join(s.Record.Paths, ","),
 			tokens: factContentTokenSet(s.Record.Text),
+			plain:  plainTokenSet(s.Record.Text),
 		}
 		redundant := false
 		if s.Record.Origin == factstore.OriginDistilled {
 			for _, k := range seen {
-				if k.branch == entry.branch && k.paths == entry.paths && tokenSetJaccard(k.tokens, entry.tokens) >= factNearDuplicateJaccard {
+				if k.branch == entry.branch && k.paths == entry.paths &&
+					tokenSetJaccard(k.tokens, entry.tokens) >= factNearDuplicateJaccard &&
+					!differsInSubstance(k.plain, entry.plain) {
 					redundant = true
 					break
 				}
@@ -213,6 +216,46 @@ func demoteNearDuplicateFacts(scored []scoredFact) []scoredFact {
 		seen = append(seen, entry)
 	}
 	return append(kept, demoted...)
+}
+
+// substanceTokens are words that change what a fact permits or requires. A
+// difference in one of them (or in any numeral) makes two similar facts distinct
+// claims, not restatements: "may export" vs "may not export", "after approval"
+// vs "without approval", "14 days" vs "30 days".
+var substanceTokens = map[string]struct{}{
+	"not": {}, "no": {}, "never": {}, "cannot": {}, "cant": {}, "dont": {}, "without": {},
+	"only": {}, "unless": {}, "except": {}, "if": {}, "when": {}, "once": {}, "before": {}, "after": {},
+	"may": {}, "must": {}, "can": {}, "should": {}, "allow": {}, "allowed": {}, "deny": {}, "denied": {},
+	"permit": {}, "permitted": {}, "forbid": {}, "forbidden": {}, "disabled": {}, "enabled": {},
+	"require": {}, "required": {}, "approval": {}, "approved": {},
+}
+
+func plainTokenSet(text string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, t := range factPlainTokens(text) {
+		set[t] = struct{}{}
+	}
+	return set
+}
+
+func differsInSubstance(a, b map[string]struct{}) bool {
+	check := func(x, y map[string]struct{}) bool {
+		for t := range x {
+			if _, ok := y[t]; ok {
+				continue
+			}
+			if _, ok := substanceTokens[t]; ok {
+				return true
+			}
+			for _, r := range t {
+				if r >= '0' && r <= '9' {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return check(a, b) || check(b, a)
 }
 
 func factContentTokenSet(text string) map[string]struct{} {
