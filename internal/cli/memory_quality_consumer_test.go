@@ -55,7 +55,7 @@ var (
 	// "only inside", "only within", "only run inside", "run only inside".
 	mqWindowOnlyRe = regexp.MustCompile(`\bonly\b(?:\s+[a-z]+){0,2}?\s+(?:inside|within)\b`)
 	mqWordNum      = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
-	mqQuestion          = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
+	mqQuestion     = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
 		"which": true, "is": true, "are": true, "where": true, "why": true, "should": true, "may": true}
 )
 
@@ -111,7 +111,7 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 			switch {
 			case isException && exception == "":
 				exception = f.ID
-			case !isException && window == "" && (mqWindowOnlyRe.MatchString(t) ||strings.Contains(t, "never run outside") || (strings.Contains(t, "outside") && mqNegated(t))):
+			case !isException && window == "" && (mqWindowOnlyRe.MatchString(t) || strings.Contains(t, "never run outside") || (strings.Contains(t, "outside") && mqNegated(t))):
 				window = f.ID
 			}
 		}
