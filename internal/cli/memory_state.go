@@ -679,8 +679,25 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	// Reconstituting a parked retry keeps its persisted deadline; it is not a
 	// new failure.
 	restoredRetry := job.State == memoryJobStateSuperseded && state == memoryJobStateRetryable
+	priorState, priorError := job.State, job.Error
 	job.State = state
 	job.Error = newMemoryJobError(errText)
+	if state == memoryJobStateSuperseded {
+		switch priorState {
+		case memoryJobStateRetryable:
+			// Remember the failure so a returning digest resumes the same
+			// backoff (or manual-only park) instead of guessing from the deadline.
+			job.Error = priorError
+		case memoryJobStateComplete:
+			// A finished job has no retry to wait for; shed a stale deadline.
+			if job.AvailableAt.After(now) {
+				job.AvailableAt = now
+			}
+		}
+	}
+	if restoredRetry {
+		job.Error = priorError
+	}
 	switch state {
 	case memoryJobStateRunning:
 		job.Attempt++

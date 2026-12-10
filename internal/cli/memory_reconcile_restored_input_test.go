@@ -108,6 +108,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		{"parked at retry limit", memoryJobMaxAttempts, memoryJobStateRetryable},
 		{"waiting for retry", 2, memoryJobStateRetryable},
 		{"succeeded at last attempt", memoryJobMaxAttempts, memoryJobStateComplete},
+		{"satisfied by published receipt while parked", memoryJobMaxAttempts, "proof"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var settled memoryJob
@@ -116,13 +117,24 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 				// settlement, including the deadline on a failed attempt.
 				a.State, a.Attempt = memoryJobStateRunning, tc.attempt
 				var err error
-				reason := ""
-				if tc.settled == memoryJobStateRetryable {
-					reason = "memory_source_stale"
+				next, reason := tc.settled, ""
+				if tc.settled == memoryJobStateRetryable || tc.settled == "proof" {
+					next, reason = memoryJobStateRetryable, "memory_source_stale"
 				}
-				settled, err = transitionMemoryJob(dir, a, tc.settled, opts.Now(), reason)
+				settled, err = transitionMemoryJob(dir, a, next, opts.Now(), reason)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if tc.settled == "proof" {
+					// A's receipt was already published. Reconcile must actually use
+					// it to settle the parked job before B supersedes that success.
+					if out, err := execute(t, NewRootCommand(opts), "memory", "reconcile"); err != nil {
+						t.Fatalf("shared proof: %s %v", out, err)
+					}
+					settled, err = memoryJobByID(dir, a.JobID)
+					if err != nil || settled.State != memoryJobStateComplete || settled.Attempt != tc.attempt {
+						t.Fatalf("shared proof did not settle A: %+v %v", settled, err)
+					}
 				}
 			})
 			run := func(args ...string) {
@@ -136,7 +148,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.settled == memoryJobStateComplete {
+			if tc.settled == memoryJobStateComplete || tc.settled == "proof" {
 				if got.State != memoryJobStateComplete || got.Attempt != settled.Attempt+1 {
 					t.Fatalf("previous success was treated as exhausted: %+v", got)
 				}
@@ -204,9 +216,20 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		}
 	})
 
-	for _, state := range []string{memoryJobStateExcluded, memoryJobStateCancelled} {
-		t.Run(state, func(t *testing.T) {
-			f := setup(t, true, nil)
+	for _, hold := range []struct {
+		state      string
+		publishedB bool
+	}{
+		{memoryJobStateCancelled, true}, {memoryJobStateCancelled, false},
+		{memoryJobStateExcluded, true}, {memoryJobStateExcluded, false},
+	} {
+		name := hold.state + " with current A receipt"
+		if hold.publishedB {
+			name = hold.state + " with current B receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := hold.state
+			f := setup(t, hold.publishedB, nil)
 			a, err := memoryJobByID(f.dir, f.a.JobID)
 			if err != nil {
 				t.Fatal(err)

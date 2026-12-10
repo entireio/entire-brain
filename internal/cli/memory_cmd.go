@@ -713,6 +713,11 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		seenRefs[ref] = true
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
+			if held, exists := byID[jobID]; exists && (held.State == memoryJobStateExcluded || held.State == memoryJobStateCancelled) {
+				// An operator hold on the canonical job leaves it and its
+				// neighbours untouched.
+				continue
+			}
 			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
 				updated, settleErr := recordProofCompletion(existing)
 				if settleErr != nil {
@@ -739,7 +744,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// the canonical input is this identity again but nothing proves it.
 			// Restoring a superseded job must not bypass the automatic retry
 			// bound or a retry delay it carried when it was superseded.
-			if existing.State == memoryJobStateSuperseded && existing.Attempt >= memoryJobMaxAttempts && existing.AvailableAt.After(now) {
+			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.Attempt >= memoryJobMaxAttempts && existing.AvailableAt.After(now)) {
 				// Superseded after a failed final attempt: the manual-only parked
 				// state. Return to retryable_error with the deadline kept so
 				// memory retry reaches it and the worker never claims it. A job
