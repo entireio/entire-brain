@@ -15,8 +15,7 @@ import (
 //
 // The frozen requests from the baseline run twice over the same isolated
 // fixture, limits, clock and output format, through the shipped `recall` and
-// `brief` commands: once with the legacy ordering (briefBranchScope and
-// factNearDuplicateDemotion off) and once with the candidate. Every figure is a
+// `brief` commands: once with the legacy ordering (briefBranchScope off) and once with the candidate. Every figure is a
 // deterministic count over emitted stdout, not a model result.
 //
 //	GOMAXPROCS=1 go test -p=1 -parallel=1 -tags brain_harness -count=1 -v \
@@ -92,10 +91,10 @@ func mqMeasureAll(t *testing.T, s *mqStore) map[string]mqCell {
 	return out
 }
 
-func mqWithConfig(scope, demote bool, f func()) {
-	prevScope, prevDemote := briefBranchScope, factNearDuplicateDemotion
-	briefBranchScope, factNearDuplicateDemotion = scope, demote
-	defer func() { briefBranchScope, factNearDuplicateDemotion = prevScope, prevDemote }()
+func mqWithConfig(scope bool, f func()) {
+	prevScope := briefBranchScope
+	briefBranchScope = scope
+	defer func() { briefBranchScope = prevScope }()
 	f()
 }
 
@@ -129,8 +128,8 @@ func TestMemoryQualityConsumerReplay(t *testing.T) {
 	t.Logf("fixture digest=%s submitted=%d retained=%d active_by_branch=%v", s.fx.digest(), submitted, len(loaded), active)
 
 	var legacy, cand map[string]mqCell
-	mqWithConfig(false, false, func() { legacy = mqMeasureAll(t, s) })
-	mqWithConfig(true, true, func() { cand = mqMeasureAll(t, s) })
+	mqWithConfig(false, func() { legacy = mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { cand = mqMeasureAll(t, s) })
 
 	taskByID := map[string]mqTask{}
 	for _, task := range mqFrozenTasks {
@@ -232,7 +231,7 @@ func TestMemoryQualityConsumerReplay(t *testing.T) {
 	// A checkout whose branch never recorded the topic still gets the
 	// repository's knowledge of it from brief.
 	var fallback mqEmission
-	mqWithConfig(true, true, func() {
+	mqWithConfig(true, func() {
 		fallback = mqBrief(t, s.opts("release-1"), taskByID["sable-main"].Request)
 	})
 	if !mqEmits(s.fx, fallback, "sable.perm") {

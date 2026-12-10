@@ -100,9 +100,6 @@ func rankFactsAt(facts []factRecord, query string, limit int, includeAll bool, n
 	})
 	if !includeAll {
 		scored = collapseRelatedFacts(scored)
-		if factNearDuplicateDemotion {
-			scored = demoteNearDuplicateFacts(scored)
-		}
 	}
 	if len(scored) > limit {
 		scored = scored[:limit]
@@ -159,105 +156,9 @@ func collapseRelatedFacts(scored []scoredFact) []scoredFact {
 	return append(kept, demoted...)
 }
 
-// factNearDuplicateDemotion gates demoteNearDuplicateFacts. It is always true in
-// the shipped binary; tests flip it to measure the legacy ordering on the same
-// fixture.
-var factNearDuplicateDemotion = true
-
-// factNearDuplicateJaccard is the content-token overlap at which a distilled
-// fact counts as a restatement of a higher-ranked fact. 0.7 catches a
-// re-distilled copy that differs by a number or a connective ("expire after 30
-// days" vs "expire after 14 days") without touching a sibling that adds a
-// clause (an exception to a rule scores about 0.5-0.6 against its rule).
-const factNearDuplicateJaccard = 0.7
-
-// demoteNearDuplicateFacts moves a distilled fact behind every other result
-// when a higher-ranked fact on the same branch and the same taxonomy paths says
-// nearly the same thing. Like collapseRelatedFacts it demotes rather than drops:
-// the record stays active and still surfaces when the limit leaves room, and
-// nothing in the store changes. Authored facts and facts of unknown origin are
-// never demoted, so a rare authored exception cannot be pushed out by the rule
-// it qualifies. Facts on different branches are never compared, so opposing
-// branch decisions both remain reachable.
-func demoteNearDuplicateFacts(scored []scoredFact) []scoredFact {
-	if len(scored) < 2 {
-		return scored
-	}
-	type keptEntry struct {
-		branch, paths string
-		tokens, plain map[string]struct{}
-	}
-	kept := make([]scoredFact, 0, len(scored))
-	demoted := make([]scoredFact, 0, 2)
-	var seen []keptEntry
-	for _, s := range scored {
-		entry := keptEntry{
-			branch: s.Record.Branch,
-			paths:  strings.Join(s.Record.Paths, ","),
-			tokens: factContentTokenSet(s.Record.Text),
-			plain:  plainTokenSet(s.Record.Text),
-		}
-		redundant := false
-		if s.Record.Origin == factstore.OriginDistilled {
-			for _, k := range seen {
-				if k.branch == entry.branch && k.paths == entry.paths &&
-					tokenSetJaccard(k.tokens, entry.tokens) >= factNearDuplicateJaccard &&
-					!differsInSubstance(k.plain, entry.plain) {
-					redundant = true
-					break
-				}
-			}
-		}
-		if redundant {
-			demoted = append(demoted, s)
-			continue
-		}
-		kept = append(kept, s)
-		seen = append(seen, entry)
-	}
-	return append(kept, demoted...)
-}
-
-// substanceTokens are words that change what a fact permits or requires. A
-// difference in one of them (or in any numeral) makes two similar facts distinct
-// claims, not restatements: "may export" vs "may not export", "after approval"
-// vs "without approval", "14 days" vs "30 days".
-var substanceTokens = map[string]struct{}{
-	"not": {}, "no": {}, "never": {}, "cannot": {}, "cant": {}, "dont": {}, "without": {},
-	"only": {}, "unless": {}, "except": {}, "if": {}, "when": {}, "once": {}, "before": {}, "after": {},
-	"may": {}, "must": {}, "can": {}, "should": {}, "allow": {}, "allowed": {}, "deny": {}, "denied": {},
-	"permit": {}, "permitted": {}, "forbid": {}, "forbidden": {}, "disabled": {}, "enabled": {},
-	"require": {}, "required": {}, "approval": {}, "approved": {},
-}
-
-func plainTokenSet(text string) map[string]struct{} {
-	set := map[string]struct{}{}
-	for _, t := range factPlainTokens(text) {
-		set[t] = struct{}{}
-	}
-	return set
-}
-
-func differsInSubstance(a, b map[string]struct{}) bool {
-	check := func(x, y map[string]struct{}) bool {
-		for t := range x {
-			if _, ok := y[t]; ok {
-				continue
-			}
-			if _, ok := substanceTokens[t]; ok {
-				return true
-			}
-			for _, r := range t {
-				if r >= '0' && r <= '9' {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return check(a, b) || check(b, a)
-}
-
+// factContentTokenSet is the stopword-free token set used by the brief
+// consumer to detect an opposing-branch fact competing with an in-scope one.
+// It is not used by ranking.
 func factContentTokenSet(text string) map[string]struct{} {
 	set := map[string]struct{}{}
 	for _, t := range factPlainTokens(text) {

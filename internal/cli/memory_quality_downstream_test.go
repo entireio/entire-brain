@@ -80,7 +80,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 	}
 
 	var before map[string]mqCell
-	mqWithConfig(true, true, func() { before = mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { before =mqMeasureAll(t, s) })
 
 	// First pass: re-ingest the same synthetic inputs.
 	for _, sp := range specs {
@@ -121,7 +121,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 
 	// Returned copies are not multiplied on any surface.
 	var after map[string]mqCell
-	mqWithConfig(true, true, func() { after = mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { after =mqMeasureAll(t, s) })
 	for key, b := range before {
 		a := after[key]
 		if d := mqDuplicateIDs(a.em.IDs); len(d) > 0 {
@@ -145,7 +145,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 	}
 
 	var normal mqEmission
-	mqWithConfig(true, true, func() { normal = mqRecall(t, s.opts("feature"), heronReq, "feature") })
+	mqWithConfig(true, func() { normal =mqRecall(t, s.opts("feature"), heronReq, "feature") })
 	if !mqEmits(fx, normal, "heron.new") || mqEmits(fx, normal, "heron.old") {
 		t.Errorf("normal retrieval must support the current choice only: %v", keysOf(fx, normal.IDs))
 	}
@@ -206,7 +206,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 		t.Errorf("active counts after restoration = %v, want %v", got, wantActive)
 	}
 	var restored mqEmission
-	mqWithConfig(true, true, func() { restored = mqRecall(t, s.opts("feature"), heronReq, "feature") })
+	mqWithConfig(true, func() { restored =mqRecall(t, s.opts("feature"), heronReq, "feature") })
 	if !mqEmits(fx, restored, "heron.old") {
 		t.Errorf("restored original is not retrievable again: %v", keysOf(fx, restored.IDs))
 	}
@@ -296,8 +296,8 @@ func TestMemoryQualityDownstreamChoices(t *testing.T) {
 	stored, _ := mqLoadByID(t, s.brainDir)
 
 	var legacy, cand map[string]mqCell
-	mqWithConfig(false, false, func() { legacy = mqMeasureAll(t, s) })
-	mqWithConfig(true, true, func() { cand = mqMeasureAll(t, s) })
+	mqWithConfig(false, func() { legacy = mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { cand = mqMeasureAll(t, s) })
 
 	type tally struct{ legacyOK, candOK, total int }
 	bySurface := map[string]*tally{}
