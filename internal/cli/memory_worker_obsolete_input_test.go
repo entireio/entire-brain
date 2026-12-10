@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 	memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
 	t.Cleanup(func() { memoryWorkerPrepass, memoryWorkerLaunchAfter = prepass, launch })
 
-	for _, scenario := range []string{"duplicate paths", "obsolete owner settles"} {
+	for _, scenario := range []string{"duplicate paths", "obsolete owner settles", "fifth claim displaced"} {
 		t.Run(scenario, func(t *testing.T) {
 			opts, dir := memoryAdminCommandFixture(t)
 			if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
@@ -131,6 +132,66 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 				}
 				if !reflect.DeepEqual(job(peer), peerJob) || !reflect.DeepEqual(job(otherBranch), branchJob) {
 					t.Fatal("a different branch or session job was changed")
+				}
+				return
+			}
+
+			if scenario == "fifth claim displaced" {
+				catalog(a)
+				write := historyProjectionWriteFile
+				t.Cleanup(func() { historyProjectionWriteFile = write })
+				historyProjectionWriteFile = func(string, string, []byte, os.FileMode) error {
+					return fmt.Errorf("staging temporarily unavailable")
+				}
+				for i := 1; i < memoryJobMaxAttempts; i++ {
+					stats := worker()
+					failed := job(a)
+					if stats.JobsRetried != 1 || failed.State != memoryJobStateRetryable || failed.Attempt != i {
+						t.Fatalf("A's setup attempt %d: %+v, %+v", i, stats, failed)
+					}
+					due := failed.AvailableAt
+					opts.Now = func() time.Time { return due }
+				}
+
+				// A has genuinely claimed the last automatic attempt. A new
+				// digest arrives before its staged result can be published.
+				displaced := false
+				historyProjectionWriteFile = func(d, rel string, data []byte, mode os.FileMode) error {
+					if err := write(d, rel, data, mode); err != nil {
+						return err
+					}
+					if !displaced {
+						displaced = true
+						live := job(a)
+						if live.State != memoryJobStateRunning || live.Attempt != memoryJobMaxAttempts || live.OwnerToken == "" {
+							t.Fatalf("expected A's owned final attempt: %+v", live)
+						}
+						catalog(b)
+						command("memory", "reconcile")
+					}
+					return nil
+				}
+				// Older workers explicitly report a displaced claim at settlement;
+				// whichever outcome they report, this attempt cannot prove A.
+				out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "worker", "--once")
+				if !displaced || (err != nil && !strings.Contains(err.Error(), "projection job ownership changed during execution")) || manifest().Sources.History != nil {
+					t.Fatalf("fifth attempt was not displaced before publication: %s %s %v", out, stderr, err)
+				}
+				historyProjectionWriteFile = write
+				worker()
+				proven(b)
+				bGeneration := manifest().Sources.History.IndexPath
+
+				catalog(a)
+				stats := worker()
+				if got := job(a); got.Attempt != memoryJobMaxAttempts || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || manifest().Sources.History.IndexPath != bGeneration {
+					t.Fatalf("A's interrupted final attempt acquired new automatic work: %+v, %+v", got, stats)
+				}
+				command("memory", "retry", a.id, "--json")
+				stats = worker()
+				proven(a)
+				if got := job(a); got.Attempt != memoryJobMaxAttempts+1 || stats.JobsCompleted != 1 {
+					t.Fatalf("explicit retry did not complete A once: %+v, %+v", got, stats)
 				}
 				return
 			}

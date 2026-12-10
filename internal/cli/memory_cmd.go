@@ -744,7 +744,10 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// the canonical input is this identity again but nothing proves it.
 			// Restoring a superseded job must not bypass the automatic retry
 			// bound or a retry delay it carried when it was superseded.
-			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.Attempt >= memoryJobMaxAttempts && existing.AvailableAt.After(now)) {
+			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.AvailableAt.After(now)) {
+					// A future deadline without a recorded error is a legacy row
+					// superseded mid-backoff; supersession of completed jobs
+					// already sheds their deadline, so it is never proof-completed.
 				// Superseded after a failed final attempt: the manual-only parked
 				// state. Return to retryable_error with the deadline kept so
 				// memory retry reaches it and the worker never claims it. A job

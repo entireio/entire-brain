@@ -107,6 +107,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 	}{
 		{"parked at retry limit", memoryJobMaxAttempts, memoryJobStateRetryable},
 		{"waiting for retry", 2, memoryJobStateRetryable},
+		{"legacy backoff released by manual retry", 2, memoryJobStateRetryable},
 		{"succeeded at last attempt", memoryJobMaxAttempts, memoryJobStateComplete},
 		{"satisfied by published receipt while parked", memoryJobMaxAttempts, "proof"},
 	} {
@@ -137,6 +138,25 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 					}
 				}
 			})
+			legacy := tc.name == "legacy backoff released by manual retry"
+			if legacy {
+				// A job superseded by the pinned predecessor kept its retry
+				// deadline and count, but the writer cleared the prior error.
+				old, err := memoryJobByID(f.dir, f.a.JobID)
+				if err != nil || old.State != memoryJobStateSuperseded || old.Attempt != 2 || !old.AvailableAt.After(f.opts.Now()) {
+					t.Fatalf("invalid legacy seed: %+v %v", old, err)
+				}
+				legacyRow := memoryJob{
+					JobID: old.JobID, Kind: old.Kind, RepoKey: old.RepoKey, SessionID: old.SessionID,
+					SessionRef: old.SessionRef, Branch: old.Branch, InputDigest: old.InputDigest, Trigger: old.Trigger,
+					State: old.State, Attempt: old.Attempt, CreatedAt: old.CreatedAt, AvailableAt: old.AvailableAt,
+					StartedAt: old.StartedAt, FinishedAt: old.FinishedAt,
+				}
+				if err := saveMemoryJob(f.dir, legacyRow); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			run := func(args ...string) {
 				t.Helper()
 				if out, err := execute(t, NewRootCommand(f.opts), args...); err != nil {
@@ -157,7 +177,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 			if got.Attempt != settled.Attempt || !got.AvailableAt.Equal(settled.AvailableAt) {
 				t.Fatalf("restoration bypassed retry deadline or attempt cap: %+v -> %+v", settled, got)
 			}
-			if tc.attempt == memoryJobMaxAttempts {
+			if tc.attempt == memoryJobMaxAttempts || legacy {
 				// A parked job must still be reachable through the public retry command.
 				run("memory", "retry", got.JobID)
 			} else {
