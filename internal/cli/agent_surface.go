@@ -2703,17 +2703,26 @@ func rankBriefFacts(facts []factRecord, task string, limit int, branch string, g
 	// local lexical match cannot hide it.
 	pool := rankFacts(facts, task, limit*4, false)
 	var local []map[string]struct{}
+	localPaths := map[string]bool{}
 	for _, f := range pool {
 		if inScope(f) {
 			local = append(local, factContentTokenSet(f.Text))
+			if len(f.Paths) > 0 {
+				localPaths[strings.Join(f.Paths, ",")] = true
+			}
 		}
 	}
 	out := make([]factRecord, 0, limit)
 	for _, f := range pool {
 		if !inScope(f) {
 			tokens := factContentTokenSet(f.Text)
-			competes := false
+			// A paraphrase of the opposing decision shares the taxonomy path
+			// even when its wording barely overlaps.
+			competes := len(f.Paths) > 0 && localPaths[strings.Join(f.Paths, ",")]
 			for _, lt := range local {
+				if competes {
+					break
+				}
 				if tokenSetJaccard(lt, tokens) >= briefCompetingJaccard {
 					competes = true
 					break
