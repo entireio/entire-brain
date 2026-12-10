@@ -434,10 +434,8 @@ func receiptFollowsCancellation(job memoryJob, cancelledAt, publishedAt time.Tim
 	if job.CancelProjection != nil {
 		return brainstore.ValidSHA256Identity(*job.CancelProjection) && *job.CancelProjection != currentCommit
 	}
-	if job.ClaimProjection != "" {
-		return true
-	}
-	// Legacy rows lack a publication identity. Use proof strictly later than
+	// A claim witness alone cannot order publication against a later request.
+	// Legacy rows lack an acknowledgement identity. Use proof strictly later than
 	// both durable times, even if the worker sampled its clock before the
 	// cancellation acquired the write lock.
 	return job.FinishedAt != nil && !job.FinishedAt.IsZero() && !cancelledAt.IsZero() &&
@@ -881,7 +879,10 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				}
 				byID[jobID] = updated
 			} else if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
-				if !existing.AvailableAt.After(now) {
+				// A successful owner's claim consumed its queue time. An unclaimed
+				// pending authorization still carries its original availability.
+				consumed := existing.StartedAt != nil && (existing.State == memoryJobStateComplete || existing.SupersededFrom == memoryJobStateComplete)
+				if consumed || !existing.AvailableAt.After(now) {
 					existing.AvailableAt = now
 				}
 				updated, terr := recordTransition(existing, memoryJobStatePending, "")

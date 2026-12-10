@@ -19,9 +19,16 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 	memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
 	t.Cleanup(func() { memoryWorkerPrepass, memoryWorkerLaunchAfter = prepass, launch })
 
-	for _, stage := range []string{"published replacement", "queued replacement"} {
+	for _, stage := range []string{"published replacement", "queued replacement", "published replacement after clock rollback"} {
 		t.Run(stage, func(t *testing.T) {
 			opts, dir := memoryAdminCommandFixture(t)
+			published := stage != "queued replacement"
+			rolledBack := stage == "published replacement after clock rollback"
+			early := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+			late := early.Add(time.Hour)
+			if rolledBack {
+				opts.Now = func() time.Time { return late }
+			}
 			load := func() *exportManifest {
 				t.Helper()
 				m, err := bmanifest.Load(dir)
@@ -76,8 +83,20 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			if a.State != memoryJobStateComplete || peer.State != memoryJobStateComplete || peer.FinishedAt == nil {
 				t.Fatalf("initial jobs: %+v", initial)
 			}
+			if rolledBack {
+				// This AvailableAt was consumed by a real successful claim at T+1h.
+				// It is neither an outstanding retry delay nor pending authorization.
+				state, current := loadProjectionState(dir, load().Sources.History)
+				proof, ok := state.receiptFor(a.SessionRef)
+				if !current || !ok || proof.InputDigest != a.InputDigest || !proof.CompletedAt.Equal(late) ||
+					a.Attempt != 1 || a.Error != nil || a.StartedAt == nil || !a.StartedAt.Equal(late) ||
+					a.FinishedAt == nil || !a.FinishedAt.Equal(late) || !a.AvailableAt.Equal(late) {
+					t.Fatalf("missing claimed and published A at T+1h: job=%+v proof=%+v", a, proof)
+				}
+				opts.Now = func() time.Time { return early }
+			}
 			write("alpha", "replacement input")
-			if stage == "published replacement" {
+			if published {
 				if stats := worker(); stats.JobsCompleted != 1 {
 					t.Fatalf("new input did not complete: %+v", stats)
 				}
@@ -95,6 +114,10 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			}
 			if displaced.JobID == "" || (stage == "queued replacement" && displaced.State != memoryJobStatePending) {
 				t.Fatalf("replacement job: %+v", displaced)
+			}
+			if rolledBack && (displaced.State != memoryJobStateComplete || displaced.Attempt != 1 ||
+				displaced.FinishedAt == nil || !displaced.FinishedAt.Equal(early)) {
+				t.Fatalf("B did not publish at the corrected clock: %+v", displaced)
 			}
 			requireReceipt := func(j memoryJob) {
 				t.Helper()
@@ -128,7 +151,7 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 				wantWrites = 0
 			}
 			if manifestWrites != wantWrites {
-				t.Fatalf("restoration wrote the projection manifest %d times, want %d", manifestWrites, wantWrites)
+				t.Fatalf("restoration wrote the projection manifest %d times, want %d; current A=%+v, now=%v", manifestWrites, wantWrites, job(a.JobID), opts.Now())
 			}
 			requireReceipt(a)
 			requireReceipt(peer)
@@ -141,8 +164,11 @@ func TestWorkerReopensRestoredSupersededProjection(t *testing.T) {
 			}
 			m = load()
 			changed := m.Sources.History.IndexPath != active
-			if stage == "published replacement" && (stats.JobsCompleted != 1 || !changed) {
+			if published && (stats.JobsCompleted != 1 || !changed || restored.Attempt != a.Attempt+1) {
 				t.Fatalf("restored canonical input remained stalled: %+v, generation changed=%v", stats, changed)
+			}
+			if rolledBack && (restored.FinishedAt == nil || !restored.FinishedAt.Equal(early) || restored.OwnerToken != "") {
+				t.Fatalf("A did not settle in the first pass at the corrected clock: %+v", restored)
 			}
 			if p := job(peer.JobID); p.State != memoryJobStateComplete || p.Attempt != peer.Attempt || p.FinishedAt == nil || !p.FinishedAt.Equal(*peer.FinishedAt) {
 				t.Fatalf("healthy peer reprocessed: %+v -> %+v", peer, p)

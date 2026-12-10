@@ -989,9 +989,14 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 		// An authentic matching receipt may predate this attempt. Only a
 		// different committed generation can prove that publication won.
 		// Older running rows lack that evidence and retain their retry limit.
-		newPublication := brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentProjection
-		published := newPublication && job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
 		request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+		newPublication := brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentProjection
+		if request != nil {
+			// The receipt does not identify the publisher. If its generation
+			// was already active at acknowledgement, the marker still wins.
+			newPublication = receiptFollowsCancellation(job, request.RequestedAt, receipt.CompletedAt, currentProjection)
+		}
+		published := newPublication && job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
 		if markerErr != nil {
 			stats.addHealthIssue(unreadableMemoryCancellation)
 		}
