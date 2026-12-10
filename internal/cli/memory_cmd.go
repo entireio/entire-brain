@@ -653,6 +653,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return 0, nil
 	}
+	seenRefs := map[string]bool{}
 	for _, session := range manifest.Sources.Sessions.Sessions {
 		id := strings.TrimSpace(session.SessionID)
 		if id == "" {
@@ -704,6 +705,12 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			continue
 		}
 		ref, _ := conversationSessionRef(manifest.RepoKey, branch, id, digest)
+		// The receipt builder keeps the first digest per session ref; later
+		// duplicates must not reopen what the first entry just retired.
+		if seenRefs[ref] {
+			continue
+		}
+		seenRefs[ref] = true
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
 			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
@@ -730,13 +737,22 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// disposable receipt cannot suppress repair until pruning.
 			// A superseded job whose digest has returned is the same case:
 			// the canonical input is this identity again but nothing proves it.
-			if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
-				existing.AvailableAt = now
+			// Restoring a superseded job must not bypass the automatic retry
+			// bound or a retry delay it carried when it was superseded.
+			if existing.State == memoryJobStateComplete ||
+				(existing.State == memoryJobStateSuperseded && existing.Attempt < memoryJobMaxAttempts) {
+				if existing.State == memoryJobStateComplete || !existing.AvailableAt.After(now) {
+					existing.AvailableAt = now
+				}
 				updated, terr := recordTransition(existing, memoryJobStatePending)
 				if terr != nil {
 					return created, terr
 				}
 				byID[jobID] = updated
+			}
+			// Whatever state the canonical job is in, unowned obsolete jobs
+			// must not survive to run again after a live claim settles.
+			if existing.State != memoryJobStateExcluded {
 				if err := retireObsolete(ref, digest, false); err != nil {
 					return created, err
 				}
