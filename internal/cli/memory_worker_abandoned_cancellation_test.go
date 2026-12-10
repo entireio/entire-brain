@@ -145,6 +145,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				// post-upgrade transition metadata.
 				legacy.State, legacy.OwnerToken, legacy.HeartbeatAt = memoryJobStateSuperseded, "", nil
 				legacy.ClaimProjection, legacy.SupersededFrom = "", ""
+				legacy.CancelProjection, legacy.RetryDeferred = nil, nil
 				legacy.FinishedAt, legacy.Error = &now, nil
 				if err := saveMemoryJob(dir, legacy); err != nil {
 					t.Fatal(err)

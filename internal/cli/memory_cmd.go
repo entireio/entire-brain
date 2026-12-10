@@ -425,7 +425,7 @@ func memoryProjectionCommit(source *historySourceManifest) string {
 
 // New cancellations record the immutable publication under the same lock
 // as the manifest commit. A matching receipt prepared before cancellation
-// can thus count when it commits afterward. Reactivating the same settlement
+// can thus count when it commits afterward. Reactivating the acknowledgement
 // or preclaim receipt cannot release the hold.
 func receiptFollowsCancellation(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
 	if job.ClaimProjection != "" && (!brainstore.ValidSHA256Identity(job.ClaimProjection) || job.ClaimProjection == currentCommit) {
@@ -870,8 +870,8 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			}
 			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
 			restoreBackoff := existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)))
-			restoreExhausted := (existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded) && existing.exhaustedRetries()
-			if restoreBackoff || restoreExhausted {
+			restoreDeferred := (existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded) && existing.deferredRetry()
+			if restoreBackoff || restoreDeferred {
 				// Older rows may carry just the prior retry deadline. Restoring
 				// retryable state preserves backoff and lets an explicit retry
 				// release it, including a park at the automatic attempt limit.
@@ -881,7 +881,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				}
 				byID[jobID] = updated
 			} else if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
-				if existing.State == memoryJobStateComplete || !existing.AvailableAt.After(now) {
+				if !existing.AvailableAt.After(now) {
 					existing.AvailableAt = now
 				}
 				updated, terr := recordTransition(existing, memoryJobStatePending, "")

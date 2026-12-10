@@ -339,7 +339,7 @@ type memoryJob struct {
 	HeartbeatAt       *time.Time      `json:"heartbeat_at,omitempty"`
 	OwnerToken        string          `json:"owner_token,omitempty"`
 	ClaimProjection   string          `json:"claim_projection,omitempty"`  // commitment at claim, retained through an accepted cancellation
-	CancelProjection  *string         `json:"cancel_projection,omitempty"` // commitment at cancellation settlement, nil on older rows
+	CancelProjection  *string         `json:"cancel_projection,omitempty"` // commitment at first cancellation acknowledgement, nil on older rows
 	CancelRequestedAt *time.Time      `json:"cancel_requested_at,omitempty"`
 	Supersedes        string          `json:"supersedes,omitempty"`
 	Error             *memoryJobError `json:"error,omitempty"`
@@ -350,18 +350,37 @@ type memoryJob struct {
 	// returning digest can tell a finished attempt from an abandoned one. Rows
 	// written before this field existed leave it empty.
 	SupersededFrom string `json:"superseded_from,omitempty"`
-	// A matching receipt can satisfy an exhausted job without authorizing
-	// another automatic attempt if that receipt later disappears.
-	RetryExhausted bool `json:"retry_exhausted,omitempty"`
+	// A receipt may satisfy the input without consuming or releasing a saved
+	// retry. Older rows lack the distinction between passive and owned work.
+	RetryDeferred *bool `json:"retry_deferred,omitempty"`
 }
 
-// Older failed rows encode exhaustion in their state and attempt count.
-func (j memoryJob) exhaustedRetries() bool {
-	if j.Attempt < memoryJobMaxAttempts {
+func (j memoryJob) deferredRetry() bool {
+	switch j.State {
+	case memoryJobStateRetryable:
+		return true
+	case memoryJobStateRunning, memoryJobStatePending:
 		return false
 	}
-	return j.RetryExhausted || j.State == memoryJobStateRetryable ||
-		(j.State == memoryJobStateSuperseded && j.SupersededFrom != memoryJobStatePending && j.SupersededFrom != memoryJobStateComplete)
+	if j.RetryDeferred != nil {
+		return *j.RetryDeferred
+	}
+	if j.State == memoryJobStateSuperseded {
+		switch j.SupersededFrom {
+		case memoryJobStatePending:
+			return false
+		case memoryJobStateComplete:
+			// Fall through to the historical completion evidence.
+		default:
+			return j.Error != nil || j.SupersededFrom == memoryJobStateRetryable || j.Attempt >= memoryJobMaxAttempts
+		}
+	} else if j.State != memoryJobStateComplete {
+		return false
+	}
+	// The pinned worker could mark a failed claim complete from an old
+	// receipt. A real claim starts only once available_at has arrived, so
+	// a later retained deadline belongs to a retry after that claim.
+	return j.StartedAt != nil && j.AvailableAt.After(*j.StartedAt)
 }
 
 type memoryJobError struct {
@@ -699,11 +718,12 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	ownerForLog := job.OwnerToken
 	// Reconstituting a parked retry keeps its persisted deadline; it is not a
 	// new failure.
-	restoredRetry := state == memoryJobStateRetryable && (job.State == memoryJobStateSuperseded || (job.State == memoryJobStateComplete && job.exhaustedRetries()))
+	restoredRetry := state == memoryJobStateRetryable && (job.State == memoryJobStateSuperseded || (job.State == memoryJobStateComplete && job.deferredRetry()))
 	priorState, priorError := job.State, job.Error
-	job.RetryExhausted = job.exhaustedRetries()
-	if state == memoryJobStatePending || state == memoryJobStateRunning {
-		job.RetryExhausted = false
+	deferred := job.deferredRetry() || (priorState == memoryJobStateRunning && state == memoryJobStateSuperseded)
+	job.RetryDeferred = &deferred
+	if state == memoryJobStatePending || state == memoryJobStateRunning || state == memoryJobStateRetryable {
+		job.RetryDeferred = nil // these states encode their own eligibility
 	}
 	job.State = state
 	job.Error = newMemoryJobError(errText)
@@ -719,11 +739,6 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 			// An interrupted attempt still counts. Record it as a failure so a
 			// returning digest resumes the retry bound instead of reopening free.
 			job.Error = newMemoryJobError("memory_attempt_interrupted")
-		case memoryJobStateComplete:
-			// A job satisfied by old proof can still carry a parked retry.
-			if !job.RetryExhausted && job.AvailableAt.After(now) {
-				job.AvailableAt = now
-			}
 		}
 	}
 	if restoredRetry {
@@ -752,17 +767,13 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 			}
 		}
 	}
-	// History commits its manifest under this same Brain write lock. Record
-	// the active publication in the cancelled row, including the known empty
-	// history. A failed manifest read still permits cancellation, but cannot
-	// establish that a later matching receipt is different.
-	job.CancelProjection = nil
 	if state == memoryJobStateCancelled && job.Kind == memoryJobKindProjection {
-		commit := ""
-		if manifest, err := bmanifest.Load(brainDir); err == nil {
-			commit = memoryProjectionCommit(existingHistorySource(manifest))
+		// Direct cancellation of an unclaimed job has no prior acknowledgement.
+		if job.CancelProjection == nil {
+			job.CancelProjection = cancellationProjection(brainDir)
 		}
-		job.CancelProjection = &commit
+	} else {
+		job.CancelProjection = nil
 	}
 	if state != memoryJobStateRunning {
 		job.OwnerToken = ""
@@ -825,7 +836,8 @@ func settleUnclaimedMemoryJob(brainDir string, job memoryJob, state string, now 
 		job.CancelRequestedAt = &request.RequestedAt
 		job, err = transitionMemoryJob(brainDir, job, state, now, "")
 	} else {
-		job.RetryExhausted = job.exhaustedRetries()
+		deferred := job.deferredRetry()
+		job.RetryDeferred = &deferred
 		job.State = memoryJobStateComplete
 		job.Error = nil
 		job.SupersededFrom = ""
@@ -1027,12 +1039,42 @@ func validMemoryJobErrorCode(code string) bool {
 	return code == "worker_lost" || strings.HasPrefix(code, "memory_")
 }
 
+func cancellationProjection(brainDir string) *string {
+	// A readable manifest with no history has a known, distinct commitment.
+	// An unreadable manifest still permits cancellation but cannot order proof.
+	commit := ""
+	if manifest, err := bmanifest.Load(brainDir); err == nil {
+		commit = memoryProjectionCommit(existingHistorySource(manifest))
+	}
+	return &commit
+}
+
 func requestMemoryJobCancellation(brainDir string, job memoryJob, now time.Time) (memoryJob, error) {
 	if job.State != memoryJobStateRunning {
 		return job, errors.New(brainstore.CancelTooLateCode + ": job is no longer running")
 	}
+	previous, err := loadMemoryCancellationRequest(brainDir, job.JobID)
+	if err != nil {
+		return job, err
+	}
+	if previous != nil {
+		job.CancelRequestedAt = &previous.RequestedAt
+		return job, nil
+	}
+	if job.Kind == memoryJobKindProjection {
+		// The request and history publisher share the Brain write lock. Save
+		// the witness before committing the original, downgrade-readable marker.
+		// Without a marker a stray witness never cancels work; a retry replaces it.
+		job.CancelProjection = cancellationProjection(brainDir)
+		if err := saveMemoryJob(brainDir, job); err != nil {
+			return job, err
+		}
+	}
+	if err := writeMemoryCancellationRequest(brainDir, job, now); err != nil {
+		return job, err
+	}
 	job.CancelRequestedAt = &now
-	return job, writeMemoryCancellationRequest(brainDir, job, now)
+	return job, nil
 }
 
 // memoryOperationalError keeps durable work metadata content-free. Detailed
