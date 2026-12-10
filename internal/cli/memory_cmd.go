@@ -869,8 +869,9 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				}
 			}
 			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
-			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && !eligibleBeforeSupersession
-			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)) || unprovenAtLimit) {
+			restoreBackoff := existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)))
+			restoreExhausted := (existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded) && existing.exhaustedRetries()
+			if restoreBackoff || restoreExhausted {
 				// Older rows may carry just the prior retry deadline. Restoring
 				// retryable state preserves backoff and lets an explicit retry
 				// release it, including a park at the automatic attempt limit.

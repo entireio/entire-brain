@@ -201,7 +201,9 @@ func TestMemoryWorkerCancellationWithClockCorrectionOrAdmissionDelay(t *testing.
 					if !cancellationProbeStack(".runMemoryProjectionLaneWithClock") || !cancellationProbeStack(".acquirePriorityBrainWriteLock") || !inserted.CompareAndSwap(false, true) {
 						return
 					}
-					t.Logf("foreground request at write admission, takeover clock already sampled=%t", sampled.Load())
+					if !sampled.Load() {
+						t.Fatal("foreground cancellation reached write admission before the takeover clock sample")
+					}
 					cancel()
 				}}
 				run(ctx, clock, "memory", "worker", "--once")

@@ -350,6 +350,18 @@ type memoryJob struct {
 	// returning digest can tell a finished attempt from an abandoned one. Rows
 	// written before this field existed leave it empty.
 	SupersededFrom string `json:"superseded_from,omitempty"`
+	// A matching receipt can satisfy an exhausted job without authorizing
+	// another automatic attempt if that receipt later disappears.
+	RetryExhausted bool `json:"retry_exhausted,omitempty"`
+}
+
+// Older failed rows encode exhaustion in their state and attempt count.
+func (j memoryJob) exhaustedRetries() bool {
+	if j.Attempt < memoryJobMaxAttempts {
+		return false
+	}
+	return j.RetryExhausted || j.State == memoryJobStateRetryable ||
+		(j.State == memoryJobStateSuperseded && j.SupersededFrom != memoryJobStatePending && j.SupersededFrom != memoryJobStateComplete)
 }
 
 type memoryJobError struct {
@@ -400,7 +412,7 @@ var memoryJobTransitions = map[string]map[string]bool{
 	memoryJobStatePending:   {memoryJobStateRunning: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateRunning:   {memoryJobStateComplete: true, memoryJobStateRetryable: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateRetryable: {memoryJobStatePending: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
-	memoryJobStateComplete:  {memoryJobStatePending: true, memoryJobStateSuperseded: true},
+	memoryJobStateComplete:  {memoryJobStateRetryable: true, memoryJobStatePending: true, memoryJobStateSuperseded: true},
 	memoryJobStateInvalid:   {memoryJobStatePending: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateCancelled: {memoryJobStatePending: true, memoryJobStateComplete: true},
 	// Superseded is only reopened by reconciliation when the canonical input
@@ -687,8 +699,12 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	ownerForLog := job.OwnerToken
 	// Reconstituting a parked retry keeps its persisted deadline; it is not a
 	// new failure.
-	restoredRetry := job.State == memoryJobStateSuperseded && state == memoryJobStateRetryable
+	restoredRetry := state == memoryJobStateRetryable && (job.State == memoryJobStateSuperseded || (job.State == memoryJobStateComplete && job.exhaustedRetries()))
 	priorState, priorError := job.State, job.Error
+	job.RetryExhausted = job.exhaustedRetries()
+	if state == memoryJobStatePending || state == memoryJobStateRunning {
+		job.RetryExhausted = false
+	}
 	job.State = state
 	job.Error = newMemoryJobError(errText)
 	job.SupersededFrom = ""
@@ -704,8 +720,8 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 			// returning digest resumes the retry bound instead of reopening free.
 			job.Error = newMemoryJobError("memory_attempt_interrupted")
 		case memoryJobStateComplete:
-			// A finished job has no retry to wait for; shed a stale deadline.
-			if job.AvailableAt.After(now) {
+			// A job satisfied by old proof can still carry a parked retry.
+			if !job.RetryExhausted && job.AvailableAt.After(now) {
 				job.AvailableAt = now
 			}
 		}
@@ -809,6 +825,7 @@ func settleUnclaimedMemoryJob(brainDir string, job memoryJob, state string, now 
 		job.CancelRequestedAt = &request.RequestedAt
 		job, err = transitionMemoryJob(brainDir, job, state, now, "")
 	} else {
+		job.RetryExhausted = job.exhaustedRetries()
 		job.State = memoryJobStateComplete
 		job.Error = nil
 		job.SupersededFrom = ""

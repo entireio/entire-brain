@@ -129,8 +129,8 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.settled == "proof" {
-					// A's receipt was already published. Reconcile must actually use
-					// it to settle the parked job before B supersedes that success.
+					// A's receipt predates the failed claim. It satisfies the
+					// current input without authorizing a sixth automatic attempt.
 					if out, err := execute(t, NewRootCommand(opts), "memory", "reconcile"); err != nil {
 						t.Fatalf("shared proof: %s %v", out, err)
 					}
@@ -219,7 +219,7 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.settled == memoryJobStateComplete || tc.settled == "proof" || repeated {
+			if tc.settled == memoryJobStateComplete || repeated {
 				if got.State != memoryJobStateComplete || got.Attempt != settled.Attempt+1 {
 					t.Fatalf("previous success was treated as exhausted: %+v", got)
 				}
