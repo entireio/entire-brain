@@ -80,7 +80,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 	}
 
 	var before map[string]mqCell
-	mqWithConfig(true, func() { before =mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { before = mqMeasureAll(t, s) })
 
 	// First pass: re-ingest the same synthetic inputs.
 	for _, sp := range specs {
@@ -121,7 +121,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 
 	// Returned copies are not multiplied on any surface.
 	var after map[string]mqCell
-	mqWithConfig(true, func() { after =mqMeasureAll(t, s) })
+	mqWithConfig(true, func() { after = mqMeasureAll(t, s) })
 	for key, b := range before {
 		a := after[key]
 		if d := mqDuplicateIDs(a.em.IDs); len(d) > 0 {
@@ -145,7 +145,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 	}
 
 	var normal mqEmission
-	mqWithConfig(true, func() { normal =mqRecall(t, s.opts("feature"), heronReq, "feature") })
+	mqWithConfig(true, func() { normal = mqRecall(t, s.opts("feature"), heronReq, "feature") })
 	if !mqEmits(fx, normal, "heron.new") || mqEmits(fx, normal, "heron.old") {
 		t.Errorf("normal retrieval must support the current choice only: %v", keysOf(fx, normal.IDs))
 	}
@@ -206,7 +206,7 @@ func TestMemoryQualityRepeatIngestion(t *testing.T) {
 		t.Errorf("active counts after restoration = %v, want %v", got, wantActive)
 	}
 	var restored mqEmission
-	mqWithConfig(true, func() { restored =mqRecall(t, s.opts("feature"), heronReq, "feature") })
+	mqWithConfig(true, func() { restored = mqRecall(t, s.opts("feature"), heronReq, "feature") })
 	if !mqEmits(fx, restored, "heron.old") {
 		t.Errorf("restored original is not retrievable again: %v", keysOf(fx, restored.IDs))
 	}
@@ -353,7 +353,9 @@ func TestMemoryQualityDownstreamChoices(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"facts": facts})
 		return string(b)
 	}
-	f := func(id, branch, text string) map[string]string { return map[string]string{"id": id, "branch": branch, "text": text} }
+	f := func(id, branch, text string) map[string]string {
+		return map[string]string{"id": id, "branch": branch, "text": text}
+	}
 	orchidReq := mqFrozenTasks[0].Request
 	fableReq := mqFrozenTasks[2].Request
 	quillReq := mqFrozenTasks[3].Request
