@@ -340,13 +340,14 @@ type memoryJob struct {
 	OwnerToken        string          `json:"owner_token,omitempty"`
 	CancelRequestedAt *time.Time      `json:"cancel_requested_at,omitempty"`
 	Supersedes        string          `json:"supersedes,omitempty"`
+	Error             *memoryJobError `json:"error,omitempty"`
+	HealthIssues      []string        `json:"health_issues,omitempty"`
+	sourcePaths       []string
+
 	// SupersededFrom records the state a job held when it was superseded, so a
 	// returning digest can tell a finished attempt from an abandoned one. Rows
 	// written before this field existed leave it empty.
-	SupersededFrom string          `json:"superseded_from,omitempty"`
-	Error          *memoryJobError `json:"error,omitempty"`
-	HealthIssues   []string        `json:"health_issues,omitempty"`
-	sourcePaths    []string
+	SupersededFrom string `json:"superseded_from,omitempty"`
 }
 
 type memoryJobError struct {

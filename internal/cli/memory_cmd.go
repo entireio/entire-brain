@@ -612,15 +612,8 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		return updated, completeErr
 	}
-	// retireObsolete supersedes every older non-excluded projection job of the
-	// session scope whose digest differs from the canonical one. Running claims
-	// are retired only when includeRunning is set. A live owner is never
-	// displaced by reconciliation: it settles its own claim (including an
-	// accepted cancellation) at the publication boundary, and a later pass
-	// retires whatever it leaves behind. keepComplete leaves finished jobs
-	// as history, which is what an operator-held canonical job requires.
-	// scopeJobIDs indexes projection job IDs by session ref so the scan is
-	// proportional to the session's own history, not the whole inventory.
+	// Index jobs by session so even an idle pass examines only that session's
+	// history. An active owner settles its own claim at the publication boundary.
 	scopeJobIDs := map[string][]string{}
 	for _, job := range jobs {
 		if job.Kind == memoryJobKindProjection {
@@ -631,7 +624,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		byID[job.JobID] = job
 		scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
 	}
-	retireObsolete := func(ref, digest string, includeRunning, keepComplete bool) error {
+	retireObsolete := func(ref, digest string, keepComplete bool) error {
 		for _, scopedID := range scopeJobIDs[ref] {
 			job := byID[scopedID]
 			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
@@ -641,10 +634,6 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			case memoryJobStatePending, memoryJobStateRetryable, memoryJobStateInvalid:
 			case memoryJobStateComplete:
 				if keepComplete {
-					continue
-				}
-			case memoryJobStateRunning:
-				if !includeRunning {
 					continue
 				}
 			default:
@@ -725,7 +714,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				// An operator hold on the canonical job leaves it untouched.
 				// Queued replacements for other digests are obsolete and must
 				// not run; finished ones remain history.
-				if err := retireObsolete(ref, digest, false, true); err != nil {
+				if err := retireObsolete(ref, digest, true); err != nil {
 					return created, err
 				}
 				continue
@@ -740,7 +729,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// The canonical input is current again, so a queued replacement
 			// for a different digest can never be needed. Unowned ones are
 			// retired here; a running claim keeps its owner.
-			if err := retireObsolete(ref, digest, false, false); err != nil {
+			if err := retireObsolete(ref, digest, false); err != nil {
 				return created, err
 			}
 			continue // current: receipts, not jobs, are the proof
@@ -782,14 +771,14 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// must not survive to run again after a live claim settles.
 			// An operator hold (excluded or cancelled) keeps finished neighbours.
 			held := existing.State == memoryJobStateExcluded || existing.State == memoryJobStateCancelled
-			if err := retireObsolete(ref, digest, false, held); err != nil {
+			if err := retireObsolete(ref, digest, held); err != nil {
 				return created, err
 			}
 			continue
 		}
 		// A new digest supersedes every older non-excluded, unowned job for the
 		// scope. A running claim keeps its owner and settles itself.
-		if err := retireObsolete(ref, digest, false, false); err != nil {
+		if err := retireObsolete(ref, digest, false); err != nil {
 			return created, err
 		}
 		job := memoryJob{

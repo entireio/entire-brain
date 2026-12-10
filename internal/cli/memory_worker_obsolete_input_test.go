@@ -156,6 +156,7 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 				// A has genuinely claimed the last automatic attempt. A new
 				// digest arrives before its staged result can be published.
 				displaced := false
+				var claimAvailableAt time.Time
 				historyProjectionWriteFile = func(d, rel string, data []byte, mode os.FileMode) error {
 					if err := write(d, rel, data, mode); err != nil {
 						return err
@@ -163,6 +164,7 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 					if !displaced {
 						displaced = true
 						live := job(a)
+						claimAvailableAt = live.AvailableAt
 						if live.State != memoryJobStateRunning || live.Attempt != memoryJobMaxAttempts || live.OwnerToken == "" {
 							t.Fatalf("expected A's owned final attempt: %+v", live)
 						}
@@ -206,13 +208,13 @@ func TestMemoryWorkerObsoleteInputs(t *testing.T) {
 					// The pinned writer discarded the origin and error on supersession.
 					// Recreate exactly those old serialized fields after the real fifth claim.
 					old := job(a)
-					if old.State != memoryJobStateSuperseded || old.Attempt != memoryJobMaxAttempts || old.AvailableAt.After(opts.Now()) {
+					if old.State != memoryJobStateSuperseded || old.Attempt != memoryJobMaxAttempts || claimAvailableAt.IsZero() || claimAvailableAt.After(opts.Now()) {
 						t.Fatalf("unexpected historical input: %+v", old)
 					}
 					row := memoryJob{
 						JobID: old.JobID, Kind: old.Kind, RepoKey: old.RepoKey, SessionID: old.SessionID, SessionRef: old.SessionRef, Branch: old.Branch,
 						InputDigest: old.InputDigest, Trigger: old.Trigger, State: old.State, Attempt: old.Attempt, CreatedAt: old.CreatedAt,
-						AvailableAt: old.AvailableAt, StartedAt: old.StartedAt, FinishedAt: old.FinishedAt,
+						AvailableAt: claimAvailableAt, StartedAt: old.StartedAt, FinishedAt: old.FinishedAt,
 					}
 					if err := saveMemoryJob(dir, row); err != nil {
 						t.Fatal(err)
