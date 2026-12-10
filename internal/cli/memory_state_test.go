@@ -502,8 +502,8 @@ func TestMemoryInterruptedOwnerRecoveryAndCancellation(t *testing.T) {
 		t.Fatal("recovery without the coordinator lock owner must fail")
 	}
 	recovered, err := recoverStaleMemoryJobsLocked(brainDir, []memoryJob{running}, now.Add(time.Second), "new-owner")
-	if err != nil || recovered != 1 {
-		t.Fatalf("recover interrupted owner: recovered=%d err=%v", recovered, err)
+	if err != nil || recovered.JobsRecovered != 1 {
+		t.Fatalf("recover interrupted owner: stats=%+v err=%v", recovered, err)
 	}
 	retry, err := memoryJobByID(brainDir, job.JobID)
 	if err != nil {

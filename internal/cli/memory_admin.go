@@ -1511,10 +1511,29 @@ func memoryAggregateHealthAt(brainDir string, source *historySourceManifest, now
 	hints, hintIssues := hintInventory.Hints, hintInventory.Issues
 	byState := map[string]int{}
 	jobHealthDegraded := 0
+	// Inspect only existing marker files. This keeps corruption visible after
+	// a detached worker exits and stops reporting it as soon as it is repaired.
+	markers, markerErr := brainstore.ReadMemoryStateDirectory(brainDir, memoryCancelDirRel, "cancellation directory", brainstore.MemoryStateInventoryMaxEntries)
+	markerNames := map[string]bool{}
+	for _, entry := range markers.Entries {
+		markerNames[entry.Name()] = true
+	}
+	unreadableMarkers := 0
+	if markerErr != nil {
+		unreadableMarkers++
+	}
 	for _, job := range jobs {
 		byState[job.State]++
 		if len(job.HealthIssues) > 0 {
 			jobHealthDegraded++
+		}
+		if len(markerNames) > 0 && markerNames[filepath.Base(memoryCancellationRel(job.JobID))] {
+			if _, err := loadMemoryCancellationRequest(brainDir, job.JobID); err != nil {
+				unreadableMarkers++
+				if len(job.HealthIssues) == 0 {
+					jobHealthDegraded++
+				}
+			}
 		}
 	}
 	receipts, receiptHealth := projectionReceiptHealth(brainDir, source)
@@ -1536,6 +1555,9 @@ func memoryAggregateHealthAt(brainDir string, source *historySourceManifest, now
 		"fts":                 memoryHistoryFTSHealth(brainDir, source),
 		"job_inventory":       memoryJobInventoryHealth(jobInventory),
 		"install":             memoryInstallHealth(brainDir), "migrations": detectMemoryMigrations(brainDir, source),
+	}
+	if unreadableMarkers > 0 {
+		payload[unreadableMemoryCancellation] = unreadableMarkers
 	}
 	if progress, present, progressErr := loadMemoryMigrationProgress(brainDir); progressErr != nil {
 		payload["migration_progress"] = map[string]any{

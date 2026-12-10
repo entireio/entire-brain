@@ -411,9 +411,68 @@ type memoryTranscriptDigest struct {
 	err    error
 }
 
+// memoryProjectionCommit identifies the active receipt file and its committed
+// bytes. The empty history also has a known identity, distinct from a legacy
+// running row that never recorded a commitment.
+func memoryProjectionCommit(source *historySourceManifest) string {
+	path, digest := "", ""
+	if source != nil {
+		path, digest = source.ProjectionStatePath, source.ProjectionStateDigest
+	}
+	hash := sha256.Sum256([]byte(path + "\x00" + digest))
+	return "sha256:" + hex.EncodeToString(hash[:])
+}
+
+// New cancellations record the immutable publication under the same lock
+// as the manifest commit. A matching receipt prepared before cancellation
+// can thus count when it commits afterward. Reactivating the acknowledgement
+// or preclaim receipt cannot release the hold.
+func receiptFollowsCancellation(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
+	if job.ClaimProjection != "" && (!brainstore.ValidSHA256Identity(job.ClaimProjection) || job.ClaimProjection == currentCommit) {
+		return false
+	}
+	if job.CancelProjection != nil {
+		return brainstore.ValidSHA256Identity(*job.CancelProjection) && *job.CancelProjection != currentCommit
+	}
+	// A claim witness alone cannot order publication against a later request.
+	// Legacy rows lack an acknowledgement identity. Use proof strictly later than
+	// both durable times, even if the worker sampled its clock before the
+	// cancellation acquired the write lock.
+	return job.FinishedAt != nil && !job.FinishedAt.IsZero() && !cancelledAt.IsZero() &&
+		publishedAt.After(*job.FinishedAt) && publishedAt.After(cancelledAt)
+}
+
+// Repeated cancellation of a legacy superseded claim races an independent
+// history publisher. Use the same authenticated receipt and ordering rule
+// as reconciliation before erasing the outstanding request.
+func supersededCancellationOutcome(dir string, job memoryJob, request *memoryCancellationRequest) (string, error) {
+	manifest, err := bmanifest.Load(dir)
+	if err != nil {
+		return "", err
+	}
+	source := existingHistorySource(manifest)
+	proofs, state, err := loadProjectionStateChecked(dir, source)
+	if state == projectionStateUnsafe || state == projectionStateUnsupported {
+		return "", err
+	}
+	proof, ok := proofs.receiptFor(job.SessionRef)
+	if ok && proof.InputDigest == job.InputDigest &&
+		receiptFollowsCancellation(job, request.RequestedAt, proof.CompletedAt, memoryProjectionCommit(source)) {
+		return memoryJobStateComplete, nil
+	}
+	return memoryJobStateCancelled, nil
+}
+
 type memoryReconcileSnapshot struct {
 	manifestIdentity string
+	projectionCommit string
 	digests          map[string]memoryTranscriptDigest
+	unreadable       map[string]bool // fallback digests for paths still present but unreadable
+}
+
+func unreadableMemoryInputDigest(repoKey, branch, id, rel string) string {
+	sum := sha256.Sum256([]byte(repoKey + "\x00" + branch + "\x00" + id + "\x00" + rel))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 var memoryReconcileTranscriptDigest = sessionTranscriptDigest
@@ -436,7 +495,12 @@ func prepareMemoryReconcileSnapshot(ctx context.Context, brainDir string) (*memo
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &memoryReconcileSnapshot{manifestIdentity: identity, digests: map[string]memoryTranscriptDigest{}}
+	snapshot := &memoryReconcileSnapshot{
+		manifestIdentity: identity,
+		projectionCommit: memoryProjectionCommit(existingHistorySource(manifest)),
+		digests:          map[string]memoryTranscriptDigest{},
+		unreadable:       map[string]bool{},
+	}
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return snapshot, nil
 	}
@@ -448,11 +512,18 @@ func prepareMemoryReconcileSnapshot(ctx context.Context, brainDir string) (*memo
 		if rel == "" {
 			continue
 		}
-		if _, exists := snapshot.digests[rel]; exists {
-			continue
+		entry, exists := snapshot.digests[rel]
+		if !exists {
+			entry.digest, entry.err = memoryReconcileTranscriptDigest(brainDir, rel)
+			snapshot.digests[rel] = entry
 		}
-		digest, digestErr := memoryReconcileTranscriptDigest(brainDir, rel)
-		snapshot.digests[rel] = memoryTranscriptDigest{digest: digest, err: digestErr}
+		if id := strings.TrimSpace(session.SessionID); entry.err != nil && id != "" {
+			branch := strings.TrimSpace(session.Branch)
+			if branch == "" {
+				branch = strings.TrimSpace(manifest.Sources.Sessions.DefaultBranch)
+			}
+			snapshot.unreadable[unreadableMemoryInputDigest(manifest.RepoKey, branch, id, rel)] = true
+		}
 	}
 	return snapshot, nil
 }
@@ -522,7 +593,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	for _, job := range jobs {
 		byID[job.JobID] = job
 	}
-	recordTransition := func(job memoryJob, state string) (memoryJob, error) {
+	recordTransition := func(job memoryJob, state, errorCode string) (memoryJob, error) {
 		artifactIndex := -1
 		if receipt != nil {
 			artifactIndex = len(receipt.Artifacts)
@@ -539,7 +610,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			job.State = state
 			return job, nil
 		}
-		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, "")
+		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, errorCode)
 		if transitionErr == nil && artifactIndex >= 0 {
 			receipt.Artifacts[artifactIndex].NewState = state
 		}
@@ -567,20 +638,12 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		return writeErr
 	}
-	recordProofCompletion := func(job memoryJob) (memoryJob, error) {
-		var cancellation *memoryCancellationRequest
-		if receipt != nil {
-			var cancellationErr error
-			cancellation, cancellationErr = loadMemoryCancellationRequest(brainDir, job.JobID)
-			if cancellationErr != nil {
-				return job, cancellationErr
-			}
-		}
+	recordSettlement := func(job memoryJob, state string, cancellation *memoryCancellationRequest) (memoryJob, error) {
 		artifactIndex := -1
 		cancellationArtifactIndex := -1
 		if receipt != nil {
 			artifactIndex = len(receipt.Artifacts)
-			newState := memoryJobStateComplete
+			newState := state
 			if !dryRun {
 				newState = "write_outcome_unknown"
 			}
@@ -600,21 +663,69 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			}
 		}
 		if dryRun {
-			job.State = memoryJobStateComplete
+			job.State = state
 			return job, nil
 		}
-		updated, completeErr := completeMemoryJobFromProof(brainDir, job, now)
-		if completeErr == nil && artifactIndex >= 0 {
-			receipt.Artifacts[artifactIndex].NewState = memoryJobStateComplete
+		updated, settleErr := settleUnclaimedMemoryJob(brainDir, job, state, now, cancellation)
+		if settleErr == nil && artifactIndex >= 0 {
+			receipt.Artifacts[artifactIndex].NewState = state
 			if cancellationArtifactIndex >= 0 {
 				receipt.Artifacts[cancellationArtifactIndex].NewState = "absent"
 			}
 		}
-		return updated, completeErr
+		return updated, settleErr
+	}
+	// Index jobs by session so even an idle pass examines only that session's
+	// history. An active owner settles its own claim at the publication boundary.
+	scopeJobIDs := map[string][]string{}
+	for _, job := range jobs {
+		if job.Kind == memoryJobKindProjection {
+			scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
+		}
+	}
+	indexCreated := func(job memoryJob) {
+		byID[job.JobID] = job
+		scopeJobIDs[job.SessionRef] = append(scopeJobIDs[job.SessionRef], job.JobID)
+	}
+	retireObsolete := func(ref, digest string, keepComplete bool) error {
+		for _, scopedID := range scopeJobIDs[ref] {
+			job := byID[scopedID]
+			if job.InputDigest == digest {
+				continue
+			}
+			if snapshot.unreadable[job.InputDigest] {
+				// Keep the diagnostic visible. An operator may have retried
+				// this fallback, but only the readable sibling can earn a receipt.
+				if job.State == memoryJobStatePending || job.State == memoryJobStateRetryable {
+					updated, err := recordTransition(job, memoryJobStateInvalid, "memory_source_unreadable")
+					if err != nil {
+						return err
+					}
+					byID[updated.JobID] = updated
+				}
+				continue
+			}
+			switch job.State {
+			case memoryJobStatePending, memoryJobStateRetryable, memoryJobStateInvalid:
+			case memoryJobStateComplete:
+				if keepComplete {
+					continue
+				}
+			default:
+				continue
+			}
+			updated, terr := recordTransition(job, memoryJobStateSuperseded, "")
+			if terr != nil {
+				return terr
+			}
+			byID[updated.JobID] = updated
+		}
+		return nil
 	}
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return 0, nil
 	}
+	seenRefs := map[string]bool{}
 	for _, session := range manifest.Sources.Sessions.Sessions {
 		id := strings.TrimSpace(session.SessionID)
 		if id == "" {
@@ -640,14 +751,22 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		digest, digestErr := preparedDigest.digest, preparedDigest.err
 		if digestErr != nil {
-			fallback := sha256.Sum256([]byte(manifest.RepoKey + "\x00" + branch + "\x00" + id + "\x00" + rel))
-			digest = "sha256:" + hex.EncodeToString(fallback[:])
+			digest = unreadableMemoryInputDigest(manifest.RepoKey, branch, id, rel)
 			ref, _ := conversationSessionRef(manifest.RepoKey, branch, id, digest)
 			jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 			if _, blocked := inventory.issueForJobID(jobID); blocked {
 				continue
 			}
-			if _, exists := byID[jobID]; exists {
+			if existing, exists := byID[jobID]; exists {
+				// The fallback ID identifies this exact scope and unreadable
+				// path, including jobs written before origin was recorded.
+				if existing.State == memoryJobStateSuperseded {
+					updated, terr := recordTransition(existing, memoryJobStateInvalid, "memory_source_unreadable")
+					if terr != nil {
+						return created, terr
+					}
+					byID[jobID] = updated
+				}
 				continue
 			}
 			finished := now
@@ -661,19 +780,54 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			if err := recordCreate(job); err != nil {
 				return created, err
 			}
-			byID[jobID] = job
+			indexCreated(job)
 			created++
 			continue
 		}
 		ref, _ := conversationSessionRef(manifest.RepoKey, branch, id, digest)
+		// The receipt builder keeps the first digest per session ref; later
+		// duplicates must not reopen what the first entry just retired.
+		if seenRefs[ref] {
+			continue
+		}
+		seenRefs[ref] = true
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
-			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded {
-				updated, settleErr := recordProofCompletion(existing)
-				if settleErr != nil {
-					return created, settleErr
+			held := false
+			if existing, exists := byID[jobID]; exists {
+				switch existing.State {
+				case memoryJobStateExcluded:
+					held = true
+				case memoryJobStateComplete, memoryJobStateRunning:
+					// Preserve completed work and the active owner's claim.
+				default:
+					request, _ := loadMemoryCancellationRequest(brainDir, existing.JobID)
+					state := memoryJobStateComplete
+					if existing.State == memoryJobStateCancelled {
+						cancelledAt := existing.CancelRequestedAt
+						if cancelledAt == nil {
+							cancelledAt = existing.FinishedAt
+						}
+						if cancelledAt == nil || !receiptFollowsCancellation(existing, *cancelledAt, receipt.CompletedAt, snapshot.projectionCommit) {
+							held = true
+							break
+						}
+					}
+					if existing.State == memoryJobStateSuperseded && request != nil &&
+						!receiptFollowsCancellation(existing, request.RequestedAt, receipt.CompletedAt, snapshot.projectionCommit) {
+						state, held = memoryJobStateCancelled, true
+					}
+					updated, err := recordSettlement(existing, state, request)
+					if err != nil {
+						return created, err
+					}
+					byID[jobID] = updated
 				}
-				byID[jobID] = updated
+			}
+			// A queued alternate is obsolete. An operator hold also keeps
+			// finished neighbours, and a live claim keeps its owner.
+			if err := retireObsolete(ref, digest, held); err != nil {
+				return created, err
 			}
 			continue // current: receipts, not jobs, are the proof
 		}
@@ -684,29 +838,72 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// A completed job is history, not proof. If its receipt is missing
 			// or stale, reactivate the same identity immediately so loss of a
 			// disposable receipt cannot suppress repair until pruning.
-			if existing.State == memoryJobStateComplete {
-				existing.AvailableAt = now
-				updated, terr := recordTransition(existing, memoryJobStatePending)
+			// A superseded job whose digest has returned is the same case:
+			// the canonical input is this identity again but nothing proves it.
+			// Restoring a superseded job must not bypass the automatic retry
+			// bound or a retry delay it carried when it was superseded.
+			// A row superseded before the origin was recorded cannot show whether
+			// its last attempt finished, so at the attempt limit it is parked.
+			// A pending job already had an authorized claim. Superseding it
+			// before the claim runs cannot spend that authorization.
+			if existing.State == memoryJobStateSuperseded {
+				request, markerErr := loadMemoryCancellationRequest(brainDir, existing.JobID)
+				if request != nil || markerErr != nil {
+					var updated memoryJob
+					var err error
+					if request != nil {
+						updated, err = recordSettlement(existing, memoryJobStateCancelled, request)
+					} else {
+						updated, err = recordTransition(existing, memoryJobStateInvalid, unreadableMemoryCancellation)
+					}
+					if err != nil {
+						return created, err
+					}
+					byID[jobID] = updated
+					if err := retireObsolete(ref, digest, true); err != nil {
+						return created, err
+					}
+					continue
+				}
+			}
+			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
+			restoreBackoff := existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)))
+			restoreDeferred := (existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded) && existing.deferredRetry()
+			if restoreBackoff || restoreDeferred {
+				// Older rows may carry just the prior retry deadline. Restoring
+				// retryable state preserves backoff and lets an explicit retry
+				// release it, including a park at the automatic attempt limit.
+				updated, terr := recordTransition(existing, memoryJobStateRetryable, "")
+				if terr != nil {
+					return created, terr
+				}
+				byID[jobID] = updated
+			} else if existing.State == memoryJobStateComplete || existing.State == memoryJobStateSuperseded {
+				// A successful owner's claim consumed its queue time. An unclaimed
+				// pending authorization still carries its original availability.
+				consumed := existing.StartedAt != nil && (existing.State == memoryJobStateComplete || existing.SupersededFrom == memoryJobStateComplete)
+				if consumed || !existing.AvailableAt.After(now) {
+					existing.AvailableAt = now
+				}
+				updated, terr := recordTransition(existing, memoryJobStatePending, "")
 				if terr != nil {
 					return created, terr
 				}
 				byID[jobID] = updated
 			}
+			// Whatever state the canonical job is in, unowned obsolete jobs
+			// must not survive to run again after a live claim settles.
+			// An operator hold (excluded or cancelled) keeps finished neighbours.
+			held := existing.State == memoryJobStateExcluded || existing.State == memoryJobStateCancelled
+			if err := retireObsolete(ref, digest, held); err != nil {
+				return created, err
+			}
 			continue
 		}
-		// A new digest supersedes every older non-excluded job for the scope.
-		for _, job := range byID {
-			if job.SessionRef != ref || job.Kind != memoryJobKindProjection || job.InputDigest == digest {
-				continue
-			}
-			switch job.State {
-			case memoryJobStatePending, memoryJobStateRunning, memoryJobStateRetryable, memoryJobStateInvalid, memoryJobStateComplete:
-				updated, terr := recordTransition(job, memoryJobStateSuperseded)
-				if terr != nil {
-					return created, terr
-				}
-				byID[updated.JobID] = updated
-			}
+		// A new digest supersedes every older non-excluded, unowned job for the
+		// scope. A running claim keeps its owner and settles itself.
+		if err := retireObsolete(ref, digest, false); err != nil {
+			return created, err
 		}
 		job := memoryJob{
 			SchemaVersion: memoryJobSchemaVersion, JobID: jobID, Kind: memoryJobKindProjection,
@@ -717,7 +914,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		if err := recordCreate(job); err != nil {
 			return created, err
 		}
-		byID[jobID] = job
+		indexCreated(job)
 		created++
 	}
 	return created, nil
@@ -890,7 +1087,7 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 		if err != nil {
 			return err
 		}
-		stats.JobsRecovered = recovered
+		stats.add(recovered)
 		created, err := reconcileMemoryJobsLocked(brainDir, "worker", claimAt, reconcileSnapshot)
 		if err != nil {
 			return err
@@ -908,32 +1105,16 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 			if len(claimed) >= memoryProjectionClaimsPerPass {
 				break
 			}
-			if job.State == memoryJobStateRetryable {
-				job, err = transitionMemoryJob(brainDir, job, memoryJobStatePending, claimAt, "")
-				if err != nil {
+			request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+			if markerErr != nil {
+				stats.addHealthIssue(unreadableMemoryCancellation)
+				if _, err := transitionMemoryJob(brainDir, job, memoryJobStateInvalid, claimAt, unreadableMemoryCancellation); err != nil {
 					return err
 				}
-			}
-			running, err := transitionMemoryJob(brainDir, job, memoryJobStateRunning, claimAt, "")
-			if err != nil {
-				return err
-			}
-			running.OwnerToken = owner
-			heartbeat := claimAt
-			running.HeartbeatAt = &heartbeat
-			if err := saveMemoryJob(brainDir, running); err != nil {
-				return err
-			}
-			request, err := loadMemoryCancellationRequest(brainDir, running.JobID)
-			if err != nil {
-				return err
+				continue
 			}
 			if request != nil {
-				running.CancelRequestedAt = &request.RequestedAt
-				if _, err := transitionMemoryJob(brainDir, running, memoryJobStateCancelled, memoryClockNow(clock), ""); err != nil {
-					return err
-				}
-				if err := removeMemoryCancellationRequest(brainDir, running.JobID); err != nil {
+				if _, err := settleUnclaimedMemoryJob(brainDir, job, memoryJobStateCancelled, claimAt, request); err != nil {
 					return err
 				}
 				stats.JobsCancelled++
@@ -944,6 +1125,25 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 				}
 				claimed = nil
 				break
+			}
+			if job.State == memoryJobStateRetryable {
+				job, err = transitionMemoryJob(brainDir, job, memoryJobStatePending, claimAt, "")
+				if err != nil {
+					return err
+				}
+			}
+			// Reconciliation above revalidated this manifest under the same
+			// write lock. Persist its receipt identity with the initial claim.
+			job.ClaimProjection = reconcileSnapshot.projectionCommit
+			running, err := transitionMemoryJob(brainDir, job, memoryJobStateRunning, claimAt, "")
+			if err != nil {
+				return err
+			}
+			running.OwnerToken = owner
+			heartbeat := claimAt
+			running.HeartbeatAt = &heartbeat
+			if err := saveMemoryJob(brainDir, running); err != nil {
+				return err
 			}
 			claimed = append(claimed, running)
 		}
@@ -1080,14 +1280,20 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 				return err
 			}
 			for _, job := range inventory.Jobs {
-				if job.Kind != memoryJobKindProjection || job.State == memoryJobStateComplete || job.State == memoryJobStateExcluded {
+				// Only the owner (or the next recovery pass) settles a claim.
+				// An unreadable cancellation can leave a different owner parked.
+				if job.Kind != memoryJobKindProjection || job.State == memoryJobStateComplete || job.State == memoryJobStateExcluded || job.State == memoryJobStateRunning {
 					continue
 				}
 				receipt, ok := receipts.receiptFor(job.SessionRef)
 				if !ok || receipt.InputDigest != job.InputDigest {
 					continue
 				}
-				if _, err := completeMemoryJobFromProof(brainDir, job, settledAt); err != nil {
+				request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+				if markerErr != nil {
+					stats.addHealthIssue(unreadableMemoryCancellation)
+				}
+				if _, err := settleUnclaimedMemoryJob(brainDir, job, memoryJobStateComplete, settledAt, request); err != nil {
 					return err
 				}
 				stats.JobsCompleted++
@@ -1831,6 +2037,30 @@ func newMemoryCancelCommand(opts Options) *cobra.Command {
 							return requestErr
 						}
 						if request != nil {
+							if job.State == memoryJobStateSuperseded {
+								// Older workers could retire a claimed job while its
+								// cancellation was still pending. Persist the hold
+								// before cleaning up the original request.
+								outcome, err := supersededCancellationOutcome(storage.BrainDir, job, request)
+								if err != nil {
+									return err
+								}
+								artifact := &receipt.Artifacts[len(receipt.Artifacts)-1]
+								artifact.NewState = outcome
+								if !dryRun {
+									artifact.NewState = "write_outcome_unknown"
+									if outcome == memoryJobStateComplete {
+										_, err = settleUnclaimedMemoryJob(storage.BrainDir, job, outcome, startedAt, nil)
+									} else {
+										job.CancelRequestedAt = &request.RequestedAt
+										_, err = memoryAdminTransitionJob(storage.BrainDir, job, outcome, startedAt, "")
+									}
+									if err != nil {
+										return err
+									}
+									artifact.NewState = outcome
+								}
+							}
 							artifactIndex := len(receipt.Artifacts)
 							newState := "absent"
 							if !dryRun {
