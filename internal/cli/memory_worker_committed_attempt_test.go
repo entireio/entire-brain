@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -12,6 +13,17 @@ import (
 )
 
 func TestWorkerRecoversCommittedFinalAttemptWithoutCancellation(t *testing.T) {
+	checkCommittedFinalAttempt(t, "unchanged checkpoint")
+}
+
+func TestWorkerRecoversCommittedFinalAttemptAfterCheckpointAdvance(t *testing.T) {
+	for _, evidence := range []string{"original receipt", "receipt bytes changed", "receipt for different input"} {
+		t.Run(evidence, func(t *testing.T) { checkCommittedFinalAttempt(t, evidence) })
+	}
+}
+
+func checkCommittedFinalAttempt(t *testing.T, evidence string) {
+	t.Helper()
 	const repoKey = "github.com/acme/worker"
 	now := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	type input struct{ name, body, digest, ref, jobID string }
@@ -98,26 +110,88 @@ func TestWorkerRecoversCommittedFinalAttemptWithoutCancellation(t *testing.T) {
 	}
 	requireProof(b, peer)
 
-	// Both paths stay put, so B's committed receipt is still authenticated
-	// when the next coordinator takes over. Its work now includes A and a peer.
 	write(a)
+	if evidence == "receipt for different input" {
+		// A second writer has replaced the active generation. Its receipt is
+		// authentic and names the same session, but proves A rather than B.
+		if _, err := writeBrainHistoryIndexAndSourceContext(context.Background(), dir, now, nil); err != nil {
+			t.Fatal(err)
+		}
+		requireProof(a, peer)
+	}
 	write(newPeer)
-	requireProof(b, peer)
+	if evidence == "unchanged checkpoint" {
+		requireProof(b, peer)
+	} else {
+		m, err := bmanifest.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := m.Sources.History
+		receiptPath := filepath.Join(dir, filepath.FromSlash(source.ProjectionStatePath))
+		raw, err := os.ReadFile(receiptPath)
+		if err != nil || fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) != source.ProjectionStateDigest {
+			t.Fatalf("bad fixture: receipt did not match the committed generation: %v", err)
+		}
+		// The export refreshes checkpoint metadata while retaining the active
+		// projection pointer. Ordinary reads must now report stale.
+		m.Sources.Sessions.LatestCheckpointID = "aaaaaaaaaaaa"
+		for i := range m.Sources.Sessions.Sessions {
+			if m.Sources.Sessions.Sessions[i].SessionID == a.name {
+				m.Sources.Sessions.Sessions[i].LatestCheckpoint = m.Sources.Sessions.LatestCheckpointID
+			}
+		}
+		if err := writeBrainManifestAndReadme(dir, *m); err != nil {
+			t.Fatal(err)
+		}
+		after, err := bmanifest.Load(dir)
+		if err != nil || after == nil || after.Sources == nil || after.Sources.History == nil ||
+			after.Sources.History.ProjectionStatePath != source.ProjectionStatePath || after.Sources.History.ProjectionStateDigest != source.ProjectionStateDigest {
+			t.Fatalf("checkpoint refresh replaced the projection receipt: %v", err)
+		}
+		if brainSessionsFingerprint(dir) == source.SessionsFingerprint {
+			t.Fatal("checkpoint advance did not change the session fingerprint")
+		}
+		if _, state, _ := loadProjectionStateChecked(dir, source); state != projectionStateStale {
+			t.Fatalf("ordinary receipt read after checkpoint advance = %s, want stale", state)
+		}
+		if evidence == "receipt bytes changed" {
+			// The document still decodes and names B with its exact input digest.
+			// Whitespace alone invalidates the hash committed by the manifest.
+			if err := os.WriteFile(receiptPath, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		onDisk, err := os.ReadFile(receiptPath)
+		matches := fmt.Sprintf("sha256:%x", sha256.Sum256(onDisk)) == source.ProjectionStateDigest
+		if err != nil || matches != (evidence != "receipt bytes changed") {
+			t.Fatalf("unexpected receipt authentication before restart: match=%t, err=%v", matches, err)
+		}
+	}
 	restart := runMemoryProjectionLaneTest(t, dir, now.Add(time.Second))
 	requireProof(a, newPeer)
 	settledPeer := job(newPeer)
 	if restart.JobsRecovered != 1 || settledPeer.State != memoryJobStateComplete || settledPeer.Attempt != 1 || settledPeer.FinishedAt == nil {
 		t.Fatalf("recovery failed to make progress on the new peer: %+v, %+v", restart, settledPeer)
 	}
-	if displaced := job(b); displaced.State != memoryJobStateSuperseded || displaced.Attempt != memoryJobMaxAttempts || displaced.Error != nil {
-		t.Errorf("the committed B job retained a failure after A returned: %+v", displaced)
+	proved := evidence == "unchanged checkpoint" || evidence == "original receipt"
+	if displaced := job(b); displaced.State != memoryJobStateSuperseded || displaced.Attempt != memoryJobMaxAttempts || (proved && displaced.Error != nil) {
+		t.Errorf("unexpected displaced job with %s: %+v", evidence, displaced)
 	}
 	write(b)
-	runMemoryProjectionLaneTest(t, dir, now.Add(2*time.Second))
-	if restored := job(b); restored.State != memoryJobStateComplete || restored.Attempt != memoryJobMaxAttempts+1 {
-		t.Fatalf("B's proved fifth attempt was treated as an exhausted failure: %+v", restored)
+	final := runMemoryProjectionLaneTest(t, dir, now.Add(2*time.Second))
+	restored := job(b)
+	if proved {
+		if restored.State != memoryJobStateComplete || restored.Attempt != memoryJobMaxAttempts+1 {
+			t.Fatalf("B's proved fifth attempt was treated as an exhausted failure: %+v", restored)
+		}
+		requireProof(b, newPeer)
+	} else {
+		if restored.State != memoryJobStateRetryable || restored.Attempt != memoryJobMaxAttempts || final.JobsCompleted != 0 {
+			t.Fatalf("%s authorized an unproved extra claim: %+v, %+v", evidence, restored, final)
+		}
+		requireProof(a, newPeer)
 	}
-	requireProof(b, newPeer)
 	if j := job(newPeer); j.Attempt != settledPeer.Attempt || j.FinishedAt == nil || !j.FinishedAt.Equal(*settledPeer.FinishedAt) {
 		t.Fatalf("restoring B repeated the peer's completed work: %+v -> %+v", settledPeer, j)
 	}

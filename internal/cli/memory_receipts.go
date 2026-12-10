@@ -243,6 +243,24 @@ func loadProjectionStateChecked(brainDir string, source *historySourceManifest) 
 }
 
 func loadProjectionStateCheckedOnce(brainDir string, source *historySourceManifest) (projectionState, projectionStateReadState, error) {
+	state, result, err := loadPublishedProjectionState(brainDir, source)
+	if result != projectionStateCurrent {
+		return state, result, err
+	}
+	if !sessionSourceFingerprintCurrent(source.SessionsFingerprint, brainSessionsFingerprint(brainDir)) {
+		rel := strings.TrimSpace(source.ProjectionStatePath)
+		if rel == "" {
+			rel = projectionStateRel
+		}
+		return projectionState{}, projectionStateStale, newProjectionStateLoadError(projectionStateStale, rel, "canonical session fingerprint changed", state.SchemaVersion)
+	}
+	return state, projectionStateCurrent, nil
+}
+
+// loadPublishedProjectionState verifies the receipt bytes named by the history
+// manifest. A committed attempt may use this historical proof after the
+// catalog moves; current-input callers must also check the catalog fingerprint.
+func loadPublishedProjectionState(brainDir string, source *historySourceManifest) (projectionState, projectionStateReadState, error) {
 	if source == nil || source.ProjectionStateDigest == "" {
 		return projectionState{}, projectionStateAbsent, nil
 	}
@@ -290,9 +308,6 @@ func loadProjectionStateCheckedOnce(brainDir string, source *historySourceManife
 	state, documentState, documentErr := decodeProjectionStateDocument(data, rel)
 	if documentState != projectionStateCurrent {
 		return projectionState{}, documentState, documentErr
-	}
-	if !sessionSourceFingerprintCurrent(source.SessionsFingerprint, brainSessionsFingerprint(brainDir)) {
-		return projectionState{}, projectionStateStale, newProjectionStateLoadError(projectionStateStale, rel, "canonical session fingerprint changed", state.SchemaVersion)
 	}
 	return state, projectionStateCurrent, nil
 }

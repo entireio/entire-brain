@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 )
 
 func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
-	for _, scenario := range []string{"restore A and repeat cancel", "B independently published", "legacy superseded cancellation", "corrupt marker leaves peer eligible"} {
+	for _, scenario := range []string{"restore A and repeat cancel", "B independently published", "legacy superseded cancellation", "legacy first claim without repeat", "legacy final claim without repeat", "corrupt marker leaves peer eligible", "malformed marker with shared proof", "malformed marker on later reclaim"} {
 		t.Run(scenario, func(t *testing.T) {
 			opts, dir := memoryAdminCommandFixture(t)
 			now := opts.Now()
@@ -76,6 +78,21 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				}
 				return r
 			}
+			wantAttempt := 1
+			if scenario == "legacy final claim without repeat" {
+				// Restore an eligible fourth-attempt row. Its next real claim
+				// delivers the acknowledged cancellation on the final attempt.
+				command("memory", "reconcile")
+				queued := job()
+				if queued.State != memoryJobStatePending {
+					t.Fatalf("B was not pending: %+v", queued)
+				}
+				queued.Attempt = memoryJobMaxAttempts - 1
+				if err := saveMemoryJob(dir, queued); err != nil {
+					t.Fatal(err)
+				}
+				wantAttempt = memoryJobMaxAttempts
+			}
 			// Interrupt the real worker at its first staging write. The coordinator
 			// lock is released by unwinding, leaving its claimed job unsettled.
 			func() {
@@ -88,7 +105,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					}
 				}()
 				historyProjectionWriteFile = func(string, string, []byte, os.FileMode) error {
-					if j := job(); j.State != memoryJobStateRunning || j.OwnerToken == "" || j.Attempt != 1 {
+					if j := job(); j.State != memoryJobStateRunning || j.OwnerToken == "" || j.Attempt != wantAttempt {
 						t.Fatalf("B was not claimed: %+v", j)
 					}
 					command("memory", "cancel", id, "--json")
@@ -100,7 +117,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				t.Fatalf("abandoned B lacks an acknowledged cancellation: %+v", j)
 			}
 			proven(a)
-			if scenario == "legacy superseded cancellation" {
+			if strings.HasPrefix(scenario, "legacy ") {
 				legacy, accepted := job(), request()
 				c := input("new C")
 				command("memory", "reconcile")
@@ -115,22 +132,24 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				if !reflect.DeepEqual(request(), accepted) {
 					t.Fatal("legacy fixture lost the original acknowledged marker")
 				}
-				command("memory", "cancel", id, "--json")
-				if j := job(); j.Attempt != 1 || (j.State != memoryJobStateCancelled && !reflect.DeepEqual(request(), accepted)) {
-					t.Errorf("repeat cancel discarded the acknowledged legacy request: %+v", j)
+				if scenario == "legacy superseded cancellation" {
+					command("memory", "cancel", id, "--json")
+					if j := job(); j.Attempt != wantAttempt || (j.State != memoryJobStateCancelled && !reflect.DeepEqual(request(), accepted)) {
+						t.Errorf("repeat cancel discarded the acknowledged legacy request: %+v", j)
+					}
 				}
 				runMemoryProjectionLaneTest(t, dir, now)
 				proven(c)
 				input("replacement B")
 				now = now.Add(24 * time.Hour)
 				stats := runMemoryProjectionLaneTest(t, dir, now)
-				if j := job(); stats.JobsCompleted != 0 || j.Attempt != 1 || (j.State != memoryJobStateCancelled && request() == nil) {
+				if j := job(); stats.JobsCompleted != 0 || j.Attempt != wantAttempt || j.State != memoryJobStateCancelled || request() != nil {
 					t.Errorf("legacy cancellation did not survive B's return: %+v, %+v", j, stats)
 				}
 				proven(c)
 				return
 			}
-			if scenario == "corrupt marker leaves peer eligible" {
+			if scenario == "corrupt marker leaves peer eligible" || strings.HasPrefix(scenario, "malformed marker") {
 				current, err := bmanifest.Load(dir)
 				if err != nil {
 					t.Fatal(err)
@@ -152,7 +171,9 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				if err != nil || peer.State != memoryJobStatePending || job().State != memoryJobStateRunning {
 					t.Fatalf("missing eligible peer or abandoned claim: %+v, %+v, %v", peer, job(), err)
 				}
-				input("new C")
+				if scenario == "corrupt marker leaves peer eligible" {
+					input("new C")
+				}
 				marker := filepath.Join(dir, filepath.FromSlash(memoryCancellationRel(id)))
 				const damaged = "{"
 				if err := os.WriteFile(marker, []byte(damaged), 0o600); err != nil {
@@ -162,9 +183,39 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					t.Fatal("damaged marker still decoded")
 				}
 
-				stats := runMemoryProjectionLaneTest(t, dir, now)
+				// The normal worker entry point closes the coordinator and leaves
+				// only durable status for the next process.
+				prepass, launch := memoryWorkerPrepass, memoryWorkerLaunchAfter
+				memoryWorkerPrepass = func(context.Context, Options, string) error { return nil }
+				memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
+				t.Cleanup(func() { memoryWorkerPrepass, memoryWorkerLaunchAfter = prepass, launch })
+				worker := func() memoryWorkerStats {
+					t.Helper()
+					out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "worker", "--once")
+					var stats memoryWorkerStats
+					if err != nil || json.Unmarshal([]byte(out), &stats) != nil || stats.Paused || stats.AlreadyActive || stats.PrepassFailed {
+						t.Fatalf("worker pass did not run: stdout=%s stderr=%s err=%v", out, stderr, err)
+					}
+					return stats
+				}
+				status := func() {
+					t.Helper()
+					out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "status", "--json")
+					if err != nil || !json.Valid([]byte(out)) || !strings.Contains(out, "memory_cancellation_unreadable") {
+						t.Fatalf("status lost the malformed-marker diagnosis after the worker exited: %s %s %v", out, stderr, err)
+					}
+				}
+				if scenario == "malformed marker on later reclaim" {
+					// Capture the state of a crashed B whose receipt was published
+					// before its row was settled. Recovery must retain the marker.
+					if _, err := writeBrainHistoryIndexAndSourceContext(context.Background(), dir, now, nil); err != nil {
+						t.Fatal(err)
+					}
+					proven(b)
+				}
+				stats := worker()
 				peer, err = memoryJobByID(dir, peerID)
-				if err != nil || stats.JobsCompleted < 1 || peer.State != memoryJobStateComplete || peer.Attempt != 1 || job().Attempt != 1 {
+				if err != nil || stats.JobsCompleted < 1 || peer.State != memoryJobStateComplete || (scenario != "malformed marker on later reclaim" && peer.Attempt != 1) || job().Attempt != 1 {
 					t.Fatalf("damaged B marker blocked or reclaimed independent work: %+v, %+v, %v", stats, peer, err)
 				}
 				published, err := bmanifest.Load(dir)
@@ -177,6 +228,57 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				if !currentProof || !ok || peerReceipt.InputDigest != peerDigest || err != nil || string(raw) != damaged {
 					t.Fatalf("independent receipt or original marker not preserved: %+v, marker=%q, %v", peerReceipt, raw, err)
 				}
+				if scenario == "corrupt marker leaves peer eligible" {
+					return
+				}
+				proven(b)
+				if j := job(); j.State != memoryJobStateComplete || j.Attempt != 1 || j.OwnerToken != "" {
+					t.Fatalf("matching published proof left B with an abandoned claim: %+v", j)
+				}
+				if scenario == "malformed marker with shared proof" {
+					status()
+					return
+				}
+
+				input("original A")
+				worker()
+				proven(a)
+				// Queue the peer ahead of B for its final automatic claim so a
+				// later marker error cannot strand an already-claimed peer.
+				nextData := []byte(`{"type":"user","message":{"role":"user","content":"updated peer"}}` + "\n")
+				if err := os.WriteFile(filepath.Join(dir, peerPath), nextData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				command("memory", "reconcile")
+				nextDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(nextData))
+				nextID := memoryJobID(m.RepoKey, peerRef, nextDigest, memoryJobKindProjection)
+				next, err := memoryJobByID(dir, nextID)
+				if err != nil || next.State != memoryJobStatePending {
+					t.Fatalf("missing ready peer: %+v %v", next, err)
+				}
+				next.Attempt = memoryJobMaxAttempts - 1
+				next.AvailableAt = now.Add(-time.Minute)
+				if err := saveMemoryJob(dir, next); err != nil {
+					t.Fatal(err)
+				}
+				input("replacement B")
+				stats = worker()
+				next, err = memoryJobByID(dir, nextID)
+				if err != nil || next.State != memoryJobStateComplete || next.Attempt != memoryJobMaxAttempts || stats.JobsRetried != 0 || job().Attempt != 1 {
+					t.Fatalf("reopened B consumed an attempt or stranded the final peer claim: B=%+v peer=%+v worker=%+v %v", job(), next, stats, err)
+				}
+				proven(b)
+				published, err = bmanifest.Load(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proof, currentProof = loadProjectionState(dir, published.Sources.History)
+				peerReceipt, ok = proof.receiptFor(peerRef)
+				raw, err = os.ReadFile(marker)
+				if !currentProof || !ok || peerReceipt.InputDigest != nextDigest || err != nil || string(raw) != damaged {
+					t.Fatalf("reclaim lost the peer's proof or damaged marker: %+v %q %v", peerReceipt, raw, err)
+				}
+				status()
 				return
 			}
 			if scenario == "B independently published" {

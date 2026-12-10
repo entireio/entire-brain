@@ -779,26 +779,29 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	return job, nil
 }
 
-// completeMemoryJobFromProof settles a job when a current durable receipt is
-// already the proof of completion. It deliberately does not synthesize a
-// running attempt: a shared projection can satisfy jobs that this pass never
-// needed to claim.
-func completeMemoryJobFromProof(brainDir string, job memoryJob, now time.Time) (memoryJob, error) {
-	job.State = memoryJobStateComplete
-	job.Error = nil
-	job.SupersededFrom = ""
-	job.OwnerToken = ""
-	job.HeartbeatAt = nil
-	job.CancelRequestedAt = nil
-	finished := now
-	job.FinishedAt = &finished
-	if err := saveMemoryJob(brainDir, job); err != nil {
-		return job, err
+const unreadableMemoryCancellation = "memory_cancellation_unreadable"
+
+// settleUnclaimedMemoryJob applies a verified receipt or an acknowledged
+// cancellation without manufacturing a claim. Only a validated marker is removed.
+func settleUnclaimedMemoryJob(brainDir string, job memoryJob, state string, now time.Time, request *memoryCancellationRequest) (memoryJob, error) {
+	var err error
+	if state == memoryJobStateCancelled {
+		job.CancelRequestedAt = &request.RequestedAt
+		job, err = transitionMemoryJob(brainDir, job, state, now, "")
+	} else {
+		job.State = memoryJobStateComplete
+		job.Error = nil
+		job.SupersededFrom = ""
+		job.OwnerToken = ""
+		job.HeartbeatAt = nil
+		job.CancelRequestedAt = nil
+		job.FinishedAt = &now
+		err = saveMemoryJob(brainDir, job)
 	}
-	if err := removeMemoryCancellationRequest(brainDir, job.JobID); err != nil {
-		return job, err
+	if err == nil && request != nil {
+		err = removeMemoryCancellationRequest(brainDir, job.JobID)
 	}
-	return job, nil
+	return job, err
 }
 
 // restoreClaimedMemoryJob returns an unaffected co-claim to its exact runnable
@@ -921,7 +924,7 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 				return stats, err
 			}
 			var state projectionStateReadState
-			proof, state, err = loadProjectionStateChecked(brainDir, existingHistorySource(manifest))
+			proof, state, err = loadPublishedProjectionState(brainDir, existingHistorySource(manifest))
 			if state == projectionStateUnsupported || state == projectionStateUnsafe {
 				return stats, err
 			}
@@ -929,33 +932,28 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 		}
 		receipt, ok := proof.receiptFor(job.SessionRef)
 		published := job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
-		request, err := loadMemoryCancellationRequest(brainDir, job.JobID)
-		if err != nil {
-			// Keep unreadable control data for the operator. Only this claim
-			// waits for repair; independent work may still publish.
-			stats.addHealthIssue("memory_cancellation_unreadable")
-			if !published {
-				continue
-			}
+		request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+		if markerErr != nil {
+			stats.addHealthIssue(unreadableMemoryCancellation)
 		}
+		var err error
 		switch {
 		case published:
-			job.CancelRequestedAt = nil
-			_, err = transitionMemoryJob(brainDir, job, memoryJobStateComplete, now, "")
+			_, err = settleUnclaimedMemoryJob(brainDir, job, memoryJobStateComplete, now, request)
 			if err == nil {
 				stats.JobsCompleted++
 			}
+		case markerErr != nil:
+			// The owner is gone. Park this one claim rather than making it
+			// runnable again or leaving a phantom live owner in memory status.
+			_, err = transitionMemoryJob(brainDir, job, memoryJobStateInvalid, now, unreadableMemoryCancellation)
 		case request != nil:
-			job.CancelRequestedAt = &request.RequestedAt
-			_, err = transitionMemoryJob(brainDir, job, memoryJobStateCancelled, now, "")
+			_, err = settleUnclaimedMemoryJob(brainDir, job, memoryJobStateCancelled, now, request)
 			if err == nil {
 				stats.JobsCancelled++
 			}
 		default:
 			_, err = transitionMemoryJob(brainDir, job, memoryJobStateRetryable, now, "worker_lost")
-		}
-		if err == nil && request != nil {
-			err = removeMemoryCancellationRequest(brainDir, job.JobID)
 		}
 		if err != nil {
 			return stats, err

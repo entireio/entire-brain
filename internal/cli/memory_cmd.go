@@ -580,20 +580,12 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		}
 		return writeErr
 	}
-	recordProofCompletion := func(job memoryJob) (memoryJob, error) {
-		var cancellation *memoryCancellationRequest
-		if receipt != nil {
-			var cancellationErr error
-			cancellation, cancellationErr = loadMemoryCancellationRequest(brainDir, job.JobID)
-			if cancellationErr != nil {
-				return job, cancellationErr
-			}
-		}
+	recordSettlement := func(job memoryJob, state string, cancellation *memoryCancellationRequest) (memoryJob, error) {
 		artifactIndex := -1
 		cancellationArtifactIndex := -1
 		if receipt != nil {
 			artifactIndex = len(receipt.Artifacts)
-			newState := memoryJobStateComplete
+			newState := state
 			if !dryRun {
 				newState = "write_outcome_unknown"
 			}
@@ -613,17 +605,17 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			}
 		}
 		if dryRun {
-			job.State = memoryJobStateComplete
+			job.State = state
 			return job, nil
 		}
-		updated, completeErr := completeMemoryJobFromProof(brainDir, job, now)
-		if completeErr == nil && artifactIndex >= 0 {
-			receipt.Artifacts[artifactIndex].NewState = memoryJobStateComplete
+		updated, settleErr := settleUnclaimedMemoryJob(brainDir, job, state, now, cancellation)
+		if settleErr == nil && artifactIndex >= 0 {
+			receipt.Artifacts[artifactIndex].NewState = state
 			if cancellationArtifactIndex >= 0 {
 				receipt.Artifacts[cancellationArtifactIndex].NewState = "absent"
 			}
 		}
-		return updated, completeErr
+		return updated, settleErr
 	}
 	// Index jobs by session so even an idle pass examines only that session's
 	// history. An active owner settles its own claim at the publication boundary.
@@ -753,7 +745,8 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 				continue
 			}
 			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
-				updated, settleErr := recordProofCompletion(existing)
+				request, _ := loadMemoryCancellationRequest(brainDir, existing.JobID)
+				updated, settleErr := recordSettlement(existing, memoryJobStateComplete, request)
 				if settleErr != nil {
 					return created, settleErr
 				}
@@ -782,6 +775,26 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// its last attempt finished, so at the attempt limit it is parked.
 			// A pending job already had an authorized claim. Superseding it
 			// before the claim runs cannot spend that authorization.
+			if existing.State == memoryJobStateSuperseded {
+				request, markerErr := loadMemoryCancellationRequest(brainDir, existing.JobID)
+				if request != nil || markerErr != nil {
+					var updated memoryJob
+					var err error
+					if request != nil {
+						updated, err = recordSettlement(existing, memoryJobStateCancelled, request)
+					} else {
+						updated, err = recordTransition(existing, memoryJobStateInvalid, unreadableMemoryCancellation)
+					}
+					if err != nil {
+						return created, err
+					}
+					byID[jobID] = updated
+					if err := retireObsolete(ref, digest, true); err != nil {
+						return created, err
+					}
+					continue
+				}
+			}
 			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
 			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && !eligibleBeforeSupersession
 			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)) || unprovenAtLimit) {
@@ -1017,6 +1030,27 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 			if len(claimed) >= memoryProjectionClaimsPerPass {
 				break
 			}
+			request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+			if markerErr != nil {
+				stats.addHealthIssue(unreadableMemoryCancellation)
+				if _, err := transitionMemoryJob(brainDir, job, memoryJobStateInvalid, claimAt, unreadableMemoryCancellation); err != nil {
+					return err
+				}
+				continue
+			}
+			if request != nil {
+				if _, err := settleUnclaimedMemoryJob(brainDir, job, memoryJobStateCancelled, claimAt, request); err != nil {
+					return err
+				}
+				stats.JobsCancelled++
+				for _, prior := range claimed {
+					if _, restoreErr := restoreClaimedMemoryJob(brainDir, prior, memoryClockNow(clock)); restoreErr != nil {
+						return restoreErr
+					}
+				}
+				claimed = nil
+				break
+			}
 			if job.State == memoryJobStateRetryable {
 				job, err = transitionMemoryJob(brainDir, job, memoryJobStatePending, claimAt, "")
 				if err != nil {
@@ -1032,27 +1066,6 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 			running.HeartbeatAt = &heartbeat
 			if err := saveMemoryJob(brainDir, running); err != nil {
 				return err
-			}
-			request, err := loadMemoryCancellationRequest(brainDir, running.JobID)
-			if err != nil {
-				return err
-			}
-			if request != nil {
-				running.CancelRequestedAt = &request.RequestedAt
-				if _, err := transitionMemoryJob(brainDir, running, memoryJobStateCancelled, memoryClockNow(clock), ""); err != nil {
-					return err
-				}
-				if err := removeMemoryCancellationRequest(brainDir, running.JobID); err != nil {
-					return err
-				}
-				stats.JobsCancelled++
-				for _, prior := range claimed {
-					if _, restoreErr := restoreClaimedMemoryJob(brainDir, prior, memoryClockNow(clock)); restoreErr != nil {
-						return restoreErr
-					}
-				}
-				claimed = nil
-				break
 			}
 			claimed = append(claimed, running)
 		}
@@ -1198,7 +1211,11 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 				if !ok || receipt.InputDigest != job.InputDigest {
 					continue
 				}
-				if _, err := completeMemoryJobFromProof(brainDir, job, settledAt); err != nil {
+				request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
+				if markerErr != nil {
+					stats.addHealthIssue(unreadableMemoryCancellation)
+				}
+				if _, err := settleUnclaimedMemoryJob(brainDir, job, memoryJobStateComplete, settledAt, request); err != nil {
 					return err
 				}
 				stats.JobsCompleted++
