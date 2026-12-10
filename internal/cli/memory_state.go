@@ -395,9 +395,9 @@ func legacyMemoryJobRel(jobID string) string {
 
 // memoryJobTransitions is the allowed state machine.
 var memoryJobTransitions = map[string]map[string]bool{
-	memoryJobStatePending:   {memoryJobStateRunning: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
+	memoryJobStatePending:   {memoryJobStateRunning: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateRunning:   {memoryJobStateComplete: true, memoryJobStateRetryable: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
-	memoryJobStateRetryable: {memoryJobStatePending: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
+	memoryJobStateRetryable: {memoryJobStatePending: true, memoryJobStateInvalid: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateComplete:  {memoryJobStatePending: true, memoryJobStateSuperseded: true},
 	memoryJobStateInvalid:   {memoryJobStatePending: true, memoryJobStateExcluded: true, memoryJobStateSuperseded: true, memoryJobStateCancelled: true},
 	memoryJobStateCancelled: {memoryJobStatePending: true, memoryJobStateComplete: true},
@@ -899,11 +899,13 @@ func memoryJobKindPriority(kind string) int {
 // the per-Brain coordinator OS lock. A different owner token is then proof
 // that the prior process can no longer be active, even when its last
 // heartbeat is recent (for example, a kill immediately after claim).
-func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Time, currentOwner string) (int, error) {
+func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Time, currentOwner string) (memoryWorkerStats, error) {
+	var stats memoryWorkerStats
 	if currentOwner == "" {
-		return 0, errors.New("memory_state_corrupt: stale recovery requires coordinator ownership")
+		return stats, errors.New("memory_state_corrupt: stale recovery requires coordinator ownership")
 	}
-	recovered := 0
+	var proof projectionState
+	proofLoaded := false
 	for _, job := range jobs {
 		if job.State != memoryJobStateRunning {
 			continue
@@ -911,12 +913,48 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 		if job.OwnerToken == currentOwner {
 			continue
 		}
-		if _, err := transitionMemoryJob(brainDir, job, memoryJobStateRetryable, now, "worker_lost"); err != nil {
-			return recovered, err
+		request, err := loadMemoryCancellationRequest(brainDir, job.JobID)
+		if err != nil {
+			return stats, err
 		}
-		recovered++
+		if request != nil {
+			// A departed worker may have crossed the publication boundary.
+			// Durable proof wins; otherwise honor the accepted cancellation
+			// before this claim can be retired or charged another attempt.
+			if !proofLoaded {
+				manifest, err := bmanifest.Load(brainDir)
+				if err != nil {
+					return stats, err
+				}
+				var state projectionStateReadState
+				proof, state, err = loadProjectionStateChecked(brainDir, existingHistorySource(manifest))
+				if state == projectionStateUnsupported || state == projectionStateUnsafe {
+					return stats, err
+				}
+				proofLoaded = true
+			}
+			if receipt, ok := proof.receiptFor(job.SessionRef); ok && receipt.InputDigest == job.InputDigest && job.Kind == memoryJobKindProjection {
+				_, err = completeMemoryJobFromProof(brainDir, job, now)
+				if err == nil {
+					stats.JobsCompleted++
+				}
+			} else {
+				job.CancelRequestedAt = &request.RequestedAt
+				_, err = transitionMemoryJob(brainDir, job, memoryJobStateCancelled, now, "")
+				if err == nil {
+					stats.JobsCancelled++
+					err = removeMemoryCancellationRequest(brainDir, job.JobID)
+				}
+			}
+		} else {
+			_, err = transitionMemoryJob(brainDir, job, memoryJobStateRetryable, now, "worker_lost")
+		}
+		if err != nil {
+			return stats, err
+		}
+		stats.JobsRecovered++
 	}
-	return recovered, nil
+	return stats, nil
 }
 
 func newMemoryJobError(text string) *memoryJobError {

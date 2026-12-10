@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
@@ -55,6 +57,7 @@ func TestMemoryReconcileRecurringUnreadableTranscript(t *testing.T) {
 		t.Fatalf("unexpected retry plan or durable mutation: %+v", plan)
 	}
 
+	t.Run("manual retry before readable input", testRetriedFallbackWithReadableInput)
 	for _, order := range []string{"readable first", "missing first"} {
 		t.Run(order, func(t *testing.T) {
 			testMixedTranscriptPaths(t, order == "missing first")
@@ -154,5 +157,97 @@ func testMixedTranscriptPaths(t *testing.T, missingFirst bool) {
 				t.Fatalf("fallback job changed: %+v -> %+v", first, got)
 			}
 		}
+	}
+}
+
+func testRetriedFallbackWithReadableInput(t *testing.T) {
+	opts, dir := memoryAdminCommandFixture(t)
+	now := opts.Now().UTC()
+	opts.Now = func() time.Time { return now }
+	m, err := bmanifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := exportSession{SessionID: "alpha", Branch: "main", TranscriptPath: "sessions/missing.jsonl", CreatedAt: now}
+	m.Sources.Sessions.Sessions = []exportSession{missing}
+	if err := writeBrainManifestAndReadme(dir, *m); err != nil {
+		t.Fatal(err)
+	}
+	runMissingTranscriptCommand(t, opts, "memory", "reconcile")
+	ref, _ := conversationSessionRef(m.RepoKey, "main", "alpha", "")
+	f := visibleMissingTranscriptJob(t, opts, ref)
+	runMissingTranscriptCommand(t, opts, "memory", "retry", f.JobID)
+	job := func(id string) memoryJob {
+		t.Helper()
+		j, err := memoryJobByID(dir, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	if j := job(f.JobID); j.State != memoryJobStatePending || j.Attempt != 0 {
+		t.Fatalf("explicit retry did not queue F: %+v", j)
+	}
+
+	a := missing
+	a.TranscriptPath = "sessions/readable.jsonl"
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, a.TranscriptPath), []byte(`{"type":"user","message":{"role":"user","content":"alpha"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Sources.Sessions.Sessions = append(m.Sources.Sessions.Sessions, a)
+	if err := writeBrainManifestAndReadme(dir, *m); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := sessionTranscriptDigest(dir, a.TranscriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aID := memoryJobID(m.RepoKey, ref, digest, memoryJobKindProjection)
+
+	prepass, launch, write := memoryWorkerPrepass, memoryWorkerLaunchAfter, historyProjectionWriteFile
+	t.Cleanup(func() {
+		memoryWorkerPrepass, memoryWorkerLaunchAfter, historyProjectionWriteFile = prepass, launch, write
+	})
+	memoryWorkerPrepass = func(context.Context, Options, string) error { return nil }
+	memoryWorkerLaunchAfter = func(string, time.Duration, int) error { return nil }
+	publications := 0
+	historyProjectionWriteFile = func(d, rel string, data []byte, mode os.FileMode) error {
+		err := write(d, rel, data, mode)
+		if err == nil && rel == bmanifest.FileName {
+			publications++
+		}
+		return err
+	}
+	worker := func() memoryWorkerStats {
+		t.Helper()
+		var stats memoryWorkerStats
+		out := runMissingTranscriptCommand(t, opts, "memory", "worker", "--once")
+		if err := json.Unmarshal([]byte(out), &stats); err != nil || stats.Paused || stats.AlreadyActive || stats.PrepassFailed || stats.HealthDegraded {
+			t.Fatalf("expected an active worker pass: %s (%v)", out, err)
+		}
+		return stats
+	}
+	stats := worker()
+	healthy := job(aID)
+	if publications != 1 || stats.JobsCompleted != 1 || stats.JobsRetried != 0 || healthy.State != memoryJobStateComplete || healthy.Attempt != 1 || job(f.JobID).Attempt != 0 {
+		t.Fatalf("expected only readable A to be claimed and published: A=%+v F=%+v stats=%+v publications=%d", healthy, job(f.JobID), stats, publications)
+	}
+	m, err = bmanifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, current := loadProjectionState(dir, m.Sources.History)
+	r, found := proof.receiptFor(ref)
+	if !current || !found || r.InputDigest != digest {
+		t.Fatalf("missing readable A receipt: %+v", proof)
+	}
+
+	now = now.Add(memoryJobRetryDelays[0] + time.Second)
+	stats = worker()
+	if publications != 1 || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || !reflect.DeepEqual(job(aID), healthy) || job(f.JobID).Attempt != 0 {
+		t.Fatalf("later due pass repeated healthy work: A=%+v F=%+v stats=%+v publications=%d", job(aID), job(f.JobID), stats, publications)
 	}
 }

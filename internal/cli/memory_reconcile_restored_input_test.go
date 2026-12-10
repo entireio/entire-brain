@@ -196,6 +196,22 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 					return err
 				}
 				t.Cleanup(func() { historyProjectionWriteFile = writer })
+				if manual {
+					// A clock correction can put the saved authorization in the future.
+					// It must stay pending until the original instant, even at attempt five.
+					authorized, err := memoryJobByID(f.dir, f.a.JobID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					clock := authorized.AvailableAt.Add(-time.Minute)
+					f.opts.Now = func() time.Time { return clock }
+					run("memory", "worker", "--once")
+					waiting, err := memoryJobByID(f.dir, f.a.JobID)
+					if err != nil || waiting.State != memoryJobStatePending || waiting.Attempt != authorized.Attempt || !waiting.AvailableAt.Equal(authorized.AvailableAt) || writes != 0 {
+						t.Fatalf("displaced authorization before due: %+v writes=%d err=%v", waiting, writes, err)
+					}
+					clock = authorized.AvailableAt
+				}
 			}
 
 			run("memory", "worker", "--once")
@@ -282,20 +298,43 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 		}
 	})
 
-	for _, hold := range []struct {
-		state      string
-		publishedB bool
-	}{
-		{memoryJobStateCancelled, true}, {memoryJobStateCancelled, false},
-		{memoryJobStateExcluded, true}, {memoryJobStateExcluded, false},
-	} {
+	type heldCase struct {
+		state                             string
+		publishedB, dropProof, foreground bool
+	}
+	var cases []heldCase
+	for _, state := range []string{memoryJobStateCancelled, memoryJobStateExcluded} {
+		cases = append(cases, heldCase{state: state, publishedB: true})
+		for _, dropProof := range []bool{false, true} {
+			for _, foreground := range []bool{false, true} {
+				cases = append(cases, heldCase{state: state, dropProof: dropProof, foreground: foreground})
+			}
+		}
+	}
+	for _, hold := range cases {
 		name := hold.state + " with current A receipt"
 		if hold.publishedB {
 			name = hold.state + " with current B receipt"
 		}
+		if hold.dropProof {
+			name = hold.state + " without a current receipt"
+		}
+		if hold.foreground {
+			name += " foreground"
+		}
+
 		t.Run(name, func(t *testing.T) {
 			state := hold.state
 			f := setup(t, hold.publishedB, nil)
+			if hold.dropProof {
+				m, err := bmanifest.Load(f.dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(f.dir, filepath.FromSlash(m.Sources.History.ProjectionStatePath))); err != nil {
+					t.Fatal(err)
+				}
+			}
 			a, err := memoryJobByID(f.dir, f.a.JobID)
 			if err != nil {
 				t.Fatal(err)
@@ -314,12 +353,13 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 				}
 			}
 			before := snapshot(t, f.dir)
-			var plan struct {
+			type reconcileResult struct {
 				Created     int                    `json:"jobs_created"`
 				WouldCreate int                    `json:"jobs_would_create"`
 				Changed     int                    `json:"jobs_changed"`
 				Receipt     memoryOperationReceipt `json:"receipt"`
 			}
+			var plan reconcileResult
 			runJSON(&plan, "memory", "reconcile", "--dry-run", "--json")
 			wantChanges := 1
 			if hold.publishedB {
@@ -367,7 +407,14 @@ func TestMemoryReconcilePreservesRestoredInputGuards(t *testing.T) {
 				}
 				return j
 			}
-			// Let the actual worker apply the dry run's sole transition.
+			if hold.foreground {
+				var applied reconcileResult
+				runJSON(&applied, "memory", "reconcile", "--json")
+				if applied.Receipt.DryRun || applied.Changed != 1 || len(applied.Receipt.Artifacts) != 1 || !reflect.DeepEqual(applied.Receipt.Artifacts[0], change) ||
+					!reflect.DeepEqual(job(a.JobID), a) || job(f.b.JobID).State != memoryJobStateSuperseded || job(f.b.JobID).Attempt != 0 || publications != 0 {
+					t.Fatalf("foreground retirement of queued B: %+v", applied)
+				}
+			}
 			stats := runWorker()
 			obsolete := job(f.b.JobID)
 			if stats.JobsCreated != 0 || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || publications != 0 ||

@@ -640,9 +640,19 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	retireObsolete := func(ref, digest string, keepComplete bool) error {
 		for _, scopedID := range scopeJobIDs[ref] {
 			job := byID[scopedID]
-			if job.InputDigest == digest || snapshot.unreadable[job.InputDigest] {
-				// One scope can have both a readable receipt and an independent
-				// missing path. That path's diagnostic is still current.
+			if job.InputDigest == digest {
+				continue
+			}
+			if snapshot.unreadable[job.InputDigest] {
+				// Keep the diagnostic visible. An operator may have retried
+				// this fallback, but only the readable sibling can earn a receipt.
+				if job.State == memoryJobStatePending || job.State == memoryJobStateRetryable {
+					updated, err := recordTransition(job, memoryJobStateInvalid, "memory_source_unreadable")
+					if err != nil {
+						return err
+					}
+					byID[updated.JobID] = updated
+				}
 				continue
 			}
 			switch job.State {
@@ -774,7 +784,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			// before the claim runs cannot spend that authorization.
 			eligibleBeforeSupersession := existing.SupersededFrom == memoryJobStateComplete || existing.SupersededFrom == memoryJobStatePending
 			unprovenAtLimit := existing.Attempt >= memoryJobMaxAttempts && !eligibleBeforeSupersession
-			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || existing.AvailableAt.After(now) || unprovenAtLimit) {
+			if existing.State == memoryJobStateSuperseded && (existing.Error != nil || (!eligibleBeforeSupersession && existing.AvailableAt.After(now)) || unprovenAtLimit) {
 				// Older rows may carry just the prior retry deadline. Restoring
 				// retryable state preserves backoff and lets an explicit retry
 				// release it, including a park at the automatic attempt limit.
@@ -989,7 +999,7 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 		if err != nil {
 			return err
 		}
-		stats.JobsRecovered = recovered
+		stats.add(recovered)
 		created, err := reconcileMemoryJobsLocked(brainDir, "worker", claimAt, reconcileSnapshot)
 		if err != nil {
 			return err
