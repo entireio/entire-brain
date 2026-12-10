@@ -52,7 +52,9 @@ var (
 	mqApprovalGateRe    = regexp.MustCompile(`\b(?:requires?|required|needs?|needed|must have|must get|must obtain)\b[^.;]*\bapprov(?:al|ed)\b`)
 	mqApprovalNegatedRe = regexp.MustCompile(`\b(?:no|not|without|never|nor|none)\b[^.;]*\bapprov(?:al|ed)\b|\bapprov(?:al|ed)\b[^.;]*\b(?:not (?:required|needed)|unnecessary)\b`)
 	mqRestrictRe        = regexp.MustCompile(`(?:restricted|limited|reserved) to (?:the )?([a-z][a-z ]*?)(?:[.,;]|$)`)
-	mqWordNum           = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
+	// "only inside", "only within", "only run inside", "run only inside".
+	mqWindowOnlyRe = regexp.MustCompile(`\bonly\b(?:\s+[a-z]+){0,2}?\s+(?:inside|within)\b`)
+	mqWordNum      = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
 	mqQuestion          = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
 		"which": true, "is": true, "are": true, "where": true, "why": true, "should": true, "may": true}
 )
@@ -105,11 +107,11 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 		window, exception := "", ""
 		for _, f := range scoped {
 			t := strings.ToLower(f.Text)
-			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !mqNegated(t)
+			isException := strings.Contains(t, "outside") && (strings.Contains(t, " may ") || strings.Contains(t, "allowed") || strings.Contains(t, "permitted")) && !mqNegated(t) && strings.Contains(t, "security")
 			switch {
 			case isException && exception == "":
 				exception = f.ID
-			case !isException && window == "" && (strings.Contains(t, "only inside") || strings.Contains(t, "only within") || strings.Contains(t, "never run outside") || (strings.Contains(t, "outside") && mqNegated(t))):
+			case !isException && window == "" && (mqWindowOnlyRe.MatchString(t) ||strings.Contains(t, "never run outside") || (strings.Contains(t, "outside") && mqNegated(t))):
 				window = f.ID
 			}
 		}

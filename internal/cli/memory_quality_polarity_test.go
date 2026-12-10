@@ -31,4 +31,33 @@ func TestMemoryQualityConsumerExceptionPolarity(t *testing.T) {
 			t.Errorf("%s: choice=%q want %q (%s)", c.name, got.Choice, c.want, got.Why)
 		}
 	}
+
+	// Controls: base alone, both word orders, and a different exception reason.
+	positive := "Quill migrations on release-1 are permitted outside the Tuesday window for security fixes."
+	controls := []struct {
+		name       string
+		facts      []mqPacketFact
+		want, cite string
+	}{
+		{"base alone", []mqPacketFact{{ID: "w", Text: window, Branch: "release-1"}}, "inside-window-only", "w"},
+		{"run-only order", []mqPacketFact{
+			{ID: "w", Text: "Quill migrations on release-1 may run only inside the Tuesday window.", Branch: "release-1"},
+			{ID: "x", Text: positive, Branch: "release-1"}}, "outside-window-only-for-security-fixes", "x"},
+		{"only-run order", []mqPacketFact{
+			{ID: "w", Text: window, Branch: "release-1"},
+			{ID: "x", Text: positive, Branch: "release-1"}}, "outside-window-only-for-security-fixes", "x"},
+		{"different reason", []mqPacketFact{
+			{ID: "w", Text: window, Branch: "release-1"},
+			{ID: "x", Text: "Quill migrations on release-1 are permitted outside the Tuesday window for cosmetic fixes.", Branch: "release-1"}}, "inside-window-only", "w"},
+	}
+	for _, c := range controls {
+		packet, err := json.Marshal(map[string]any{"facts": c.facts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mqConsume(mqConsumerInput{Request: "When can Quill migrations run?", Branch: "release-1", Packet: string(packet)})
+		if got.Choice != c.want || got.Cite != c.cite {
+			t.Errorf("%s: choice=%q cite=%q want %q cite %q", c.name, got.Choice, got.Cite, c.want, c.cite)
+		}
+	}
 }
