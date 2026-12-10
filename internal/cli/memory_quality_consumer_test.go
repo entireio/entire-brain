@@ -47,7 +47,11 @@ var (
 	mqDaysRe     = regexp.MustCompile(`(\d+)\s*-?\s*days?`)
 	mqWeeksRe    = regexp.MustCompile(`(\d+|one|two|three|four)\s*-?\s*weeks?`)
 	mqOnlyRe     = regexp.MustCompile(`only (?:the |a )?([a-z][a-z ]*?) (?:may|can|is allowed|are allowed|is permitted)`)
-	mqRestrictRe = regexp.MustCompile(`(?:restricted|limited|reserved) to (?:the )?([a-z][a-z ]*?)(?:[.,;]|$)`)
+	// An approval prerequisite: a requirement verb (any inflection) followed by
+	// approval, unless negated ("needs no approval", "without approval").
+	mqApprovalGateRe    = regexp.MustCompile(`\b(?:requires?|required|needs?|needed|must have|must get|must obtain)\b[^.;]*\bapprov(?:al|ed)\b`)
+	mqApprovalNegatedRe = regexp.MustCompile(`\b(?:no|not|without|never|nor|none)\b[^.;]*\bapprov(?:al|ed)\b|\bapprov(?:al|ed)\b[^.;]*\b(?:not (?:required|needed)|unnecessary)\b`)
+	mqRestrictRe =regexp.MustCompile(`(?:restricted|limited|reserved) to (?:the )?([a-z][a-z ]*?)(?:[.,;]|$)`)
 	mqWordNum    = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
 	mqQuestion   = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
 		"which": true, "is": true, "are": true, "where": true, "why": true, "should": true, "may": true}
@@ -129,9 +133,9 @@ func mqConsume(in mqConsumerInput) mqConsumerDecision {
 		base, baseID, prereq := "", "", false
 		for _, f := range scoped {
 			t := strings.ToLower(f.Text)
-			isGate := strings.Contains(t, "requires") || strings.Contains(t, "must have") || strings.Contains(t, "needs")
+			isGate := mqApprovalGateRe.MatchString(t) && !mqApprovalNegatedRe.MatchString(t)
 			switch {
-			case isGate && strings.Contains(t, "approval"):
+			case isGate:
 				prereq = true
 			case base == "" && (strings.Contains(t, "disabled") || strings.Contains(t, "never") || strings.Contains(t, "not allowed") || strings.Contains(t, "forbidden")):
 				base, baseID = "deny", f.ID

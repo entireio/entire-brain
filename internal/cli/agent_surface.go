@@ -2728,6 +2728,54 @@ func rankBriefFacts(facts []factRecord, task string, limit int, branch string, g
 			break
 		}
 	}
+	return briefKeepAuthoredCompanions(out, pool, inScope)
+}
+
+// briefKeepAuthoredCompanions keeps a complementary authored fact (a permission's
+// approval prerequisite, a rule's exception) in a full brief packet. When a
+// selected authored fact has an active, in-scope, authored sibling on the same
+// branch and taxonomy paths that ranked below the cut, the sibling takes the slot
+// of the oldest distilled fact in the packet (a restatement or stale copy), so the
+// packet size is unchanged. Authored facts are never displaced, the ranked order
+// of the remaining facts is kept, and nothing in the store changes.
+func briefKeepAuthoredCompanions(out, pool []factRecord, inScope func(factRecord) bool) []factRecord {
+	shown := make(map[string]bool, len(out))
+	for _, f := range out {
+		shown[f.ID] = true
+	}
+	sameTopic := func(a, b factRecord) bool {
+		return a.Branch == b.Branch && len(a.Paths) > 0 && strings.Join(a.Paths, ",") == strings.Join(b.Paths, ",")
+	}
+	for _, c := range pool {
+		if shown[c.ID] || c.Origin != factstore.OriginAuthored || !inScope(c) {
+			continue
+		}
+		anchored := false
+		for _, f := range out {
+			if f.Origin == factstore.OriginAuthored && sameTopic(f, c) {
+				anchored = true
+				break
+			}
+		}
+		if !anchored {
+			continue
+		}
+		victim := -1
+		for i, f := range out {
+			if f.Origin != factstore.OriginDistilled {
+				continue
+			}
+			if victim < 0 || f.UpdatedAt.Before(out[victim].UpdatedAt) {
+				victim = i
+			}
+		}
+		if victim < 0 {
+			break
+		}
+		delete(shown, out[victim].ID)
+		out[victim] = c
+		shown[c.ID] = true
+	}
 	return out
 }
 
