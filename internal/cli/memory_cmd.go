@@ -1189,7 +1189,9 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 				return err
 			}
 			for _, job := range inventory.Jobs {
-				if job.Kind != memoryJobKindProjection || job.State == memoryJobStateComplete || job.State == memoryJobStateExcluded {
+				// Only the owner (or the next recovery pass) settles a claim.
+				// An unreadable cancellation can leave a different owner parked.
+				if job.Kind != memoryJobKindProjection || job.State == memoryJobStateComplete || job.State == memoryJobStateExcluded || job.State == memoryJobStateRunning {
 					continue
 				}
 				receipt, ok := receipts.receiptFor(job.SessionRef)
@@ -1940,6 +1942,21 @@ func newMemoryCancelCommand(opts Options) *cobra.Command {
 							return requestErr
 						}
 						if request != nil {
+							if job.State == memoryJobStateSuperseded {
+								// Older workers could retire a claimed job while its
+								// cancellation was still pending. Persist the hold
+								// before cleaning up the original request.
+								artifact := &receipt.Artifacts[len(receipt.Artifacts)-1]
+								artifact.NewState = memoryJobStateCancelled
+								if !dryRun {
+									artifact.NewState = "write_outcome_unknown"
+									job.CancelRequestedAt = &request.RequestedAt
+									if _, err := memoryAdminTransitionJob(storage.BrainDir, job, memoryJobStateCancelled, startedAt, ""); err != nil {
+										return err
+									}
+									artifact.NewState = memoryJobStateCancelled
+								}
+							}
 							artifactIndex := len(receipt.Artifacts)
 							newState := "absent"
 							if !dryRun {

@@ -407,7 +407,7 @@ var memoryJobTransitions = map[string]map[string]bool{
 	// retryable_error (manual-only) rather than pending.
 	// An unreadable-source diagnostic retired by a restored digest returns to
 	// invalid when that same unreadable input comes back.
-	memoryJobStateSuperseded: {memoryJobStatePending: true, memoryJobStateRetryable: true, memoryJobStateInvalid: true},
+	memoryJobStateSuperseded: {memoryJobStateCancelled: true, memoryJobStatePending: true, memoryJobStateRetryable: true, memoryJobStateInvalid: true},
 }
 
 func saveMemoryJob(brainDir string, job memoryJob) error {
@@ -913,41 +913,49 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 		if job.OwnerToken == currentOwner {
 			continue
 		}
+		// A departed worker may have crossed the commit boundary even when
+		// nothing requested cancellation. Authenticate the active proof once.
+		if !proofLoaded {
+			manifest, err := bmanifest.Load(brainDir)
+			if err != nil {
+				return stats, err
+			}
+			var state projectionStateReadState
+			proof, state, err = loadProjectionStateChecked(brainDir, existingHistorySource(manifest))
+			if state == projectionStateUnsupported || state == projectionStateUnsafe {
+				return stats, err
+			}
+			proofLoaded = true
+		}
+		receipt, ok := proof.receiptFor(job.SessionRef)
+		published := job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
 		request, err := loadMemoryCancellationRequest(brainDir, job.JobID)
 		if err != nil {
-			return stats, err
+			// Keep unreadable control data for the operator. Only this claim
+			// waits for repair; independent work may still publish.
+			stats.addHealthIssue("memory_cancellation_unreadable")
+			if !published {
+				continue
+			}
 		}
-		if request != nil {
-			// A departed worker may have crossed the publication boundary.
-			// Durable proof wins; otherwise honor the accepted cancellation
-			// before this claim can be retired or charged another attempt.
-			if !proofLoaded {
-				manifest, err := bmanifest.Load(brainDir)
-				if err != nil {
-					return stats, err
-				}
-				var state projectionStateReadState
-				proof, state, err = loadProjectionStateChecked(brainDir, existingHistorySource(manifest))
-				if state == projectionStateUnsupported || state == projectionStateUnsafe {
-					return stats, err
-				}
-				proofLoaded = true
+		switch {
+		case published:
+			job.CancelRequestedAt = nil
+			_, err = transitionMemoryJob(brainDir, job, memoryJobStateComplete, now, "")
+			if err == nil {
+				stats.JobsCompleted++
 			}
-			if receipt, ok := proof.receiptFor(job.SessionRef); ok && receipt.InputDigest == job.InputDigest && job.Kind == memoryJobKindProjection {
-				_, err = completeMemoryJobFromProof(brainDir, job, now)
-				if err == nil {
-					stats.JobsCompleted++
-				}
-			} else {
-				job.CancelRequestedAt = &request.RequestedAt
-				_, err = transitionMemoryJob(brainDir, job, memoryJobStateCancelled, now, "")
-				if err == nil {
-					stats.JobsCancelled++
-					err = removeMemoryCancellationRequest(brainDir, job.JobID)
-				}
+		case request != nil:
+			job.CancelRequestedAt = &request.RequestedAt
+			_, err = transitionMemoryJob(brainDir, job, memoryJobStateCancelled, now, "")
+			if err == nil {
+				stats.JobsCancelled++
 			}
-		} else {
+		default:
 			_, err = transitionMemoryJob(brainDir, job, memoryJobStateRetryable, now, "worker_lost")
+		}
+		if err == nil && request != nil {
+			err = removeMemoryCancellationRequest(brainDir, job.JobID)
 		}
 		if err != nil {
 			return stats, err

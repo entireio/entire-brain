@@ -57,8 +57,10 @@ func TestMemoryReconcileRecurringUnreadableTranscript(t *testing.T) {
 		t.Fatalf("unexpected retry plan or durable mutation: %+v", plan)
 	}
 
-	t.Run("manual retry before readable input", testRetriedFallbackWithReadableInput)
 	for _, order := range []string{"readable first", "missing first"} {
+		t.Run("manual retry before readable input/"+order, func(t *testing.T) {
+			testRetriedFallbackWithReadableInput(t, order == "missing first")
+		})
 		t.Run(order, func(t *testing.T) {
 			testMixedTranscriptPaths(t, order == "missing first")
 		})
@@ -160,7 +162,7 @@ func testMixedTranscriptPaths(t *testing.T, missingFirst bool) {
 	}
 }
 
-func testRetriedFallbackWithReadableInput(t *testing.T) {
+func testRetriedFallbackWithReadableInput(t *testing.T, missingFirst bool) {
 	opts, dir := memoryAdminCommandFixture(t)
 	now := opts.Now().UTC()
 	opts.Now = func() time.Time { return now }
@@ -197,7 +199,10 @@ func testRetriedFallbackWithReadableInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, a.TranscriptPath), []byte(`{"type":"user","message":{"role":"user","content":"alpha"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m.Sources.Sessions.Sessions = append(m.Sources.Sessions.Sessions, a)
+	m.Sources.Sessions.Sessions = []exportSession{a, missing}
+	if missingFirst {
+		m.Sources.Sessions.Sessions = []exportSession{missing, a}
+	}
 	if err := writeBrainManifestAndReadme(dir, *m); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +236,10 @@ func testRetriedFallbackWithReadableInput(t *testing.T) {
 		return stats
 	}
 	stats := worker()
+	diagnostic := visibleMissingTranscriptJob(t, opts, ref)
+	if diagnostic.JobID != f.JobID || diagnostic.InputDigest != f.InputDigest {
+		t.Fatalf("retry lost original fallback identity: %+v -> %+v", f, diagnostic)
+	}
 	healthy := job(aID)
 	if publications != 1 || stats.JobsCompleted != 1 || stats.JobsRetried != 0 || healthy.State != memoryJobStateComplete || healthy.Attempt != 1 || job(f.JobID).Attempt != 0 {
 		t.Fatalf("expected only readable A to be claimed and published: A=%+v F=%+v stats=%+v publications=%d", healthy, job(f.JobID), stats, publications)
@@ -247,7 +256,7 @@ func testRetriedFallbackWithReadableInput(t *testing.T) {
 
 	now = now.Add(memoryJobRetryDelays[0] + time.Second)
 	stats = worker()
-	if publications != 1 || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || !reflect.DeepEqual(job(aID), healthy) || job(f.JobID).Attempt != 0 {
+	if publications != 1 || stats.JobsCompleted != 0 || stats.JobsRetried != 0 || !reflect.DeepEqual(job(aID), healthy) || !reflect.DeepEqual(visibleMissingTranscriptJob(t, opts, ref), diagnostic) {
 		t.Fatalf("later due pass repeated healthy work: A=%+v F=%+v stats=%+v publications=%d", job(aID), job(f.JobID), stats, publications)
 	}
 }
