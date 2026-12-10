@@ -410,6 +410,10 @@ type brainBriefJSONFact struct {
 	Locus      []string `json:"locus,omitempty"`
 	Text       string   `json:"text"`
 	Confidence string   `json:"confidence,omitempty"`
+	// Branch is the branch the fact was recorded on. It is provenance, not a
+	// claim of applicability: a consumer can tell an other-branch rule from the
+	// checkout's own. Omitted for unstamped (repository-wide) facts.
+	Branch string `json:"branch,omitempty"`
 }
 
 // brainBriefPrecedent answers "where did this knowledge come from" for one
@@ -1662,7 +1666,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 				facts, briefGlobalIDs = retrieval.MergeGlobalFacts(facts, briefGlobalFacts)
 			}
 			factsRankStarted := profile.start()
-			report.Facts = rankFacts(facts, task, brainBriefFactsCount(briefOpts.limit), false)
+			report.Facts = rankBriefFacts(facts, task, brainBriefFactsCount(briefOpts.limit), status.Live.Branch, briefGlobalIDs)
 			report.GlobalFactIDs = factscmd.SortedGlobalFactIDs(report.Facts, briefGlobalIDs)
 			report.Precedent = brainBriefPrecedents(status.Brain.Path, report.Facts)
 			if profile != nil {
@@ -2644,7 +2648,7 @@ func brainBriefJSONProjection(report brainBriefReport) brainBriefJSONReport {
 	for _, fact := range report.Facts {
 		out.Facts = append(out.Facts, brainBriefJSONFact{
 			ID: fact.ID, Paths: fact.Paths, Kind: fact.Kind, Locus: fact.Locus,
-			Text: fact.Text, Confidence: fact.Confidence,
+			Text: fact.Text, Confidence: fact.Confidence, Branch: fact.Branch,
 		})
 	}
 	return out
@@ -2671,6 +2675,130 @@ func compactSemanticRecordFrom(record semanticRecord) compactSemanticRecord {
 }
 
 var brainBriefPathPattern = regexp.MustCompile(`(?:^|[\s"'({\[])([A-Za-z0-9_@./-]+\.[A-Za-z0-9][A-Za-z0-9._-]*)`)
+
+// briefBranchScope gates rankBriefFacts' checkout scoping. It is always true in
+// the shipped binary; tests flip it to measure the legacy brief on the same
+// fixture.
+var briefBranchScope = true
+
+// rankBriefFacts ranks the brief's facts for the checked-out branch. The brief
+// answers "what should I know before working here". Every emitted fact carries
+// its recording branch on the wire, so an other-branch fact is never dropped
+// merely for being stamped elsewhere; the consumer interprets each record in
+// scope. Ranking is repository-wide on lexical merit, and in-scope authored
+// companions (a rule's exception, a permission's prerequisite) are kept in the
+// packet. Nothing is deleted or re-stamped, and `recall` (repository-wide by
+// default) is untouched.
+func rankBriefFacts(facts []factRecord, task string, limit int, branch string, globalIDs map[string]bool) []factRecord {
+	branch = strings.TrimSpace(branch)
+	if !briefBranchScope || branch == "" {
+		return rankFacts(facts, task, limit, false)
+	}
+	inScope := func(f factRecord) bool {
+		return f.Branch == "" || f.Branch == branch || globalIDs[f.ID]
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	// Recording branch is provenance, not proof of conflict: English token
+	// overlap cannot tell an opposing decision from a second rule that applies
+	// everywhere, so no other-branch fact is dropped on lexical similarity. The
+	// branch stamp travels on the wire (brainBriefJSONFact.Branch) so the
+	// consumer can interpret each record in scope.
+	pool := rankFacts(facts, task, limit*4, false)
+	out := make([]factRecord, 0, limit)
+	for _, f := range pool {
+		out = append(out, f)
+		if len(out) == limit {
+			break
+		}
+	}
+	return briefKeepAuthoredCompanions(out, pool, inScope)
+}
+
+// briefKeepAuthoredCompanions keeps a complementary authored fact (a permission's
+// approval prerequisite, a rule's exception) in a full brief packet. When a
+// selected authored fact has an active, in-scope, authored sibling on the same
+// branch and taxonomy paths that ranked below the cut, the sibling takes the slot
+// of the oldest distilled fact in the packet (a restatement or stale copy), so the
+// packet size is unchanged. Authored facts are never displaced, the ranked order
+// of the remaining facts is kept, and nothing in the store changes.
+func briefKeepAuthoredCompanions(out, pool []factRecord, inScope func(factRecord) bool) []factRecord {
+	shown := make(map[string]bool, len(out))
+	for _, f := range out {
+		shown[f.ID] = true
+	}
+	sameTopic := func(a, b factRecord) bool {
+		return a.Branch == b.Branch && len(a.Paths) > 0 && strings.Join(a.Paths, ",") == strings.Join(b.Paths, ",")
+	}
+	for _, c := range pool {
+		if shown[c.ID] || c.Origin != factstore.OriginAuthored || !inScope(c) {
+			continue
+		}
+		anchored := false
+		for _, f := range out {
+			if f.Origin == factstore.OriginAuthored && sameTopic(f, c) {
+				anchored = true
+				break
+			}
+		}
+		if !anchored {
+			continue
+		}
+		victim := -1
+		candTokens := factContentTokenSet(c.Text)
+		for i, f := range out {
+			if f.Origin != factstore.OriginDistilled {
+				continue
+			}
+			// A selected record may be displaced only for evidence specific to
+			// it: it restates the candidate or an authored fact already
+			// selected (same branch and paths, high token overlap). Shared
+			// taxonomy, origin or age alone is never a reason, so an
+			// independent distilled override keeps its slot.
+			if !briefRestatesCompanion(f, c, candTokens, out) {
+				continue
+			}
+			if victim < 0 || f.UpdatedAt.Before(out[victim].UpdatedAt) {
+				victim = i
+			}
+		}
+		if victim < 0 {
+			continue
+		}
+		delete(shown, out[victim].ID)
+		out[victim] = c
+		shown[c.ID] = true
+	}
+	return out
+}
+
+// briefRestatesCompanion reports whether the distilled fact f is positively
+// evidenced as redundant: on f's own branch and paths it restates the candidate
+// or an authored fact already in the packet.
+func briefRestatesCompanion(f, cand factRecord, candTokens map[string]struct{}, out []factRecord) bool {
+	if len(f.Paths) == 0 {
+		return false
+	}
+	tokens := factContentTokenSet(f.Text)
+	samePlace := func(o factRecord) bool {
+		return o.Branch == f.Branch && strings.Join(o.Paths, ",") == strings.Join(f.Paths, ",")
+	}
+	if samePlace(cand) && tokenSetJaccard(candTokens, tokens) >= briefRestatementJaccard {
+		return true
+	}
+	for _, o := range out {
+		if o.ID != f.ID && o.Origin == factstore.OriginAuthored && samePlace(o) &&
+			tokenSetJaccard(factContentTokenSet(o.Text), tokens) >= briefRestatementJaccard {
+			return true
+		}
+	}
+	return false
+}
+
+// briefRestatementJaccard is the content-token overlap at which a distilled
+// fact on the same branch and paths counts as a restatement of another fact.
+const briefRestatementJaccard = 0.4
 
 // brainBriefFactsCount sizes the brief's facts section to the requested brief
 // limit so a compact request (e.g. the Opus compact mode's limit 3) gets
