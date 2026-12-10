@@ -144,6 +144,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				// its acknowledged sidecar. Reproduce the old row without any
 				// post-upgrade transition metadata.
 				legacy.State, legacy.OwnerToken, legacy.HeartbeatAt = memoryJobStateSuperseded, "", nil
+				legacy.ClaimProjection, legacy.SupersededFrom = "", ""
 				legacy.FinishedAt, legacy.Error = &now, nil
 				if err := saveMemoryJob(dir, legacy); err != nil {
 					t.Fatal(err)

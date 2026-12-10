@@ -423,6 +423,18 @@ func memoryProjectionCommit(source *historySourceManifest) string {
 	return "sha256:" + hex.EncodeToString(hash[:])
 }
 
+// A superseded legacy claim can still have an accepted cancellation. Treat
+// returning canonical bytes as already published work only with evidence that
+// the matching receipt followed the claim. Equal or missing legacy times are
+// ambiguous and keep the hold.
+func receiptFollowsSupersededClaim(job memoryJob, cancelledAt, publishedAt time.Time, currentCommit string) bool {
+	if job.ClaimProjection != "" {
+		return brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentCommit
+	}
+	return job.FinishedAt != nil && !job.FinishedAt.IsZero() && !cancelledAt.IsZero() &&
+		!cancelledAt.After(*job.FinishedAt) && publishedAt.After(*job.FinishedAt) && publishedAt.After(cancelledAt)
+}
+
 type memoryReconcileSnapshot struct {
 	manifestIdentity string
 	projectionCommit string
@@ -753,27 +765,30 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 		seenRefs[ref] = true
 		jobID := memoryJobID(manifest.RepoKey, ref, digest, memoryJobKindProjection)
 		if receipt, ok := receipts.receiptFor(ref); ok && receipt.InputDigest == digest {
-			if held, exists := byID[jobID]; exists && (held.State == memoryJobStateExcluded || held.State == memoryJobStateCancelled) {
-				// An operator hold on the canonical job leaves it untouched.
-				// Queued replacements for other digests are obsolete and must
-				// not run; finished ones remain history.
-				if err := retireObsolete(ref, digest, true); err != nil {
-					return created, err
+			held := false
+			if existing, exists := byID[jobID]; exists {
+				switch existing.State {
+				case memoryJobStateCancelled, memoryJobStateExcluded:
+					held = true
+				case memoryJobStateComplete, memoryJobStateRunning:
+					// Preserve completed work and the active owner's claim.
+				default:
+					request, _ := loadMemoryCancellationRequest(brainDir, existing.JobID)
+					state := memoryJobStateComplete
+					if existing.State == memoryJobStateSuperseded && request != nil &&
+						!receiptFollowsSupersededClaim(existing, request.RequestedAt, receipts.GeneratedAt, snapshot.projectionCommit) {
+						state, held = memoryJobStateCancelled, true
+					}
+					updated, err := recordSettlement(existing, state, request)
+					if err != nil {
+						return created, err
+					}
+					byID[jobID] = updated
 				}
-				continue
 			}
-			if existing, exists := byID[jobID]; exists && existing.State != memoryJobStateComplete && existing.State != memoryJobStateExcluded && existing.State != memoryJobStateRunning {
-				request, _ := loadMemoryCancellationRequest(brainDir, existing.JobID)
-				updated, settleErr := recordSettlement(existing, memoryJobStateComplete, request)
-				if settleErr != nil {
-					return created, settleErr
-				}
-				byID[jobID] = updated
-			}
-			// The canonical input is current again, so a queued replacement
-			// for a different digest can never be needed. Unowned ones are
-			// retired here; a running claim keeps its owner.
-			if err := retireObsolete(ref, digest, false); err != nil {
+			// A queued alternate is obsolete. An operator hold also keeps
+			// finished neighbours, and a live claim keeps its owner.
+			if err := retireObsolete(ref, digest, held); err != nil {
 				return created, err
 			}
 			continue // current: receipts, not jobs, are the proof
