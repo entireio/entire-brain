@@ -522,7 +522,7 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 	for _, job := range jobs {
 		byID[job.JobID] = job
 	}
-	recordTransition := func(job memoryJob, state string) (memoryJob, error) {
+	recordTransition := func(job memoryJob, state string, errText ...string) (memoryJob, error) {
 		artifactIndex := -1
 		if receipt != nil {
 			artifactIndex = len(receipt.Artifacts)
@@ -539,7 +539,11 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			job.State = state
 			return job, nil
 		}
-		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, "")
+		detail := ""
+		if len(errText) > 0 {
+			detail = errText[0]
+		}
+		updated, transitionErr := transitionMemoryJob(brainDir, job, state, now, detail)
 		if transitionErr == nil && artifactIndex >= 0 {
 			receipt.Artifacts[artifactIndex].NewState = state
 		}
@@ -683,7 +687,16 @@ func reconcileMemoryJobsLockedDetailed(brainDir, trigger string, now time.Time, 
 			if _, blocked := inventory.issueForJobID(jobID); blocked {
 				continue
 			}
-			if _, exists := byID[jobID]; exists {
+			if existing, exists := byID[jobID]; exists {
+				// A diagnostic retired while another digest was canonical comes
+				// back when the same unreadable input does.
+				if existing.State == memoryJobStateSuperseded && existing.SupersededFrom == memoryJobStateInvalid {
+					updated, terr := recordTransition(existing, memoryJobStateInvalid, "memory_source_unreadable")
+					if terr != nil {
+						return created, terr
+					}
+					byID[jobID] = updated
+				}
 				continue
 			}
 			finished := now

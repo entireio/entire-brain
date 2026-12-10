@@ -405,7 +405,9 @@ var memoryJobTransitions = map[string]map[string]bool{
 	// digest returns to this job's identity without a matching receipt.
 	// A superseded job that had exhausted its automatic retries returns to
 	// retryable_error (manual-only) rather than pending.
-	memoryJobStateSuperseded: {memoryJobStatePending: true, memoryJobStateRetryable: true},
+	// An unreadable-source diagnostic retired by a restored digest returns to
+	// invalid when that same unreadable input comes back.
+	memoryJobStateSuperseded: {memoryJobStatePending: true, memoryJobStateRetryable: true, memoryJobStateInvalid: true},
 }
 
 func saveMemoryJob(brainDir string, job memoryJob) error {
@@ -687,9 +689,18 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	priorState, priorError := job.State, job.Error
 	job.State = state
 	job.Error = newMemoryJobError(errText)
+	priorOrigin := job.SupersededFrom
 	job.SupersededFrom = ""
+	if state == memoryJobStatePending && priorState == memoryJobStateSuperseded {
+		// A reopened job has not run yet; keep the origin so superseding it
+		// again does not erase an earlier finished attempt.
+		job.SupersededFrom = priorOrigin
+	}
 	if state == memoryJobStateSuperseded {
 		job.SupersededFrom = priorState
+		if priorState == memoryJobStatePending && priorOrigin != "" {
+			job.SupersededFrom = priorOrigin
+		}
 		switch priorState {
 		case memoryJobStateRetryable:
 			// Remember the failure so a returning digest resumes the same
