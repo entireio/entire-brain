@@ -1662,7 +1662,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 				facts, briefGlobalIDs = retrieval.MergeGlobalFacts(facts, briefGlobalFacts)
 			}
 			factsRankStarted := profile.start()
-			report.Facts = rankFacts(facts, task, brainBriefFactsCount(briefOpts.limit), false)
+			report.Facts = rankBriefFacts(facts, task, brainBriefFactsCount(briefOpts.limit), status.Live.Branch, briefGlobalIDs)
 			report.GlobalFactIDs = factscmd.SortedGlobalFactIDs(report.Facts, briefGlobalIDs)
 			report.Precedent = brainBriefPrecedents(status.Brain.Path, report.Facts)
 			if profile != nil {
@@ -2671,6 +2671,37 @@ func compactSemanticRecordFrom(record semanticRecord) compactSemanticRecord {
 }
 
 var brainBriefPathPattern = regexp.MustCompile(`(?:^|[\s"'({\[])([A-Za-z0-9_@./-]+\.[A-Za-z0-9][A-Za-z0-9._-]*)`)
+
+// briefBranchScope gates rankBriefFacts' checkout scoping. It is always true in
+// the shipped binary; tests flip it to measure the legacy brief on the same
+// fixture.
+var briefBranchScope = true
+
+// rankBriefFacts ranks the brief's facts for the checked-out branch. The brief
+// answers "what should I know before working here", and the packet carries no
+// branch stamp, so a fact from another branch's opposing decision would read as
+// current. Facts stamped with the checkout branch, unstamped facts and global
+// facts are ranked first; the rest of the repository store is consulted only
+// when that scope has no match at all, so a branch that never recorded the topic
+// still gets the repository's knowledge of it. Nothing is deleted or re-stamped,
+// and `recall` (repository-wide by default) is untouched.
+func rankBriefFacts(facts []factRecord, task string, limit int, branch string, globalIDs map[string]bool) []factRecord {
+	branch = strings.TrimSpace(branch)
+	if briefBranchScope && branch != "" {
+		scoped := make([]factRecord, 0, len(facts))
+		for _, f := range facts {
+			if f.Branch == "" || f.Branch == branch || globalIDs[f.ID] {
+				scoped = append(scoped, f)
+			}
+		}
+		if len(scoped) < len(facts) {
+			if ranked := rankFacts(scoped, task, limit, false); len(ranked) > 0 {
+				return ranked
+			}
+		}
+	}
+	return rankFacts(facts, task, limit, false)
+}
 
 // brainBriefFactsCount sizes the brief's facts section to the requested brief
 // limit so a compact request (e.g. the Opus compact mode's limit 3) gets

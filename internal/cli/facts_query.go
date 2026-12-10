@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
+	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/retrieval"
 )
@@ -99,6 +100,9 @@ func rankFactsAt(facts []factRecord, query string, limit int, includeAll bool, n
 	})
 	if !includeAll {
 		scored = collapseRelatedFacts(scored)
+		if factNearDuplicateDemotion {
+			scored = demoteNearDuplicateFacts(scored)
+		}
 	}
 	if len(scored) > limit {
 		scored = scored[:limit]
@@ -153,6 +157,86 @@ func collapseRelatedFacts(scored []scoredFact) []scoredFact {
 		}
 	}
 	return append(kept, demoted...)
+}
+
+// factNearDuplicateDemotion gates demoteNearDuplicateFacts. It is always true in
+// the shipped binary; tests flip it to measure the legacy ordering on the same
+// fixture.
+var factNearDuplicateDemotion = true
+
+// factNearDuplicateJaccard is the content-token overlap at which a distilled
+// fact counts as a restatement of a higher-ranked fact. 0.7 catches a
+// re-distilled copy that differs by a number or a connective ("expire after 30
+// days" vs "expire after 14 days") without touching a sibling that adds a
+// clause (an exception to a rule scores about 0.5-0.6 against its rule).
+const factNearDuplicateJaccard = 0.7
+
+// demoteNearDuplicateFacts moves a distilled fact behind every other result
+// when a higher-ranked fact on the same branch and the same taxonomy paths says
+// nearly the same thing. Like collapseRelatedFacts it demotes rather than drops:
+// the record stays active and still surfaces when the limit leaves room, and
+// nothing in the store changes. Authored facts and facts of unknown origin are
+// never demoted, so a rare authored exception cannot be pushed out by the rule
+// it qualifies. Facts on different branches are never compared, so opposing
+// branch decisions both remain reachable.
+func demoteNearDuplicateFacts(scored []scoredFact) []scoredFact {
+	if len(scored) < 2 {
+		return scored
+	}
+	type keptEntry struct {
+		branch, paths string
+		tokens        map[string]struct{}
+	}
+	kept := make([]scoredFact, 0, len(scored))
+	demoted := make([]scoredFact, 0, 2)
+	var seen []keptEntry
+	for _, s := range scored {
+		entry := keptEntry{
+			branch: s.Record.Branch,
+			paths:  strings.Join(s.Record.Paths, ","),
+			tokens: factContentTokenSet(s.Record.Text),
+		}
+		redundant := false
+		if s.Record.Origin == factstore.OriginDistilled {
+			for _, k := range seen {
+				if k.branch == entry.branch && k.paths == entry.paths && tokenSetJaccard(k.tokens, entry.tokens) >= factNearDuplicateJaccard {
+					redundant = true
+					break
+				}
+			}
+		}
+		if redundant {
+			demoted = append(demoted, s)
+			continue
+		}
+		kept = append(kept, s)
+		seen = append(seen, entry)
+	}
+	return append(kept, demoted...)
+}
+
+func factContentTokenSet(text string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, t := range factPlainTokens(text) {
+		if brainstore.QueryStopword(t) {
+			continue
+		}
+		set[t] = struct{}{}
+	}
+	return set
+}
+
+func tokenSetJaccard(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for t := range a {
+		if _, ok := b[t]; ok {
+			inter++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
 }
 
 // factQueryScore scores a fact against a query, reusing the history index's
