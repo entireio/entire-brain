@@ -117,6 +117,25 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				t.Fatalf("abandoned B lacks an acknowledged cancellation: %+v", j)
 			}
 			proven(a)
+			// Count successful replacements of the active manifest, including
+			// rewrites that would leave the same generation pointer or receipts.
+			write := historyProjectionWriteFile
+			t.Cleanup(func() { historyProjectionWriteFile = write })
+			publications := 0
+			historyProjectionWriteFile = func(d, rel string, data []byte, mode os.FileMode) error {
+				err := write(d, rel, data, mode)
+				if err == nil && d == dir && rel == bmanifest.FileName {
+					publications++
+				}
+				return err
+			}
+			checkWrites := func(phase string, want int) {
+				t.Helper()
+				if publications != want {
+					t.Fatalf("%s published %d times, want %d", phase, publications, want)
+				}
+				publications = 0
+			}
 			if strings.HasPrefix(scenario, "legacy ") {
 				legacy, accepted := job(), request()
 				c := input("new C")
@@ -139,6 +158,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					}
 				}
 				runMemoryProjectionLaneTest(t, dir, now)
+				checkWrites("C's first pass", 1)
 				proven(c)
 				input("replacement B")
 				now = now.Add(24 * time.Hour)
@@ -146,7 +166,10 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				if j := job(); stats.JobsCompleted != 0 || j.Attempt != wantAttempt || j.State != memoryJobStateCancelled || request() != nil {
 					t.Errorf("legacy cancellation did not survive B's return: %+v, %+v", j, stats)
 				}
+				checkWrites("cancelled B returns", 0)
 				proven(c)
+				runMemoryProjectionLaneTest(t, dir, now)
+				checkWrites("idle after B's cancellation", 0)
 				return
 			}
 			if scenario == "corrupt marker leaves peer eligible" || strings.HasPrefix(scenario, "malformed marker") {
@@ -175,6 +198,10 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					input("new C")
 				}
 				marker := filepath.Join(dir, filepath.FromSlash(memoryCancellationRel(id)))
+				validMarker, err := os.ReadFile(marker)
+				if err != nil {
+					t.Fatal(err)
+				}
 				const damaged = "{"
 				if err := os.WriteFile(marker, []byte(damaged), 0o600); err != nil {
 					t.Fatal(err)
@@ -198,12 +225,29 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					}
 					return stats
 				}
-				status := func() {
+				markerCount := func(want int) {
 					t.Helper()
 					out, stderr, err := executeSplit(t, NewRootCommand(opts), "memory", "status", "--json")
-					if err != nil || !json.Valid([]byte(out)) || !strings.Contains(out, "memory_cancellation_unreadable") {
-						t.Fatalf("status lost the malformed-marker diagnosis after the worker exited: %s %s %v", out, stderr, err)
+					var status struct {
+						Unreadable int `json:"memory_cancellation_unreadable"`
 					}
+					if err != nil || json.Unmarshal([]byte(out), &status) != nil || status.Unreadable != want {
+						t.Fatalf("expected exactly %d unreadable cancellation markers: %s %s %v", want, out, stderr, err)
+					}
+				}
+				checkMarkerStatus := func() {
+					t.Helper()
+					markerCount(1)
+					// Only B's original marker changes. The healthy peer's rows
+					// and all other control files remain as the worker left them.
+					if err := os.WriteFile(marker, validMarker, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					markerCount(0)
+					if err := os.WriteFile(marker, []byte(damaged), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					markerCount(1)
 				}
 				if scenario == "malformed marker on later reclaim" {
 					// Capture the state of a crashed B whose receipt was published
@@ -211,9 +255,15 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					if _, err := writeBrainHistoryIndexAndSourceContext(context.Background(), dir, now, nil); err != nil {
 						t.Fatal(err)
 					}
+					checkWrites("independent B history refresh", 1)
 					proven(b)
 				}
 				stats := worker()
+				if scenario == "malformed marker on later reclaim" {
+					checkWrites("settlement from published B proof", 0)
+				} else {
+					checkWrites("independent peer's publication", 1)
+				}
 				peer, err = memoryJobByID(dir, peerID)
 				if err != nil || stats.JobsCompleted < 1 || peer.State != memoryJobStateComplete || (scenario != "malformed marker on later reclaim" && peer.Attempt != 1) || job().Attempt != 1 {
 					t.Fatalf("damaged B marker blocked or reclaimed independent work: %+v, %+v, %v", stats, peer, err)
@@ -236,12 +286,16 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 					t.Fatalf("matching published proof left B with an abandoned claim: %+v", j)
 				}
 				if scenario == "malformed marker with shared proof" {
-					status()
+					markerCount(1)
+					worker()
+					checkWrites("idle after shared proof", 0)
+					checkMarkerStatus()
 					return
 				}
 
 				input("original A")
 				worker()
+				checkWrites("restored A", 1)
 				proven(a)
 				// Queue the peer ahead of B for its final automatic claim so a
 				// later marker error cannot strand an already-claimed peer.
@@ -263,6 +317,7 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				}
 				input("replacement B")
 				stats = worker()
+				checkWrites("peer's final claim", 1)
 				next, err = memoryJobByID(dir, nextID)
 				if err != nil || next.State != memoryJobStateComplete || next.Attempt != memoryJobMaxAttempts || stats.JobsRetried != 0 || job().Attempt != 1 {
 					t.Fatalf("reopened B consumed an attempt or stranded the final peer claim: B=%+v peer=%+v worker=%+v %v", job(), next, stats, err)
@@ -278,7 +333,10 @@ func TestWorkerRecoversAbandonedProjectionCancellation(t *testing.T) {
 				if !currentProof || !ok || peerReceipt.InputDigest != nextDigest || err != nil || string(raw) != damaged {
 					t.Fatalf("reclaim lost the peer's proof or damaged marker: %+v %q %v", peerReceipt, raw, err)
 				}
-				status()
+				markerCount(1)
+				worker()
+				checkWrites("idle after the peer's final claim", 0)
+				checkMarkerStatus()
 				return
 			}
 			if scenario == "B independently published" {

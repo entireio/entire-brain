@@ -411,8 +411,21 @@ type memoryTranscriptDigest struct {
 	err    error
 }
 
+// memoryProjectionCommit identifies the active receipt file and its committed
+// bytes. The empty history also has a known identity, distinct from a legacy
+// running row that never recorded a commitment.
+func memoryProjectionCommit(source *historySourceManifest) string {
+	path, digest := "", ""
+	if source != nil {
+		path, digest = source.ProjectionStatePath, source.ProjectionStateDigest
+	}
+	hash := sha256.Sum256([]byte(path + "\x00" + digest))
+	return "sha256:" + hex.EncodeToString(hash[:])
+}
+
 type memoryReconcileSnapshot struct {
 	manifestIdentity string
+	projectionCommit string
 	digests          map[string]memoryTranscriptDigest
 	unreadable       map[string]bool // fallback digests for paths still present but unreadable
 }
@@ -442,7 +455,12 @@ func prepareMemoryReconcileSnapshot(ctx context.Context, brainDir string) (*memo
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &memoryReconcileSnapshot{manifestIdentity: identity, digests: map[string]memoryTranscriptDigest{}, unreadable: map[string]bool{}}
+	snapshot := &memoryReconcileSnapshot{
+		manifestIdentity: identity,
+		projectionCommit: memoryProjectionCommit(existingHistorySource(manifest)),
+		digests:          map[string]memoryTranscriptDigest{},
+		unreadable:       map[string]bool{},
+	}
 	if manifest.Sources == nil || manifest.Sources.Sessions == nil {
 		return snapshot, nil
 	}
@@ -1057,6 +1075,9 @@ func runMemoryProjectionLaneWithClock(ctx context.Context, brainDir string, cloc
 					return err
 				}
 			}
+			// Reconciliation above revalidated this manifest under the same
+			// write lock. Persist its receipt identity with the initial claim.
+			job.ClaimProjection = reconcileSnapshot.projectionCommit
 			running, err := transitionMemoryJob(brainDir, job, memoryJobStateRunning, claimAt, "")
 			if err != nil {
 				return err

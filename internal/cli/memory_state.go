@@ -338,6 +338,7 @@ type memoryJob struct {
 	FinishedAt        *time.Time      `json:"finished_at,omitempty"`
 	HeartbeatAt       *time.Time      `json:"heartbeat_at,omitempty"`
 	OwnerToken        string          `json:"owner_token,omitempty"`
+	ClaimProjection   string          `json:"claim_projection,omitempty"` // active receipt commitment when this attempt started
 	CancelRequestedAt *time.Time      `json:"cancel_requested_at,omitempty"`
 	Supersedes        string          `json:"supersedes,omitempty"`
 	Error             *memoryJobError `json:"error,omitempty"`
@@ -733,6 +734,7 @@ func transitionMemoryJob(brainDir string, job memoryJob, state string, now time.
 	}
 	if state != memoryJobStateRunning {
 		job.OwnerToken = ""
+		job.ClaimProjection = ""
 		job.HeartbeatAt = nil
 	}
 	if state == memoryJobStatePending {
@@ -793,6 +795,7 @@ func settleUnclaimedMemoryJob(brainDir string, job memoryJob, state string, now 
 		job.Error = nil
 		job.SupersededFrom = ""
 		job.OwnerToken = ""
+		job.ClaimProjection = ""
 		job.HeartbeatAt = nil
 		job.CancelRequestedAt = nil
 		job.FinishedAt = &now
@@ -818,6 +821,7 @@ func restoreClaimedMemoryJob(brainDir string, job memoryJob, now time.Time) (mem
 	job.FinishedAt = nil
 	job.HeartbeatAt = nil
 	job.OwnerToken = ""
+	job.ClaimProjection = ""
 	job.CancelRequestedAt = nil
 	job.Error = nil
 	if err := saveMemoryJob(brainDir, job); err != nil {
@@ -908,6 +912,7 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 		return stats, errors.New("memory_state_corrupt: stale recovery requires coordinator ownership")
 	}
 	var proof projectionState
+	var currentProjection string
 	proofLoaded := false
 	for _, job := range jobs {
 		if job.State != memoryJobStateRunning {
@@ -924,14 +929,20 @@ func recoverStaleMemoryJobsLocked(brainDir string, jobs []memoryJob, now time.Ti
 				return stats, err
 			}
 			var state projectionStateReadState
-			proof, state, err = loadPublishedProjectionState(brainDir, existingHistorySource(manifest))
+			source := existingHistorySource(manifest)
+			currentProjection = memoryProjectionCommit(source)
+			proof, state, err = loadPublishedProjectionState(brainDir, source)
 			if state == projectionStateUnsupported || state == projectionStateUnsafe {
 				return stats, err
 			}
 			proofLoaded = true
 		}
 		receipt, ok := proof.receiptFor(job.SessionRef)
-		published := job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
+		// An authentic matching receipt may predate this attempt. Only a
+		// different committed generation can prove that publication won.
+		// Older running rows lack that evidence and retain their retry limit.
+		newPublication := brainstore.ValidSHA256Identity(job.ClaimProjection) && job.ClaimProjection != currentProjection
+		published := newPublication && job.Kind == memoryJobKindProjection && ok && receipt.InputDigest == job.InputDigest
 		request, markerErr := loadMemoryCancellationRequest(brainDir, job.JobID)
 		if markerErr != nil {
 			stats.addHealthIssue(unreadableMemoryCancellation)
