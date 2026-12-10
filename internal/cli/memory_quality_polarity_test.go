@@ -49,7 +49,7 @@ func TestMemoryQualityConsumerExceptionPolarity(t *testing.T) {
 		{"reason only mentioned", []mqPacketFact{
 			{ID: "w", Text: window, Branch: "release-1"},
 			{ID: "x", Text: "Quill migrations on release-1 are permitted outside the Tuesday window for cosmetic fixes after security review.", Branch: "release-1"}}, "inside-window-only", "w"},
-		{"different reason",[]mqPacketFact{
+		{"different reason", []mqPacketFact{
 			{ID: "w", Text: window, Branch: "release-1"},
 			{ID: "x", Text: "Quill migrations on release-1 are permitted outside the Tuesday window for cosmetic fixes.", Branch: "release-1"}}, "inside-window-only", "w"},
 	}

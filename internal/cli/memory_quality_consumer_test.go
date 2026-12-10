@@ -58,7 +58,7 @@ var (
 	// mention such as "cosmetic fixes after security review".
 	mqSecurityReasonRe = regexp.MustCompile(`\b(?:for|to (?:ship|apply|deploy))\s+(?:(?:the|urgent|critical|emergency)\s+)*security\s+(?:fix|fixes|patch|patches|update|updates|hotfix|hotfixes)\b`)
 	mqWordNum          = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4}
-	mqQuestion     = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
+	mqQuestion         = map[string]bool{"what": true, "who": true, "when": true, "can": true, "do": true, "does": true, "how": true,
 		"which": true, "is": true, "are": true, "where": true, "why": true, "should": true, "may": true}
 )
 
