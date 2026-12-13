@@ -16,16 +16,17 @@ import (
 )
 
 type factsStatusReport struct {
-	SchemaVersion int               `json:"schema_version"`
-	GeneratedAt   time.Time         `json:"generated_at"`
-	Repo          string            `json:"repo"`
-	BrainPath     string            `json:"brain_path"`
-	RepoHead      string            `json:"repo_head,omitempty"`
-	BrainManifest string            `json:"brain_manifest_sha256,omitempty"`
-	Branch        string            `json:"branch,omitempty"`
-	AllBranches   bool              `json:"all_branches,omitempty"`
-	FactsArmReady bool              `json:"facts_arm_ready"`
-	Totals        factsStatusCounts `json:"totals"`
+	Collection    *factstore.Collection `json:"collection,omitempty"`
+	SchemaVersion int                   `json:"schema_version"`
+	GeneratedAt   time.Time             `json:"generated_at"`
+	Repo          string                `json:"repo"`
+	BrainPath     string                `json:"brain_path"`
+	RepoHead      string                `json:"repo_head,omitempty"`
+	BrainManifest string                `json:"brain_manifest_sha256,omitempty"`
+	Branch        string                `json:"branch,omitempty"`
+	AllBranches   bool                  `json:"all_branches,omitempty"`
+	FactsArmReady bool                  `json:"facts_arm_ready"`
+	Totals        factsStatusCounts     `json:"totals"`
 	// Vitality summarizes the branch's serve receipts (vitality Phase 1);
 	// omitted in --all-branches mode, where each branch carries its own.
 	Vitality      *factsVitalitySummary `json:"vitality,omitempty"`
@@ -85,6 +86,7 @@ func factsVitalitySummaryForBranch(brainDir, branch string) (*factsVitalitySumma
 type factsStatusCounts struct {
 	Facts             int `json:"facts"`
 	Active            int `json:"active"`
+	Candidates        int `json:"candidates,omitempty"`
 	Superseded        int `json:"superseded"`
 	Retracted         int `json:"retracted"`
 	Distilled         int `json:"distilled"`
@@ -160,6 +162,14 @@ func buildFactsStatusReport(ctx context.Context, runner CommandRunner, repoDir, 
 	if err != nil {
 		return report, err
 	}
+	budget, err := factstore.ReadBudget(brainDir)
+	if err != nil {
+		return report, err
+	}
+	if budget > 0 && branch == "" {
+		_, collection := factstore.Collect(stored, budget)
+		report.Collection = &collection
+	}
 	if allBranches {
 		report.Branch = ""
 		byBranch := map[string][]factRecord{}
@@ -228,6 +238,8 @@ func factsStatusCountsForBranch(brainDir, branch string, facts []factRecord) (fa
 		}
 		counts.Facts++
 		switch fact.Status {
+		case factStatusCandidate:
+			counts.Candidates++
 		case factStatusSuperseded:
 			counts.Superseded++
 		case factStatusRetracted:
@@ -258,6 +270,7 @@ func factsStatusCountsForBranch(brainDir, branch string, facts []factRecord) (fa
 func (counts *factsStatusCounts) add(other factsStatusCounts) {
 	counts.Facts += other.Facts
 	counts.Active += other.Active
+	counts.Candidates += other.Candidates
 	counts.Superseded += other.Superseded
 	counts.Retracted += other.Retracted
 	counts.Distilled += other.Distilled
@@ -290,6 +303,9 @@ func printFactsStatus(cmd *cobra.Command, report factsStatusReport) {
 	fmt.Fprintf(cmd.OutOrStdout(), "memories status for %s\n", target)
 	fmt.Fprintf(cmd.OutOrStdout(), "brain: %s\n", report.BrainPath)
 	printFactsStatusCounts(cmd, report.Totals)
+	if c := report.Collection; c != nil {
+		fmt.Fprintf(cmd.OutOrStdout(), "agent collection=%d automatic=%d pinned=%d topics=%d\n", c.Pinned+c.Selected, c.Selected, c.Pinned, len(c.Topics))
+	}
 	if v := report.Vitality; v != nil && v.ServedTotal > 0 {
 		last := ""
 		if v.LastServedAt != nil {
@@ -315,4 +331,7 @@ func printFactsStatusCounts(cmd *cobra.Command, counts factsStatusCounts) {
 		counts.VerifiedAnchors,
 		counts.UnsignedAnchors,
 	)
+	if counts.Candidates > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "pending candidates=%d\n", counts.Candidates)
+	}
 }

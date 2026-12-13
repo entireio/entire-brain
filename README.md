@@ -275,6 +275,27 @@ Nightly releases are excluded. Tests use temporary repositories and isolated
 stores. They do not change your installed plugin or your memories.
 See [compatibility coverage](docs/memory-storage-compatibility.md) for test scope.
 
+### Keep a smaller collection for agents
+
+Preview how many memories would reach the agent collection, then choose
+whether to enable it for this repository.
+
+```sh
+entire brain memories curate
+entire brain memories curate --budget 96 --apply
+entire brain memories tree --depth 2
+entire brain memories status
+```
+
+A long session can produce many extraction chunks. With curation enabled,
+Brain shortlists two ordinary suggestions across the session pass, with
+one extra slot for a constraint. The collection selects up to 96 automatic
+memories across topics. Authored and imported memories have separate space.
+Use `entire brain memories curate --reset` to restore full reads. Existing
+records stay intact. Reset does not regenerate skipped suggestions.
+
+[Selection, recovery and trade-offs](docs/reference.md#curating-automatic-memories)
+
 ### Remember something that is not about one repository
 
 Most facts belong to a codebase. Some — a preference, a team convention, where

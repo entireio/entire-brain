@@ -266,7 +266,7 @@ func UnifiedWithOptions(deps Deps, repoDir, brainDir, branch, query string, limi
 	var active []factmerge.Record
 	if includeFacts {
 		var err error
-		all, err = factstore.Load(brainDir)
+		all, err = factstore.LoadForAgent(brainDir, strings.TrimSpace(opts.Branch))
 		if err != nil {
 			return nil, err
 		}

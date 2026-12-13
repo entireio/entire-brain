@@ -1643,7 +1643,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 			branch = distillDefaultBranch
 		}
 		factsLoadStarted := profile.start()
-		facts, factsErr := factstore.Load(status.Brain.Path)
+		facts, factsErr := factstore.LoadForAgent(status.Brain.Path, "")
 		if profile != nil {
 			factsLoadErrors := 0
 			if factsErr != nil {

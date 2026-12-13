@@ -23,6 +23,7 @@ func newFactsCommand(opts Options) *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	cmd.AddCommand(newFactsTreeCommand(opts))
+	cmd.AddCommand(newMemoriesCurateCommand(opts))
 	cmd.AddCommand(newFactsFilesCommand(opts))
 	cmd.AddCommand(newFactsImportCommand(opts))
 	cmd.AddCommand(newFactsStatusCommand(opts))
