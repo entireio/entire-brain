@@ -5,6 +5,25 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Building from source needs Go 1.27.4 or newer (was 1.27.3). Brain now builds
+  against `github.com/entireio/cli` v0.13.3, whose module requires it.
+
+### Fixed
+
+- The pattern corpus reads the result fields cli 0.13.3 writes for a current
+  Codex session. A command's exit code is stored instead of left empty, a
+  command the user declined no longer counts as failed or in `exit_fails`,
+  and a session's repository root is looked for only in the turn's working
+  directory and its parents, which settles ties the edit paths alone left
+  unresolved and finds a checkout at the filesystem root. When the candidate
+  roots disagree, the paths are stored as written rather than linked to the
+  wrong files. A Windows cwd matches its paths in any letter case, as
+  Windows does, so a cwd of `c:\Src\Repo` finds `C:\src\repo\main.go`.
+  Sessions written by an older cli keep the previous behavior. The indexer
+  version moves, so the next refresh re-indexes existing sessions.
+
 ## [0.6.0] - 2026-11-29
 
 ### Added
