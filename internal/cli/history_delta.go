@@ -1086,6 +1086,9 @@ func runRefreshDeltaStats(cmd *cobra.Command, opts Options, export bool, skipTra
 			entireBinary:        "entire",
 			scope:               exportScopeAll,
 			skipTranscriptSweep: skipTranscriptSweep,
+			// The same two unattended callers: nobody is there to ask for a
+			// retry, so the refs moving is the only reason to ask again.
+			skipKnownUnreadable: skipTranscriptSweep,
 		}
 		if err := runExport(ctx, cmd, opts, exportOpts); err != nil {
 			return historystore.ShortTermStats{}, fmt.Errorf("delta session export: %w", err)

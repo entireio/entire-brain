@@ -102,9 +102,9 @@ func warnLegacyTombstones(out io.Writer, brainDir string) {
 // anchors on push, so a pulled teammate copy or an import anchor never
 // carries one, and its sessions legitimately live outside this catalog.
 //
-// A partial catalog (branch-scoped or checkpoint-limited export, or no
-// session source at all) makes the whole pass a no-op: membership can only be
-// judged against the full catalog.
+// A partial catalog (branch-scoped or checkpoint-limited export, checkpoints
+// skipped as unreadable, or no session source at all) makes the whole pass a
+// no-op: membership can only be judged against the full catalog.
 func mirrorBrainToCheckpointCatalog(brainDir string, now time.Time) (mirrorCounts, error) {
 	return mirrorBrainToCheckpointCatalogContext(context.Background(), brainDir, now)
 }
@@ -117,6 +117,12 @@ func mirrorBrainToCheckpointCatalogContext(ctx context.Context, brainDir string,
 	}
 	catalog, ok := catalogFromManifest(manifest)
 	if !ok {
+		return counts, nil
+	}
+	// While the brain skips checkpoints it could not read, their sessions may
+	// be missing from the catalog, so it is partial like a branch-scoped one.
+	// Retry records do not count: their checkpoints were read this time.
+	if len(loadUnreadableCheckpoints(brainDir).answered()) > 0 {
 		return counts, nil
 	}
 	err = brainstore.WithBrainWriteLockContext(ctx, brainDir, func() error {
