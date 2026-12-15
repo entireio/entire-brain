@@ -50,7 +50,7 @@ const catFileBatchRetryInterval = time.Minute
 // (one export or distill over one repository), and a respawn costs one spawn
 // plus its filter probe, so the timeout only has to outlast the gaps inside a
 // burst. It is well under watch's default 5-minute interval, so a daemon
-// sleeping between passes holds no children.
+// sleeping between passes releases its children early in the sleep.
 const catFileBatchIdleTimeout = time.Minute
 
 // errCatFileBatchRetired is what a request gets from a child the idle reaper
@@ -298,10 +298,11 @@ func (p *catFileBatchProc) touch() {
 // registry slot freed rather than tombstoned: nothing failed, so the next read
 // on the key spawns at once.
 //
-// The slot is freed before the kill and wait, so a new caller can spawn the
-// replacement while this child is still being reaped. The wait itself stays
-// under p.mu, so closeCatFileBatches still returns only once every child is
-// gone.
+// The slot is freed only after the child is reaped. Freeing it first would
+// let closeCatFileBatches snapshot a registry that no longer lists a child
+// still being waited for, and return before that child is gone. A caller
+// that arrives meanwhile queues on p.mu for the kill and reap, then gets
+// errCatFileBatchRetired and moves to a fresh child.
 func (p *catFileBatchProc) reapIfIdle() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -313,8 +314,8 @@ func (p *catFileBatchProc) reapIfIdle() {
 		return
 	}
 	p.retired = true
-	forgetCatFileBatchProc(p)
 	p.shutdown()
+	forgetCatFileBatchProc(p)
 }
 
 // shutdown marks the child broken, stops its idle timer, and kills and reaps
