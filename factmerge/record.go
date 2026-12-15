@@ -69,4 +69,10 @@ type Anchor struct {
 	Transcript   string `json:"transcript,omitempty"` // brain-relative path
 	Line         int    `json:"line,omitempty"`       // turn offset in transcript
 	Verified     bool   `json:"verified,omitempty"`   // retained signed-source metadata
+	// AddedAt is when this anchor was recorded. Checkpoint linking uses it as
+	// the capture-time floor for session anchors: a record re-remembered in a
+	// later session must not link that session's earlier checkpoints, and the
+	// record's CreatedAt cannot say so. Zero on anchors written before the
+	// field existed; readers fall back to the record's CreatedAt.
+	AddedAt time.Time `json:"added_at,omitzero"`
 }

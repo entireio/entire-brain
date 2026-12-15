@@ -19,7 +19,7 @@ import (
 // check it cannot perform: "." and ".." are RFC 3986 unreserved, so PathEscape
 // leaves them untouched and
 //
-//	/api/v1/repos/../brain/facts
+//	/api/v1/brain/repos/../facts
 //
 // reaches the wire, where any dot-segment-normalizing hop collapses it to
 // /api/v1/brain/facts — a route the caller never asked for.
@@ -118,7 +118,7 @@ func TestFactsFeedLandsOnTheIntendedPath(t *testing.T) {
 	if _, err := h.FactsFeedPage(context.Background(), repoID, "tok/1", 25); err != nil {
 		t.Fatalf("FactsFeedPage: %v", err)
 	}
-	assertSegmentPath(t, gotPath, "/api/v1/repos/"+repoID+"/brain/facts")
+	assertSegmentPath(t, gotPath, "/api/v1/brain/repos/"+repoID+"/facts")
 	if gotQuery != "pageSize=25&pageToken=tok%2F1" {
 		t.Errorf("query = %q, want the paging escaped into the query", gotQuery)
 	}
@@ -135,7 +135,7 @@ func TestUpsertLandsOnTheIntendedPath(t *testing.T) {
 	if _, err := h.UpsertFacts(context.Background(), repoID, []byte("{}\n")); err != nil {
 		t.Fatalf("UpsertFacts: %v", err)
 	}
-	assertSegmentPath(t, gotPath, "/api/v1/repos/"+repoID+"/brain/facts")
+	assertSegmentPath(t, gotPath, "/api/v1/brain/repos/"+repoID+"/facts")
 	if gotQuery != "" {
 		t.Errorf("query = %q, want empty", gotQuery)
 	}
@@ -143,12 +143,13 @@ func TestUpsertLandsOnTheIntendedPath(t *testing.T) {
 
 // TestFactsyncRepoIDCannotReachAnotherRoute is the end-to-end consequence, served by
 // a real http.ServeMux — which performs the dot-segment cleanup a bare handler does
-// not. Without the segment rule, repo id ".." lands on the sibling /api/v1/brain/
-// route with the member's bearer token attached; with it, nothing is sent at all.
+// not. Without the segment rule, repo id ".." lands outside the repos prefix on
+// the /api/v1/brain/ surface with the member's bearer token attached; with it,
+// nothing is sent at all.
 func TestFactsyncRepoIDCannotReachAnotherRoute(t *testing.T) {
 	reached := make(chan string, 8)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/repos/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/brain/repos/", func(w http.ResponseWriter, r *http.Request) {
 		reached <- "repos:" + r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"items":[]}`)

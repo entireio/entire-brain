@@ -705,6 +705,54 @@ Cloning a repository you don't have locally yet? `entire brain add <repo-url>`
 clones it, fetches its Entire checkpoint history, and runs this same build in
 one step; afterward explore the clone with `entire brain dash` or `search`.
 
+### Curating automatic memories
+
+```sh
+entire brain memories curate --budget 64 --json     # preview only
+entire brain memories curate --budget 64 --apply   # save the repository policy
+entire brain memories tree --depth 2                # inspect the current topics
+entire brain memories status --json                 # collection and store counts
+entire brain memories curate --reset                # return to full reads
+```
+
+The budget defaults to 96 or the saved value. A preview counts retained
+rows, active rows, pinned memories and selected automatic memories separately.
+The budget applies to automatic memories in the agent collection. Explicitly
+authored and imported records stay outside it. Global memories still follow
+their own settings. The setting contains a number, with no copies of private
+text. Preview, apply and reset leave stored records and citations intact.
+
+**New memories.** The extractor skips standalone activity reports such as
+“All 23 tests passed” before counting the six suggestions allowed per chunk.
+This rule also applies without curation. A result that explains a failure or
+gives a condition can still qualify. Manual writes bypass extraction.
+
+With curation enabled, each pass over a session compares suggestions across
+the chunks processed in that pass. Two slots compete on quality and topic
+coverage, limited by the configured budget. A third slot can retain a
+constraint or exception. Matching records still gain source citations.
+The policy does not invalidate the extraction cache or make extra model
+calls. An incremental pass over newly appended chunks has its own shortlist.
+The budget does not limit total disk usage.
+
+**What agents see.** Brief, ordinary recall, the facts in unified search,
+memory hooks and the default tree draw from the collection. Selection
+uses the recorded kind, rationale and exception cues, code locations,
+verified sources, and evidence from distinct sessions. Topics take turns
+within a score band. Newer timestamps and stable IDs break ties. Identical
+text under multiple labels can share a slot within one branch. This is
+heuristic selection. It cannot prove two paraphrases equivalent or resolve
+a disputed rule. Check original sources before relying on a consequential
+decision.
+
+**Recovering detail.** Use an explicit branch or topic filter to narrow a
+search. Evidence recall and time-filtered evaluations can inspect the retained
+store. `recall --all` also includes retired records, so check their status.
+Reset restores the uncurated view of stored memories. It cannot reconstruct
+unselected proposals from future distillations. If the original transcript
+is still available, a deliberate re-extraction can revisit it and may cost
+model usage. Review `distill --dry-run` before doing so.
+
 ### 4. Distill durable facts
 
 Distillation is the egress-gated agent step that turns captured sessions into

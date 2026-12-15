@@ -101,9 +101,16 @@ func renderDistillPrompt(taxonomy factstore.Taxonomy) (string, error) {
 // stamped origin=distilled, status=active. Ids are content-derived, so the same
 // statement from the same chunk is idempotent across reruns.
 func distilledFactsFromOutput(output string, taxonomy factstore.Taxonomy, anchor factAnchor, branch string, now time.Time) ([]factRecord, []string) {
+	return parseDistilledFacts(output, taxonomy, anchor, branch, now, nil)
+}
+
+// A forced rebuild must not erase an existing ID merely because it would
+// be omitted by the admission rule for a brand new observation.
+func parseDistilledFacts(output string, taxonomy factstore.Taxonomy, anchor factAnchor, branch string, now time.Time, regenerated map[string]bool) ([]factRecord, []string) {
 	var records []factRecord
 	var warnings []string
 	capped := false
+	skipped := 0
 	sawContent := false
 	for _, raw := range strings.Split(output, "\n") {
 		line := strings.TrimRight(raw, "\r")
@@ -142,6 +149,16 @@ func distilledFactsFromOutput(output string, taxonomy factstore.Taxonomy, anchor
 			warnings = append(warnings, "dropped fact with no valid taxonomy path: "+distillUntrustedExcerpt(text))
 			continue
 		}
+		// Filter before the chunk limit, otherwise six progress reports can
+		// crowd out the one decision that follows. Authored writes do not
+		// use the distiller.
+		if factstore.ActivityOnly(text) {
+			if regenerated != nil {
+				regenerated[factRecordID(text, paths)] = true
+			}
+			skipped++
+			continue
+		}
 		if len(records) >= factstore.MaxPerChunk {
 			capped = true
 			continue
@@ -176,6 +193,9 @@ func distilledFactsFromOutput(output string, taxonomy factstore.Taxonomy, anchor
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		})
+	}
+	if skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("ignored %d activity-only memory suggestions", skipped))
 	}
 	if capped {
 		warnings = append(warnings, fmt.Sprintf("chunk produced more than %d facts; extra lines dropped", factstore.MaxPerChunk))
