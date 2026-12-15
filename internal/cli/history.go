@@ -1679,21 +1679,40 @@ func historyRecordBranchForPath(path string, branchByPath map[string]string) str
 // hundreds of megabytes of JSON. It is gzip-compressed on disk to bound the
 // footprint (the record text compresses heavily).
 func loadHistoryScanCache(outputDir string) historyScanCache {
+	return readHistoryScanCache(outputDir, false)
+}
+
+// loadHistoryScanCacheMetadata is loadHistoryScanCache without each file's
+// records, for callers that only compare file identity or read failures.
+func loadHistoryScanCacheMetadata(outputDir string) historyScanCache {
+	return readHistoryScanCache(outputDir, true)
+}
+
+func readHistoryScanCache(outputDir string, skipRecords bool) historyScanCache {
 	empty := historyScanCache{Version: historyScanCacheVersion, Files: map[string]historyScanCacheEntry{}}
-	data, err := clibase.SafeReadFile(filepath.Join(outputDir, filepath.FromSlash(historyScanCachePath)), clibase.SemanticSnapshotMaxBytes())
+	maxBytes := clibase.SemanticSnapshotMaxBytes()
+	f, err := clibase.SafeOpenRegularFile(filepath.Join(outputDir, filepath.FromSlash(historyScanCachePath)))
 	if err != nil {
 		return empty
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || info.Size() > maxBytes {
+		return empty
+	}
+	compressed := &scanCacheCountingReader{r: io.LimitReader(f, maxBytes+1)}
+	gz, err := gzip.NewReader(compressed)
 	if err != nil {
 		return empty
 	}
 	defer gz.Close()
 	// Bound the decompressed stream so a gzip bomb cannot exhaust memory; an
 	// over-cap or truncated stream simply rebuilds the cache from scratch.
-	limited := io.LimitReader(gz, clibase.SemanticSnapshotMaxBytes())
-	var cache historyScanCache
-	if err := json.NewDecoder(limited).Decode(&cache); err != nil {
+	cache, err := decodeHistoryScanCache(io.LimitReader(gz, maxBytes), skipRecords)
+	if err != nil {
+		return empty
+	}
+	// A file that grew past the bound is refused even when its JSON ended early.
+	if _, err := io.Copy(io.Discard, compressed); err != nil || compressed.n > maxBytes {
 		return empty
 	}
 	if cache.Version == historyScanCacheWireVersion && cache.ExtractorVersion == historyScanCacheVersion {
@@ -1703,6 +1722,99 @@ func loadHistoryScanCache(outputDir string) historyScanCache {
 		return empty
 	}
 	return cache
+}
+
+type scanCacheCountingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *scanCacheCountingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// decodeHistoryScanCache decodes the first JSON value of r the way
+// json.Decoder.Decode does, but one files entry at a time, so a large cache
+// is never buffered whole.
+func decodeHistoryScanCache(r io.Reader, skipRecords bool) (historyScanCache, error) {
+	var cache historyScanCache
+	dec := json.NewDecoder(r)
+	tok, err := dec.Token()
+	if err != nil {
+		return historyScanCache{}, err
+	}
+	switch tok {
+	case nil:
+		return cache, nil
+	case json.Delim('{'):
+	default:
+		return historyScanCache{}, errors.New("history scan cache is not a JSON object")
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return historyScanCache{}, err
+		}
+		key, _ := keyTok.(string)
+		switch {
+		case strings.EqualFold(key, "files"):
+			err = decodeHistoryScanCacheFiles(dec, &cache.Files, skipRecords)
+		case strings.EqualFold(key, "failures"):
+			err = dec.Decode(&cache.Failures)
+		case strings.EqualFold(key, "version"):
+			err = dec.Decode(&cache.Version)
+		case strings.EqualFold(key, "extractor_version"):
+			err = dec.Decode(&cache.ExtractorVersion)
+		default:
+			var skip json.RawMessage
+			err = dec.Decode(&skip)
+		}
+		if err != nil {
+			return historyScanCache{}, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return historyScanCache{}, err
+	}
+	return cache, nil
+}
+
+func decodeHistoryScanCacheFiles(dec *json.Decoder, files *map[string]historyScanCacheEntry, skipRecords bool) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		*files = nil
+		return nil
+	}
+	if tok != json.Delim('{') {
+		return errors.New("history scan cache files is not a JSON object")
+	}
+	if *files == nil {
+		*files = map[string]historyScanCacheEntry{}
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		rel, _ := keyTok.(string)
+		// Records are decoded even when dropped, so a malformed entry still
+		// rejects the whole cache exactly as the full load does.
+		var entry historyScanCacheEntry
+		if err := dec.Decode(&entry); err != nil {
+			return err
+		}
+		if skipRecords {
+			entry.Records = nil
+		}
+		(*files)[rel] = entry
+	}
+	_, err = dec.Token()
+	return err
 }
 
 // saveHistoryScanCache persists the per-file scan cache. Failures are
