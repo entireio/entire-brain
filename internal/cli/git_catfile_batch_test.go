@@ -361,7 +361,9 @@ func TestCatFileBatchIdleChildIsReapedAndRespawns(t *testing.T) {
 func TestCatFileBatchIdleTimerReapsTheChild(t *testing.T) {
 	dir := newBatchTestRepo(t, "timer\n")
 	ctx := context.Background()
-	p, err := spawnCatFileBatch(ctx, catFileBatchKey{gitDir: dir, localOnly: true}, 50*time.Millisecond)
+	// Spawned with no reaper so setup time cannot retire the child; the short
+	// timer is armed only once the child has served a request.
+	p, err := spawnCatFileBatch(ctx, catFileBatchKey{gitDir: dir, localOnly: true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +375,10 @@ func TestCatFileBatchIdleTimerReapsTheChild(t *testing.T) {
 	if body, _, err := p.request(ctx, batchTestSpec, true); err != nil || string(body) != "timer\n" {
 		t.Fatalf("request: %q %v", body, err)
 	}
+	p.mu.Lock()
+	p.idleTimeout = 50 * time.Millisecond
+	p.touch()
+	p.mu.Unlock()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		retired, exited := p.reapedForTest()
@@ -421,5 +427,28 @@ func TestCatFileBatchRequestRetriesAReapedChild(t *testing.T) {
 	}
 	if fresh := registeredCatFileBatchProc(key); fresh == nil || fresh == p {
 		t.Fatal("the retry must run on a fresh child, not the reaped one")
+	}
+}
+
+// A zero idle timeout means no reaper, and the callback honours that on its
+// own rather than relying on the timer never being armed.
+func TestCatFileBatchZeroIdleTimeoutIsNeverReaped(t *testing.T) {
+	dir := newBatchTestRepo(t, "kept\n")
+	ctx := context.Background()
+	p, err := spawnCatFileBatch(ctx, catFileBatchKey{gitDir: dir, localOnly: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		p.mu.Lock()
+		p.shutdown()
+		p.mu.Unlock()
+	})
+	p.reapIfIdle()
+	if retired, exited := p.reapedForTest(); retired || exited {
+		t.Fatalf("a child with no idle timeout was reaped (retired=%v exited=%v)", retired, exited)
+	}
+	if body, _, err := p.request(ctx, batchTestSpec, true); err != nil || string(body) != "kept\n" {
+		t.Fatalf("request after a no-op reap: %q %v", body, err)
 	}
 }

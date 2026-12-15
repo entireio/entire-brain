@@ -59,6 +59,12 @@ const catFileBatchIdleTimeout = time.Minute
 // sending the caller to the per-exec path.
 var errCatFileBatchRetired = errors.New("git cat-file batch: child was reaped while idle")
 
+// catFileBatchRetiredAttempts bounds how many children one request tries when
+// each turns out to have been reaped. Every retirement needs a full idle
+// timeout, so a second one in a row is already unlikely; the bound only keeps
+// the loop visibly finite.
+const catFileBatchRetiredAttempts = 3
+
 // errGitObjectMissing is git's definitive "object not found" answer. It is
 // a real result, not an infrastructure failure: callers must NOT retry it on
 // the per-exec path, which would answer the same thing one spawn later.
@@ -291,10 +297,15 @@ func (p *catFileBatchProc) touch() {
 // within idleTimeout is left running. An idle one is shut down and its
 // registry slot freed rather than tombstoned: nothing failed, so the next read
 // on the key spawns at once.
+//
+// The slot is freed before the kill and wait, so a new caller can spawn the
+// replacement while this child is still being reaped. The wait itself stays
+// under p.mu, so closeCatFileBatches still returns only once every child is
+// gone.
 func (p *catFileBatchProc) reapIfIdle() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.broken {
+	if p.broken || p.idleTimeout <= 0 || p.idle == nil {
 		return
 	}
 	if idle := time.Since(p.lastUsed); idle < p.idleTimeout {
@@ -302,8 +313,8 @@ func (p *catFileBatchProc) reapIfIdle() {
 		return
 	}
 	p.retired = true
-	p.shutdown()
 	forgetCatFileBatchProc(p)
+	p.shutdown()
 }
 
 // shutdown marks the child broken, stops its idle timer, and kills and reaps
@@ -423,22 +434,20 @@ func (p *catFileBatchProc) request(ctx context.Context, spec string, withBody bo
 
 func catFileBatchRequest(ctx context.Context, gitDir, spec string, localOnly, check bool) ([]byte, string, error) {
 	key := catFileBatchKey{gitDir: gitDir, localOnly: localOnly, check: check}
-	p, err := catFileBatchProcFor(ctx, key)
-	if err != nil {
-		return nil, "", err
+	for attempt := 1; ; attempt++ {
+		p, err := catFileBatchProcFor(ctx, key)
+		if err != nil {
+			return nil, "", err
+		}
+		body, objType, err := p.request(ctx, spec, !check)
+		if !errors.Is(err, errCatFileBatchRetired) || attempt == catFileBatchRetiredAttempts {
+			return body, objType, err
+		}
+		// The reaper shut this child down between the lookup and the request.
+		// Free its slot in case the reaper could not (it fired before the
+		// spawn was published), then ask again on a fresh child.
+		forgetCatFileBatchProc(p)
 	}
-	body, objType, err := p.request(ctx, spec, !check)
-	if !errors.Is(err, errCatFileBatchRetired) {
-		return body, objType, err
-	}
-	// The reaper shut this child down between the lookup and the request.
-	// Free its slot in case the reaper could not (it fired before the spawn
-	// was published), then ask once more on a fresh child.
-	forgetCatFileBatchProc(p)
-	if p, err = catFileBatchProcFor(ctx, key); err != nil {
-		return nil, "", err
-	}
-	return p.request(ctx, spec, !check)
 }
 
 // catFileBatchRead reads one object's content: `git cat-file -p <spec>`, batched.
