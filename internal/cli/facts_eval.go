@@ -21,7 +21,6 @@ import (
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
-	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"github.com/spf13/cobra"
 )
@@ -1029,7 +1028,7 @@ func runFactsEvalWithOptions(ctx context.Context, opts Options, brainDir, repoDi
 		return nil, err
 	}
 	results := make([]evalTaskResult, 0, len(tasks))
-	factsByBranch := map[string][]factRecord{} // load each branch's facts once per run
+	corpus := &evalCorpusLoader{brainDir: brainDir}
 	for _, task := range tasks {
 		branch := task.Branch
 		if branch == "" {
@@ -1041,15 +1040,10 @@ func runFactsEvalWithOptions(ctx context.Context, opts Options, brainDir, repoDi
 		}
 		var facts []factRecord
 		if retriever == evalRetrieverFacts || retriever == evalRetrieverQuery {
-			var ok bool
-			facts, ok = factsByBranch[branch]
-			if !ok {
-				loaded, err := factstore.Load(brainDir)
-				if err != nil {
-					return nil, err
-				}
-				facts = loaded
-				factsByBranch[branch] = facts
+			var err error
+			facts, err = corpus.forBranch(branch)
+			if err != nil {
+				return nil, err
 			}
 		}
 		taskStarted := time.Now()
