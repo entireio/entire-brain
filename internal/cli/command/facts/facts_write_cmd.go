@@ -2,9 +2,11 @@ package facts
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/command/webhook"
@@ -41,7 +43,7 @@ func NewRemember(cfg Config) *cobra.Command {
 	cmd.Flags().StringVar(&rememberOpts.Path, "path", "", "Taxonomy path(s), comma-separated, at most 2. Each is "+factmerge.PathRule+", e.g. preferences.coding.style. If omitted, the agent classifies the memory")
 	cmd.Flags().StringVar(&rememberOpts.Kind, "kind", "", "Memory kind: decision|invariant|gotcha|preference|convention. If omitted, it is inferred")
 	cmd.Flags().StringVar(&rememberOpts.Branch, "branch", "", "Branch to store the memory on (default: current branch)")
-	cmd.Flags().StringVar(&rememberOpts.Session, "session", "", "Session id the memory was authored in (default: $"+RememberSessionEnv+"); agent and hook callers pass it so the memory carries session provenance")
+	cmd.Flags().StringVar(&rememberOpts.Session, "session", "", "Session id the memory was authored in (default: $"+RememberSessionEnv+"); otherwise uses the host caller-session resolver")
 	cmd.Flags().StringVar(&rememberOpts.Agent, "agent", "auto", "Agent used to classify when --path is omitted: auto, codex, claude-code, ollama, command, or none")
 	cmd.Flags().StringVar(&rememberOpts.Model, "model", "", "Model for codex/claude-code/ollama classification")
 	cmd.Flags().StringArrayVar(&rememberOpts.AgentCommand, "agent-command", nil, "Agent command argv for --agent command")
@@ -62,6 +64,36 @@ func rememberSessionID(rememberOpts RememberCommandOptions) string {
 		return session
 	}
 	return strings.TrimSpace(os.Getenv(RememberSessionEnv))
+}
+
+// resolveRememberSession reuses the host's caller identity. Worktree recency
+// is useful for display, but cannot establish who authored a memory.
+func resolveRememberSession(ctx context.Context, opts base.Options, repoDir string, rememberOpts RememberCommandOptions) string {
+	if session := rememberSessionID(rememberOpts); session != "" {
+		return session
+	}
+	if opts.Runner == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	data, _, err := opts.Runner.Run(ctx, repoDir, base.HostEntireBinary, "session", "current", "--json")
+	if err != nil {
+		return ""
+	}
+	var result struct {
+		SessionID  string `json:"session_id"`
+		Resolution string `json:"resolution"`
+	}
+	if json.Unmarshal(data, &result) != nil {
+		return ""
+	}
+	switch result.Resolution {
+	case "caller-env", "ancestry":
+		return strings.TrimSpace(result.SessionID)
+	default:
+		return ""
+	}
 }
 
 // rememberAnchorCommit resolves the commit an authored fact should cite.
@@ -179,7 +211,10 @@ func RunRemember(ctx context.Context, cmd *cobra.Command, cfg Config, rememberOp
 	// repo-scoped — stamping it on a record in the cross-repo store leaks one
 	// repository's session into every repository's recall.
 	if !global {
-		anchor.SessionID = rememberSessionID(rememberOpts)
+		anchor.SessionID = resolveRememberSession(ctx, cfg.Options, repoDir, rememberOpts)
+		if anchor.SessionID != "" {
+			anchor.AddedAt = now
+		}
 		if commit, ok := rememberAnchorCommit(ctx, cfg.Options, repoDir, branch, strings.TrimSpace(rememberOpts.Branch) != ""); ok {
 			anchor.Commit = commit
 		}

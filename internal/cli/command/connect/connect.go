@@ -214,7 +214,7 @@ func Establish(ctx context.Context, cfg Config, stderr io.Writer, argRepoID, arg
 
 // normalizeHostedBinding validates the target and strips a quoted /api/v1
 // suffix. Cell URLs are commonly quoted with that prefix (repo view's apiUrl,
-// docs examples), but the factsync client appends /api/v1/repos/... itself —
+// docs examples), but the factsync client appends /api/v1/brain/repos/... itself —
 // storing the suffix would 404 every sync. OptedOut is false: a fresh binding
 // is an opt-in.
 func normalizeHostedBinding(repoID, apiURL string) (brainstore.HostedRepoBinding, error) {

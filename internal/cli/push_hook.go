@@ -35,25 +35,46 @@ const (
 // path, baked in because git hooks run with the user's PATH: a managed plugin
 // install is not on it, and only the `entire` child re-prepends the managed
 // dir — a dependency this hook deliberately avoids. The notify runs
-// backgrounded with stdin/stdout/stderr detached so it can never consume the
-// pre-push ref list, slow the push, or fail it.
+// backgrounded with stdin/stdout/stderr detached so it can never slow the
+// push or fail it.
+//
+// The hook captures git's pre-push ref list (<local-ref> <local-sha>
+// <remote-ref> <remote-sha> per line), runs the chained hook FIRST on the
+// unchanged list — a push it rejects never happened, so notify must not fire —
+// and only then notifies with the local SHAs (--pushed) and the remote URL
+// (--remote), so facts anchored to the commits this push delivers upload in
+// the same beat (COR-2435). A push the REMOTE later rejects (non-fast-forward)
+// can still upload early: pre-push cannot see the transfer result, so that
+// residue is accepted best-effort — the commits usually land on the next push.
 func pushHookContent(selfPath string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(pushHookMarker + "\n")
 	b.WriteString("# Tells the local entire-brain plugin that a push is transferring this\n")
 	b.WriteString("# repo's commits, so it uploads its fact store (detached, best-effort).\n")
-	fmt.Fprintf(&b, "if [ -x %s ]; then\n", shellSingleQuote(selfPath))
-	fmt.Fprintf(&b, "  %s memory notify --event push </dev/null >/dev/null 2>&1 &\n", shellSingleQuote(selfPath))
-	b.WriteString("fi\n")
-	// The chain line is unconditional: [ -x ] makes it a no-op when no backup
-	// exists, and one content variant means install never has to re-derive
-	// whether a hook was chained. $0-relative, so a copy the host CLI moves
-	// aside stops chaining instead of double-running the host's hook.
-	b.WriteString("# Chain: run the pre-existing hook with the original stdin and arguments;\n")
-	b.WriteString("# its exit code decides the push, exactly as before.\n")
+	b.WriteString("refs=$(cat)\n")
+	// Chain first: the pre-existing hook sees the captured ref list and the
+	// original arguments, and its rejection still decides the push. $0-relative,
+	// so a copy the host CLI moves aside stops chaining instead of
+	// double-running the host's hook. A pipeline cannot exec-replace the
+	// shell, so the exit code propagates explicitly.
+	b.WriteString("# Chain: run the pre-existing hook with the captured ref list and the\n")
+	b.WriteString("# original arguments; its exit code still decides the push.\n")
 	fmt.Fprintf(&b, "backup=\"$0%s\"\n", pushHookBackupSuffix)
-	b.WriteString("if [ -x \"$backup\" ]; then exec \"$backup\" \"$@\"; fi\n")
+	b.WriteString("if [ -x \"$backup\" ]; then\n")
+	b.WriteString("  if [ -n \"$refs\" ]; then\n")
+	b.WriteString("    printf '%s\\n' \"$refs\" | \"$backup\" \"$@\" || exit $?\n")
+	b.WriteString("  else\n")
+	b.WriteString("    \"$backup\" \"$@\" </dev/null || exit $?\n")
+	b.WriteString("  fi\n")
+	b.WriteString("fi\n")
+	fmt.Fprintf(&b, "if [ -x %s ]; then\n", shellSingleQuote(selfPath))
+	// Zero SHAs are ref deletions: nothing new reaches the remote for them.
+	// $2 is the remote URL (githooks: pre-push gets <name> <url>).
+	b.WriteString("  pushed=$(printf '%s\\n' \"$refs\" | awk 'NF >= 2 && $2 !~ /^0+$/ { printf \"%s%s\", sep, $2; sep=\",\" }')\n")
+	fmt.Fprintf(&b, "  %s memory notify --event push --pushed \"$pushed\" --remote \"$2\" </dev/null >/dev/null 2>&1 &\n", shellSingleQuote(selfPath))
+	b.WriteString("fi\n")
+	b.WriteString("exit 0\n")
 	return b.String()
 }
 

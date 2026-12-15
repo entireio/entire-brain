@@ -1643,7 +1643,7 @@ func runBrainBrief(ctx context.Context, cmd *cobra.Command, opts Options, briefO
 			branch = distillDefaultBranch
 		}
 		factsLoadStarted := profile.start()
-		facts, factsErr := factstore.Load(status.Brain.Path)
+		facts, factsErr := factstore.LoadForAgent(status.Brain.Path, "")
 		if profile != nil {
 			factsLoadErrors := 0
 			if factsErr != nil {
@@ -4597,6 +4597,9 @@ func buildBrainStatusReportWithAvailability(ctx context.Context, opts Options, t
 		report.Sources.Docs = manifest.Sources.Docs != nil
 	}
 	hosted, hostedWarning := buildHostedStatus(storage.BrainDir, opts.Now().UTC())
+	if hosted.RepoState == hostedStateConnected {
+		hosted.HeldPending = countHeldMemories(ctx, opts.Runner, repoDir, storage.BrainDir, hosted.BaseURL, hosted.RepoID)
+	}
 	report.Hosted = hosted
 	if hostedWarning != "" {
 		report.Warnings = append(report.Warnings, hostedWarning)

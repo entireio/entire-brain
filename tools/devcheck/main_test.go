@@ -45,6 +45,11 @@ func TestRemoteFactPaginationAndBranch(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("User-Agent") != "entire-release-smoke/1" {
 			t.Error("missing request headers")
 		}
+		// The smoke check must read the flat gateway path the client uses
+		// (COR-2401), not the draining legacy alias.
+		if r.URL.Path != "/brain/repos/repo/facts" {
+			t.Errorf("path = %q, want /brain/repos/repo/facts", r.URL.Path)
+		}
 		if r.URL.Query().Get("pageToken") == "" {
 			fmt.Fprint(w, `{"items":[{"record":{"branch":"other","text":"needle"}}],"nextPageToken":"page 2"}`)
 		} else {

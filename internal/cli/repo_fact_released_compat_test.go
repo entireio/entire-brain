@@ -48,6 +48,10 @@ func newReleasedMemoryFixture(t *testing.T) *releasedMemoryFixture {
 	f.run("git", "-c", "user.name=Compatibility Test", "-c", "user.email=compat@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture")
 	f.run("git", "remote", "add", "origin", "https://github.com/entireio/memory-store-compat-fixture.git")
 	f.run("git", "branch", "feature")
+	// The fixture commit counts as pushed: upload containment (COR-2435) holds
+	// memories whose anchor commit no origin remote-tracking ref contains, and
+	// every remember in these tests anchors this HEAD.
+	f.run("git", "update-ref", "refs/remotes/origin/main", "HEAD")
 	return f
 }
 

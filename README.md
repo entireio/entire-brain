@@ -213,8 +213,29 @@ one, pass it yourself: `--path constraints.retry.policy`, shaped
 `project`, `workflow`. Segments use lowercase letters, digits and `_`; a hyphen
 is rejected.
 
-`verify` reports hand-written facts as `unverifiable-here` — they have no source
-anchor in the repository. Expected, not a failure.
+`remember` uses `--session`, then `ENTIRE_BRAIN_SESSION_ID`, then Entire's
+caller-session resolver. It accepts only caller identity, not the most recent
+session in a worktree. Manual notes without a captured session remain valid.
+
+Before hosted sync, Brain links authored memories to checkpoints by capture
+time: when a recorded session has a captured checkpoint at or after the
+`remember` call that added that session, the checkpoint is added as a source
+anchor, without replacing existing anchors. Later sync uploads the added links, even when the
+memory was uploaded before checkpoint capture. The anchor can name a later
+checkpoint of the same session; every checkpoint carries the session's full
+transcript, so the creation conversation stays retrievable. The rule reads no
+transcripts, so script wrappers and subagent shells link the same way.
+
+A memory stays pending while its session has no qualifying captured
+checkpoint. `memories sync` reports the pending count, which can include
+teammates' memories captured on another machine; background syncs link
+without printing it, and they skip the checkpoint scan entirely while the
+checkpoint refs and the pending set are unchanged. Brain never infers origin
+from the upload trigger, worktree recency, or an earlier checkpoint.
+Historical memories without session links need separate provenance repair.
+
+`verify` can report manually entered memories as `unverifiable-here` when their
+source is unavailable.
 
 Memory access uses one repository API and one `facts/store.json` file (schema 3).
 Memories are visible across branches. Migration combines copies with the same ID
@@ -253,6 +274,27 @@ The script builds pinned stable releases v0.2.0, v0.3.0, v0.4.0, and v0.5.0.
 Nightly releases are excluded. Tests use temporary repositories and isolated
 stores. They do not change your installed plugin or your memories.
 See [compatibility coverage](docs/memory-storage-compatibility.md) for test scope.
+
+### Keep a smaller collection for agents
+
+Preview how many memories would reach the agent collection, then choose
+whether to enable it for this repository.
+
+```sh
+entire brain memories curate
+entire brain memories curate --budget 96 --apply
+entire brain memories tree --depth 2
+entire brain memories status
+```
+
+A long session can produce many extraction chunks. With curation enabled,
+Brain shortlists two ordinary suggestions across the session pass, with
+one extra slot for a constraint. The collection selects up to 96 automatic
+memories across topics. Authored and imported memories have separate space.
+Use `entire brain memories curate --reset` to restore full reads. Existing
+records stay intact. Reset does not regenerate skipped suggestions.
+
+[Selection, recovery and trade-offs](docs/reference.md#curating-automatic-memories)
 
 ### Remember something that is not about one repository
 

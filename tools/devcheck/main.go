@@ -161,7 +161,7 @@ func remoteFact(api, repo, branch, needle string) error {
 		if page != "" {
 			query.Set("pageToken", page)
 		}
-		request, err := http.NewRequest(http.MethodGet, strings.TrimRight(api, "/")+"/repos/"+url.PathEscape(repo)+"/brain/facts?"+query.Encode(), nil)
+		request, err := http.NewRequest(http.MethodGet, strings.TrimRight(api, "/")+"/brain/repos/"+url.PathEscape(repo)+"/facts?"+query.Encode(), nil)
 		if err != nil {
 			return err
 		}

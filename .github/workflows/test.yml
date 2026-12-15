@@ -22,7 +22,8 @@ jobs:
   memory-storage-compatibility:
     strategy:
       matrix:
-        runner: [depot-ubuntu-24.04-4, depot-macos-26]
+        # macOS stays GitHub-hosted; see the test job's matrix note.
+        runner: [depot-ubuntu-24.04-4, macos-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -102,8 +103,11 @@ jobs:
         include:
           - os: ubuntu-latest
             runner: depot-ubuntu-24.04-8
+          # GitHub-hosted on purpose (same call entire-graph made): Depot's
+          # small depot-macos-26 pool ran out of capacity on 2026-12-01 and
+          # held required checks hostage for hours.
           - os: macos-latest
-            runner: depot-macos-26
+            runner: macos-latest
     # Preserve the required check names on main.
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}

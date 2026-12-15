@@ -132,6 +132,15 @@ func NewRecall(cfg Config) *cobra.Command {
 				}
 				allFacts = filtered
 			}
+			// Historical replays must never choose today's representatives before
+			// removing future or excluded sessions. Explicit filters are a way to
+			// drill into retained evidence outside the agent collection.
+			if !includeAll && eligibleBefore == "" && sessionDatesPath == "" && len(excludeSessionIDs) == 0 && kind == "" && locus == "" && scope == "" {
+				allFacts, err = factstore.ForAgent(brainDir, allFacts)
+				if err != nil {
+					return err
+				}
+			}
 			// Facts that are not about this repository — preferences, team
 			// conventions, environment details — merge in here, so something
 			// recorded once applies everywhere. They go through every filter

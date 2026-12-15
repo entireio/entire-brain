@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
 
@@ -263,5 +265,41 @@ func TestStatusHostedCorruptBindingFallsBackWithWarning(t *testing.T) {
 	}
 	if strings.Contains(out, "auto-connect") {
 		t.Fatalf("unreadable binding must not promise auto-connect:\n%s", out)
+	}
+}
+
+// A connected repo with memories whose anchor commit is not pushed reports
+// them, so a never-pushed branch's memories are visible instead of silently
+// local (COR-2435). The fixture runner cannot confirm any commit as pushed,
+// so the commit-anchored fact counts as held.
+func TestStatusHostedReportsHeldMemories(t *testing.T) {
+	opts, repoDir, brainDir := hostedStatusFixture(t)
+	if err := brainstore.WriteHostedRepoBinding(brainDir, brainstore.HostedRepoBinding{RepoID: "repo1", BaseURL: "https://cell.api.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	held := hostedSyncAnchoredFact("status fact on an unpushed commit", now,
+		factmerge.Anchor{SessionID: "s", Commit: "630041bf5b7670001df6eaedced9fb99247e6782"})
+	free := hostedSyncTestFact("status fact without a commit anchor", now)
+	uploaded := hostedSyncAnchoredFact("already-hosted fact on a pruned branch", now,
+		factmerge.Anchor{SessionID: "s2", Commit: "d2a89cd67f6d23b0a84830e5985944a4ee585d41"})
+	if err := factstore.Write(brainDir, []factRecord{held, free, uploaded}); err != nil {
+		t.Fatal(err)
+	}
+	// The uploaded record has a receipt: the server has it, so status must not
+	// count it as waiting on a push — and must not spend git calls on it. The
+	// push pipeline and this counter share the same definition of "pending".
+	plantPullReceipts(context.Background(), repoStorage{BrainDir: brainDir}, "https://cell.api.example.com", "repo1", []factRecord{uploaded})
+
+	report, err := buildAvailableBrainStatusReport(context.Background(), opts, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := report.Hosted
+	if h == nil || h.HeldPending != 1 {
+		t.Fatalf("hosted status must count only unreceipted held memories, got %+v", h)
+	}
+	if line := hostedStatusLine(h); !strings.Contains(line, "1 memory(ies) held back") {
+		t.Fatalf("status line must report the hold, got %q", line)
 	}
 }
