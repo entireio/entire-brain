@@ -1032,6 +1032,14 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	if err != nil {
 		return nil, err
 	}
+	budget, err := factstore.ReadBudget(brainDir)
+	if err != nil {
+		return nil, err
+	}
+	// Snapshot the policy once. Enabling it must not invalidate the session
+	// cache and dispatch a second extraction of the entire history.
+	known := map[string]bool{}
+	skippedSuggestions := 0
 	prompt, err := renderDistillPrompt(taxonomy)
 	if err != nil {
 		return nil, err
@@ -1333,6 +1341,13 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	}
 
 	resumeOnly = false
+	if budget > 0 {
+		ensureStore()
+		for _, r := range storeFacts {
+			known[r.ID] = true
+
+		}
+	}
 
 	// Session pipeline: a producer goroutine prepares sessions ahead —
 	// transcript read, preprocessing, fingerprint/cache check, chunking — and
@@ -1416,6 +1431,31 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			continue
 		}
 
+		// Shortlist two ordinary records plus a constraint across the session.
+		// An existing ID still gains its new source immediately. A pending choice
+		// is never cached as complete before its record has been staged.
+		var pending []factRecord
+		stage := func(records []factRecord) {
+			if len(records) == 0 {
+				return
+			}
+			factsFound += len(records)
+			// Stage, don't adjudicate: candidates are persisted with
+			// factStatusCandidate — durable (a crashed run resumes them) but
+			// invisible to every consumer that selects active, so nothing
+			// unreconciled publishes. The end-of-run pass below reconciles all
+			// staged candidates in similarity clusters, which is what removed
+			// the one-agent-call-per-chunk serialization (COR-2184).
+			for i := range records {
+				if budget > 0 {
+					known[records[i].ID] = true
+				}
+				records[i].Status = factStatusCandidate
+				regeneratedFactIDs[records[i].ID] = true
+				storeFacts = upsertFact(storeFacts, records[i])
+			}
+			storeDirty = true
+		}
 		sessionFailed := false
 		for chunkIdx, chunk := range ps.chunks {
 			chunksScanned++
@@ -1452,7 +1492,7 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 				continue
 			}
 			anyAgentSuccess = true
-			records, chunkWarnings := distilledFactsFromOutput(out, taxonomy, anchor, branch, now)
+			records, chunkWarnings := parseDistilledFacts(out, taxonomy, anchor, branch, now, regeneratedFactIDs)
 			stampFactExtractor(records, distillOpts.agent, distillOpts.model, distillOpts.effort)
 			// Sharpen provenance where the entity index can place the fact's
 			// locus; a no-op (and never an error) when the index is absent.
@@ -1462,22 +1502,17 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 				maybeFlush()
 				continue
 			}
-			factsFound += len(records)
 			chunksDistilled++
-			// Stage, don't adjudicate: candidates are persisted with
-			// factStatusCandidate — durable (a crashed run resumes them) but
-			// invisible to every consumer that selects active, so nothing
-			// unreconciled publishes. The end-of-run pass below reconciles all
-			// staged candidates in similarity clusters, which is what removed
-			// the one-agent-call-per-chunk serialization (COR-2184).
-			for i := range records {
-				records[i].Status = factStatusCandidate
-				regeneratedFactIDs[records[i].ID] = true
-				storeFacts = upsertFact(storeFacts, records[i])
+			if budget > 0 {
+				selected, existing, dropped := factstore.SelectSession(pending, records, known, budget)
+				pending = selected
+				skippedSuggestions += dropped
+				records = existing
 			}
-			storeDirty = true
+			stage(records)
 			maybeFlush()
 		}
+		stage(pending)
 		if ps.release != nil {
 			ps.release() // free the work-lookahead slot: chunks fully consumed
 		}
@@ -1527,6 +1562,9 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	//
 	// A much higher persist bound does apply, so a pathological run cannot grow
 	// the manifest without limit; it keeps the exact total either way.
+	if skippedSuggestions > 0 {
+		warnings = append(warnings, fmt.Sprintf("curation left %d lower-priority suggestions in session history", skippedSuggestions))
+	}
 	warnings = distillWarningsForPersist(warnings)
 
 	writeStarted := time.Now()
