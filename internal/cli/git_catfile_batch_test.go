@@ -289,3 +289,166 @@ func TestLocalObjectTypePerExecClassifiesMissingByExitCode(t *testing.T) {
 		t.Fatalf("git's generic exit 128 was read as a missing object: %v", err)
 	}
 }
+
+// registeredCatFileBatchProc returns the child the registry holds for key, or
+// nil when the slot is empty or a tombstone.
+func registeredCatFileBatchProc(key catFileBatchKey) *catFileBatchProc {
+	catFileBatchMu.Lock()
+	defer catFileBatchMu.Unlock()
+	if e, ok := catFileBatchEntries[key]; ok {
+		return e.proc
+	}
+	return nil
+}
+
+// reapedForTest reports whether the idle reaper retired p and whether its OS
+// process has been waited for.
+func (p *catFileBatchProc) reapedForTest() (retired, exited bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.retired, p.cmd.ProcessState != nil
+}
+
+// A watch daemon keeps reading through the same registry for weeks, so a child
+// that serves no request must not live as long as the daemon (#683). The
+// reaper leaves a recently used child alone, shuts an idle one down, and frees
+// its slot without a cooldown, so the next read spawns a working child at once.
+func TestCatFileBatchIdleChildIsReapedAndRespawns(t *testing.T) {
+	dir := newBatchTestRepo(t, "reaped\n")
+	ctx := context.Background()
+	if _, err := catFileBatchRead(ctx, dir, batchTestSpec, true); err != nil {
+		t.Fatal(err)
+	}
+	key := catFileBatchKey{gitDir: dir, localOnly: true}
+	p := registeredCatFileBatchProc(key)
+	if p == nil {
+		t.Fatal("expected a registered batch child")
+	}
+
+	p.reapIfIdle() // used just now: must survive
+	if retired, exited := p.reapedForTest(); retired || exited {
+		t.Fatalf("a child used within the idle timeout was reaped (retired=%v exited=%v)", retired, exited)
+	}
+	if registeredCatFileBatchProc(key) != p {
+		t.Fatal("a child in use lost its registry slot")
+	}
+
+	p.mu.Lock()
+	p.lastUsed = time.Now().Add(-2 * p.idleTimeout)
+	p.mu.Unlock()
+	p.reapIfIdle()
+	if retired, exited := p.reapedForTest(); !retired || !exited {
+		t.Fatalf("an idle child must be shut down and waited for (retired=%v exited=%v)", retired, exited)
+	}
+	catFileBatchMu.Lock()
+	_, slotted := catFileBatchEntries[key]
+	catFileBatchMu.Unlock()
+	if slotted {
+		t.Fatal("a reaped child must free its slot, not leave a cooldown tombstone")
+	}
+
+	got, err := catFileBatchRead(ctx, dir, batchTestSpec, true)
+	if err != nil || string(got) != "reaped\n" {
+		t.Fatalf("read after reaping: %q %v", got, err)
+	}
+	if fresh := registeredCatFileBatchProc(key); fresh == nil || fresh == p {
+		t.Fatal("the read after reaping must run on a fresh child")
+	}
+}
+
+// The timer, not only its callback: a child left alone past its idle timeout
+// exits on its own, with no caller and no closeCatFileBatches.
+func TestCatFileBatchIdleTimerReapsTheChild(t *testing.T) {
+	dir := newBatchTestRepo(t, "timer\n")
+	ctx := context.Background()
+	// Spawned with no reaper so setup time cannot retire the child; the short
+	// timer is armed only once the child has served a request.
+	p, err := spawnCatFileBatch(ctx, catFileBatchKey{gitDir: dir, localOnly: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		p.mu.Lock()
+		p.shutdown()
+		p.mu.Unlock()
+	})
+	if body, _, err := p.request(ctx, batchTestSpec, true); err != nil || string(body) != "timer\n" {
+		t.Fatalf("request: %q %v", body, err)
+	}
+	p.mu.Lock()
+	p.idleTimeout = 50 * time.Millisecond
+	p.touch()
+	p.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		retired, exited := p.reapedForTest()
+		if retired && exited {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle child still running 5s past a 50ms idle timeout (retired=%v exited=%v)", retired, exited)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, _, err := p.request(ctx, batchTestSpec, true); !errors.Is(err, errCatFileBatchRetired) {
+		t.Fatalf("a request on a reaped child must say so, got %v", err)
+	}
+}
+
+// A caller can look a child up just before the reaper retires it. That child
+// did not fail, so the caller is served by a fresh one rather than sent to the
+// per-exec path, and the stale slot is not reused.
+func TestCatFileBatchRequestRetriesAReapedChild(t *testing.T) {
+	dir := newBatchTestRepo(t, "retried\n")
+	ctx := context.Background()
+	key := catFileBatchKey{gitDir: dir, localOnly: true}
+	if _, err := catFileBatchRead(ctx, dir, batchTestSpec, true); err != nil {
+		t.Fatal(err)
+	}
+	p := registeredCatFileBatchProc(key)
+	if p == nil {
+		t.Fatal("expected a registered batch child")
+	}
+	p.mu.Lock()
+	p.lastUsed = time.Now().Add(-2 * p.idleTimeout)
+	p.mu.Unlock()
+	p.reapIfIdle()
+	// Put the retired child back in its slot: the state a caller sees when it
+	// fetched the child from the registry before the reaper ran.
+	stale := &catFileBatchEntry{proc: p}
+	stale.once.Do(func() {})
+	catFileBatchMu.Lock()
+	catFileBatchEntries[key] = stale
+	catFileBatchMu.Unlock()
+
+	got, err := catFileBatchRead(ctx, dir, batchTestSpec, true)
+	if err != nil || string(got) != "retried\n" {
+		t.Fatalf("read through a reaped child: %q %v", got, err)
+	}
+	if fresh := registeredCatFileBatchProc(key); fresh == nil || fresh == p {
+		t.Fatal("the retry must run on a fresh child, not the reaped one")
+	}
+}
+
+// A zero idle timeout means no reaper, and the callback honours that on its
+// own rather than relying on the timer never being armed.
+func TestCatFileBatchZeroIdleTimeoutIsNeverReaped(t *testing.T) {
+	dir := newBatchTestRepo(t, "kept\n")
+	ctx := context.Background()
+	p, err := spawnCatFileBatch(ctx, catFileBatchKey{gitDir: dir, localOnly: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		p.mu.Lock()
+		p.shutdown()
+		p.mu.Unlock()
+	})
+	p.reapIfIdle()
+	if retired, exited := p.reapedForTest(); retired || exited {
+		t.Fatalf("a child with no idle timeout was reaped (retired=%v exited=%v)", retired, exited)
+	}
+	if body, _, err := p.request(ctx, batchTestSpec, true); err != nil || string(body) != "kept\n" {
+		t.Fatalf("request after a no-op reap: %q %v", body, err)
+	}
+}
