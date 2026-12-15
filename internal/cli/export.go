@@ -2028,24 +2028,23 @@ func loadLocalCheckpointUnionSnapshot(ctx context.Context, runner CommandRunner,
 // silently handing back raw bytes under a "compact" label — which is exactly
 // what the reader used to do, unconditionally, for every v1 checkpoint.
 func useCompactTranscripts(selected map[string]selectedSession, members []sessionCheckpoint) (string, []string) {
-	total := 0
-	missing := 0
+	missingSessions := 0
 	for _, session := range selected {
-		total++
 		if session.CompactTranscriptPath == "" {
-			missing++
+			missingSessions++
 		}
 	}
+	missingMembers := 0
 	for _, member := range members {
 		if member.CompactTranscriptPath == "" {
-			missing++
+			missingMembers++
 		}
 	}
-	if total == 0 {
+	if len(selected) == 0 {
 		return "raw", nil
 	}
-	if missing > 0 {
-		return "raw", []string{fmt.Sprintf("compact transcripts unavailable for %d of %d exported v1 sessions; exported raw full.jsonl logs", missing, total)}
+	if missingSessions > 0 || missingMembers > 0 {
+		return "raw", []string{fmt.Sprintf("compact transcripts unavailable for %d of %d exported v1 sessions and %d of %d checkpoint members; exported raw full.jsonl logs", missingSessions, len(selected), missingMembers, len(members))}
 	}
 	for key, session := range selected {
 		session.SourceTranscriptPath = session.CompactTranscriptPath
