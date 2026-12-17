@@ -109,9 +109,10 @@ func countHeldMemories(ctx context.Context, runner CommandRunner, repoDir, brain
 	}
 	pending, _, _, _ := pendingEgressRecords(facts, receipts)
 	containment := newAnchorContainment(runner, repoDir, nil)
+	publishable := newSourceBacking(brainDir).gate(containment.publishable)
 	held := 0
 	for _, rec := range pending {
-		if !containment.publishable(ctx, rec) {
+		if !publishable(ctx, rec) {
 			held++
 		}
 	}
@@ -145,7 +146,7 @@ func hostedStatusLine(h *brainStatusHosted) string {
 			label = "Connected to Brainstore (not synced yet)"
 		}
 		if h.HeldPending > 0 {
-			label += fmt.Sprintf("; %d memory(ies) held back — their anchor commit is not pushed yet", h.HeldPending)
+			label += fmt.Sprintf("; %d memory(ies) held back — their anchor commit is not pushed, or their source session is gone", h.HeldPending)
 		}
 		return label
 	case hostedStateDisconnected:
