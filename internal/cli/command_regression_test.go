@@ -27,7 +27,7 @@ import (
 func commandRegressionFixture(t *testing.T) (Options, string, string) {
 	t.Helper()
 	repoDir := t.TempDir()
-	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
+	now := regressionFixtureNow()
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "rev-parse", "--show-toplevel"): {stdout: repoDir + "\n"},
 		fakeCommandKey("git", "remote", "get-url", "origin"):  {stdout: "git@github.com:acme/command-regression.git\n"},
@@ -66,7 +66,7 @@ func commandRegressionFixture(t *testing.T) (Options, string, string) {
 // threshold for a formable task candidate.
 func installPromotableCorpus(t *testing.T, brainDir string) {
 	t.Helper()
-	donor := promotableCorpusDir(t, time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC))
+	donor := promotableCorpusDir(t, regressionFixtureNow())
 	data, err := os.ReadFile(filepath.Join(donor, filepath.FromSlash(patterncore.CorpusPath)))
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +77,15 @@ func installPromotableCorpus(t *testing.T, brainDir string) {
 	if err := os.WriteFile(filepath.Join(brainDir, filepath.FromSlash(patterncore.CorpusPath)), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// regressionFixtureNow anchors the patterns fixtures a fixed, short distance
+// behind the real clock. A hardcoded calendar date ages: once the seeded
+// episodes fall outside the corpus recency window these tests begin failing on
+// a date rather than on a change, and the failure looks like a regression in
+// whatever branch happens to run that day.
+func regressionFixtureNow() time.Time {
+	return time.Now().UTC().Add(-7 * 24 * time.Hour).Truncate(time.Hour)
 }
 
 func seedRegressionDeepDossier(t *testing.T, brainDir, taskID string) {
