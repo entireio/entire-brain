@@ -132,14 +132,20 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
 	containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
+	backing := newSourceBacking(storage.BrainDir)
+	publishable := backing.gate(containment.publishable)
 	rebound := false
 	for {
-		counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+		backing.held = 0
+		counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID, publishable)
 		if skipped > 0 {
 			fmt.Fprintf(errW, "hosted sync: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
 		}
-		if held > 0 {
-			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
+		if n := held - backing.held; n > 0 {
+			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", n)
+		}
+		if backing.held > 0 {
+			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose source session is no longer in the checkpoint catalog (kept locally; they upload if it is served again)\n", backing.held)
 		}
 		pushed := pushErr == nil
 		if pushErr != nil {
