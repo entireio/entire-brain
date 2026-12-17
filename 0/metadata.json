@@ -1,0 +1,81 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01MA317G7RJXFV1CCCSFZX18PN",
+  "session_id": "6a50a57b-9f63-46ba-a252-f06de3856900",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-17T22:16:12.562175Z",
+  "branch": "evisdren/hold-memories-whose-source-is-gone",
+  "checkpoints_count": 5,
+  "save_step_count": 1,
+  "files_touched": [
+    "internal/cli/facts_sync_cmd.go",
+    "internal/cli/hosted_source_backing.go",
+    "internal/cli/hosted_source_backing_test.go",
+    "internal/cli/hosted_status.go",
+    "internal/cli/hosted_sync.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5",
+  "turn_id": "815e734c0f99",
+  "checkpoint_transcript_start": 1019,
+  "transcript_lines_at_start": 1019,
+  "compact_transcript_start": 126,
+  "token_usage": {
+    "input_tokens": 74,
+    "cache_creation_tokens": 302773,
+    "cache_read_tokens": 10137574,
+    "output_tokens": 37768,
+    "api_call_count": 37
+  },
+  "redaction": {
+    "replacements": 28,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 9,
+      "key_context": 19,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_017BtaF6pNTQMGTyFc64PT6k",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2940cfd1e09b",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 660,
+        "end": 661,
+        "entry_ids": [
+          "ead8bb69-df74-4a5e-89d4-3ac959dc1b73"
+        ],
+        "tool_use_id": "toolu_017BtaF6pNTQMGTyFc64PT6k"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017BtaF6pNTQMGTyFc64PT6k"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 18
+  }
+}

@@ -1,0 +1,25 @@
+okay let's go ahead and get the entire-brain side of this done
+
+---
+
+okay walk me thruogh this concisely and simply. the original proble, the original solution, what changed, new recommendation
+
+---
+
+so what is the new problem that we have to solve
+
+---
+
+okay you're beign confusing in the way that you're wording things. so here is what i think:
+
+- checkpoitns and memories are only uploaded on the commit hook event so if we don't have the checkpoint or session acvailable at that point (which is i think the gate we implemented) then we shouldn't upload the memory as well. 
+
+that should pretty much catch everythign, no?
+
+---
+
+yeah that's fine though - we can't solve every case and try to keep it all up to date given locally we don't know what will happen. so if someone deletes all of their sesssions or stores them somewhere else, then we can't resolve thos esssions anyways?
+
+---
+
+put upa  trail
