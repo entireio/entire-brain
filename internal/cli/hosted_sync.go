@@ -52,8 +52,7 @@ type hostedSyncOutcome struct {
 	PushedChanged int
 	FeedTotal     int
 	Kept          int
-	// Held counts records kept home because an anchor commit is not pushed
-	// yet (COR-2435). They stay pending and retry on every later sync event.
+	// Held counts pending records with an unavailable source or unconfirmed commit.
 	Held int
 }
 
@@ -152,13 +151,12 @@ func syncHostedFeed(ctx context.Context, errW io.Writer, opts Options, repoDir s
 		var pushErr error
 		if publish {
 			containment := newAnchorContainment(opts.Runner, repoDir)
-			counts, skipped, held, pushErr = pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+			backing := newSourceBacking(storage.BrainDir)
+			counts, skipped, held, pushErr = pushHostedFacts(ctx, storage, srv, binding.RepoID, backing.gate(containment.publishable))
+			backing.report(errW, "hosted sync", held)
 		}
 		if skipped > 0 {
 			fmt.Fprintf(errW, "hosted sync: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
-		}
-		if held > 0 {
-			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
 		}
 		pushed := publish && pushErr == nil
 		if pushErr != nil {
@@ -308,10 +306,8 @@ func pauseHostedSyncNoAccessContext(ctx context.Context, errW io.Writer, opts Op
 // background sync degrades to pull-only with one stderr line, manual sync
 // fails the command (COR-2202 honesty).
 //
-// publishable is the containment gate (COR-2435): records it declines stay
-// home without a receipt, so a later event — after their commit is pushed —
-// uploads them. nil means publish everything, for callers with no repo to
-// check against.
+// Records held for an unconfirmed commit or unavailable source have no
+// receipt, so a later sync can retry them. A nil predicate skips both checks.
 func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTTPServer, repoID string, publishable func(context.Context, factmerge.Record) bool) (factsync.UpsertCounts, int, int, error) {
 	lock, err := acquireHostedUploadLock(ctx, storage.BrainDir)
 	if err != nil {
@@ -333,28 +329,14 @@ func pushHostedFacts(ctx context.Context, storage repoStorage, srv *factsync.HTT
 		// server rejects an empty body, so don't send one.
 		return factsync.UpsertCounts{}, 0, 0, nil
 	}
-	egress, versions, skipped, unchanged := pendingEgressRecords(facts, receipts)
-	if len(egress) == 0 && unchanged == 0 {
-		// Everything was unpublishable: nothing was shared, so this is a
-		// failed publish, not a vacuous success.
+	batch := pendingEgressRecords(ctx, facts, receipts, publishable)
+	egress, versions, skipped, held := batch.records, batch.versions, batch.skipped, batch.held
+	if len(egress) == 0 && batch.unchanged == 0 && held == 0 {
+		// A deliberate hold is a successful empty push. A store containing
+		// only invalid records or staged candidates is not.
 		return factsync.UpsertCounts{}, skipped, 0, errors.New("no publishable records")
 	}
-	total := factsync.UpsertCounts{Unchanged: unchanged}
-	held := 0
-	pending, pendingVersions := egress[:0], versions[:0]
-	for i, rec := range egress {
-		// Containment runs after the receipt dedupe so only records that would
-		// actually be sent can be held: a version the server already
-		// acknowledged — or that arrived THROUGH the pull, which plants the
-		// same receipt — is Unchanged, never "waiting on a push".
-		if publishable != nil && !publishable(ctx, rec) {
-			held++
-			continue
-		}
-		pending = append(pending, rec)
-		pendingVersions = append(pendingVersions, versions[i])
-	}
-	egress, versions = pending, pendingVersions
+	total := factsync.UpsertCounts{Unchanged: batch.unchanged}
 	for start := 0; start < len(egress); start += hostedUpsertChunk {
 		end := min(start+hostedUpsertChunk, len(egress))
 		var buf bytes.Buffer
@@ -390,34 +372,46 @@ func hostedRecordVersion(rec factmerge.Record) (string, error) {
 	return hostedUploadHash(body), nil
 }
 
-// pendingEgressRecords is the shared gate pipeline in front of every publish
-// and the status counter: redact local-only provenance coordinates
-// (SanitizeForEgress), verify this member's own facts BEFORE they leave — the
-// server rejects a whole batch for one malformed record, so the check runs
-// per record and unverifiable ones stay home (skipped) — and drop versions the
-// receipts already acknowledge (unchanged). The result is the records a push
-// would actually send, paired with their receipt versions.
-func pendingEgressRecords(facts []factmerge.Record, receipts hostedUploadReceipts) (pending []factmerge.Record, versions []string, skipped, unchanged int) {
+type hostedUploadBatch struct {
+	records                  []factmerge.Record
+	versions                 []string
+	skipped, unchanged, held int
+}
+
+// Push and status must agree on which versions are pending. The predicate
+// sees local provenance, but receipts and uploads use only the redacted copy.
+func pendingEgressRecords(ctx context.Context, facts []factmerge.Record, receipts hostedUploadReceipts, publishable func(context.Context, factmerge.Record) bool) hostedUploadBatch {
+	var batch hostedUploadBatch
 	seen := map[string]bool{}
-	for _, rec := range factsync.SanitizeForEgress(facts) {
+	for _, local := range facts {
+		rec, ok := factsync.SanitizeRecordForEgress(local)
+		if !ok {
+			continue
+		}
 		if err := factmerge.VerifyIdentity(rec); err != nil {
-			skipped++
+			batch.skipped++
 			continue
 		}
 		version, err := hostedRecordVersion(rec)
 		if err != nil {
-			skipped++
+			batch.skipped++
 			continue
 		}
 		if receipts.Versions[version] || seen[version] {
-			unchanged++
+			batch.unchanged++
 			continue
 		}
 		seen[version] = true
-		pending = append(pending, rec)
-		versions = append(versions, version)
+		// An acknowledged version (including one received from the feed)
+		// never counts as held and needs no manifest or Git lookup.
+		if publishable != nil && !publishable(ctx, local) {
+			batch.held++
+			continue
+		}
+		batch.records = append(batch.records, rec)
+		batch.versions = append(batch.versions, version)
 	}
-	return pending, versions, skipped, unchanged
+	return batch
 }
 
 var errHostedFeedChanged = errors.New("hosted feed changed during preparation")

@@ -303,10 +303,16 @@ If you do not commit, save new lessons before your final answer.
 An earlier save can link the memory to the previous commit.
 In connected repositories, the Git pre-push hook starts a background check.
 The worker waits up to 30 seconds for Git to update the local tracking branches for `origin`.
-For each memory linked to commits, all linked commits must be reachable from those branches.
+For each active memory linked to commits, all linked commits must be reachable from those branches.
 After a rejected or slow push, unconfirmed memories stay local until the next push or manual sync.
 A memory saved later waits for the next push or an explicit `entire brain memories sync`.
 The manual `entire brain distill` command can also process newer sessions. Preview its inputs with `--dry-run`.
+
+A push or manual sync also checks the source sessions of active memories distilled on this machine.
+If a complete checkpoint catalog omits a local session or lists it as unavailable, the memory stays local.
+The next push or manual sync checks again. A missing, unreadable, or partial catalog disables only this source check.
+Teammate sessions, imported memories, and memories from `remember` are exempt from the source check.
+A missing session does not retract a previous upload. Explicit retractions and supersessions still sync.
 
 **`setup` exits 0 whenever the brain is queryable** — that is, whenever at least
 one instant-phase component built. A component that fails is reported as one

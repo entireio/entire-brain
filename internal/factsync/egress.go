@@ -29,17 +29,24 @@ func SanitizeForEgress(records []factmerge.Record) []factmerge.Record {
 	}
 	out := make([]factmerge.Record, 0, len(records))
 	for _, r := range records {
-		if r.Status == factmerge.StatusCandidate {
-			continue
+		if clean, ok := SanitizeRecordForEgress(r); ok {
+			out = append(out, clean)
 		}
-		r.Provenance = sanitizeAnchors(r.Provenance)
-		// Attribution is server-stamped from the verified JWT, never
-		// client-claimed: a client-written Author must not reach the shared
-		// head, where it would masquerade as server attribution.
-		r.Author = ""
-		out = append(out, r)
 	}
 	return out
+}
+
+// SanitizeRecordForEgress returns the wire copy of one record, or false for
+// a staged candidate. Callers can check the original's local provenance
+// without including it in either the wire copy or its receipt hash.
+func SanitizeRecordForEgress(r factmerge.Record) (factmerge.Record, bool) {
+	if r.Status == factmerge.StatusCandidate {
+		return factmerge.Record{}, false
+	}
+	r.Provenance = sanitizeAnchors(r.Provenance)
+	// Only the server can attribute a record to the authenticated author.
+	r.Author = ""
+	return r, true
 }
 
 func sanitizeAnchors(anchors []factmerge.Anchor) []factmerge.Anchor {
