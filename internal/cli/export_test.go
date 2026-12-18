@@ -358,6 +358,9 @@ func TestCheckpointIDFromRefNameValidatesLayoutAndShard(t *testing.T) {
 	}{
 		{name: "ulid", ref: checkpointRefPrefix + "ZN/01KVBJCWYA4YW6J5M9GP655HZN", want: "01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "migrated hex", ref: checkpointRefPrefix + "f6/a1b2c3d4e5f6", want: "a1b2c3d4e5f6"},
+		{name: "ulid with lowercase shard", ref: checkpointRefPrefix + "zn/01KVBJCWYA4YW6J5M9GP655HZN", want: "01KVBJCWYA4YW6J5M9GP655HZN"},
+		{name: "hex with uppercase shard", ref: checkpointRefPrefix + "F6/a1b2c3d4e5f6", want: "a1b2c3d4e5f6"},
+		{name: "mixed case shard", ref: checkpointRefPrefix + "zN/01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "wrong shard", ref: checkpointRefPrefix + "AA/01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "aggregate v2 ref", ref: removedV2MainRef},
 		{name: "extra component", ref: checkpointRefPrefix + "ZN/extra/01KVBJCWYA4YW6J5M9GP655HZN"},
@@ -881,7 +884,7 @@ func TestLoadConfiguredCheckpointSnapshotUnionsAggregateAndGitRefsNewestFirst(t 
 		t.Fatal(err)
 	}
 	legacyRoot := checkpointPath(legacyID)
-	ulidRef := checkpointRefPrefix + ulidID[len(ulidID)-2:] + "/" + ulidID
+	ulidRef := checkpointRefPrefix + strings.ToLower(ulidID[len(ulidID)-2:]) + "/" + ulidID
 	newRunner := func() *fakeCommandRunner {
 		return &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 			fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef): {
