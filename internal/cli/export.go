@@ -1235,7 +1235,13 @@ func checkpointIDFromRefName(ref string) (string, bool) {
 		return "", false
 	}
 	id := parts[1]
-	if !isCheckpointRefID(id) || parts[0] != id[len(id)-2:] {
+	if !isCheckpointRefID(id) {
+		return "", false
+	}
+	// Entire uses lowercase local shards on case-insensitive filesystems.
+	// Accept either uniform spelling while retaining the canonical ID.
+	shard := id[len(id)-2:]
+	if parts[0] != strings.ToLower(shard) && parts[0] != strings.ToUpper(shard) {
 		return "", false
 	}
 	return id, true
