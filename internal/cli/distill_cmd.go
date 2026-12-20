@@ -2824,7 +2824,7 @@ func execOllamaDistillAgent(ctx context.Context, dir string, args []string, inpu
 	if model == "" {
 		return "", errors.New("distill: --agent ollama requires --model")
 	}
-	endpoint := strings.TrimSpace(os.Getenv("ENTIRE_BRAIN_OLLAMA_URL"))
+	endpoint := strings.TrimSpace(os.Getenv(ollamaURLEnv))
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:11434/api/generate"
 	}

@@ -887,6 +887,11 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 	if !setupOpts.uninstallDaemon {
 		if agent := strings.TrimSpace(setupOpts.agent); agent == "" || agent == "auto" {
 			setupOpts.agent = steps.detectAgent(ctx)
+			// The watch plan pins this agent for good, so this is the last
+			// point where an ignored Ollama URL can be pointed out (issue #328).
+			if notice := ignoredOllamaURLNotice(setupOpts.agent); notice != "" {
+				report.Warnings = append(report.Warnings, notice)
+			}
 		}
 	}
 
