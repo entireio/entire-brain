@@ -5,6 +5,15 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Seed synthesis on Windows now gives an npm-installed `claude` or `codex` its
+  whole prompt. The prompt was a command-line argument, and the npm `.cmd`
+  shims run through cmd.exe, which ends a command line at its first newline:
+  the agent saw only the first line and lost the required artifact names and
+  every rule after them. Seed now hands the prompt over the way distill does,
+  on stdin for codex and through `--system-prompt-file` for claude (#322).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

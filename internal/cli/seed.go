@@ -1664,12 +1664,24 @@ func runSeedAgentPhase(ctx context.Context, repoDir, outputDir string, opts seed
 	// Pin a fast/cheap model + effort for seed synthesis when requested (no-ops when empty),
 	// reusing the same injectors as distill so a full refresh can run cheaply end to end.
 	args = clibase.InjectAgentEffort(clibase.InjectAgentModel(args, opts.agent, opts.model), opts.agent, opts.effort)
+	// The built-in agents get their prompt off the command line, the way distill
+	// does: see seedAgentCommandArgs. A --agent command owns its whole argv.
+	stdin := input
+	if opts.agent != "command" {
+		var cleanup func()
+		args, stdin, cleanup, err = prepareAgentExec(args, input)
+		if err != nil {
+			phaseManifest.Status = "failed"
+			return phaseManifest, nil, err
+		}
+		defer cleanup()
+	}
 	for {
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		command := exec.CommandContext(runCtx, args[0], args[1:]...)
 		command.Dir = repoDir
 		command.Env = seedAgentChildEnv(command, opts.agent)
-		command.Stdin = bytes.NewReader(input)
+		command.Stdin = bytes.NewReader(stdin)
 		var stdout, stderr bytes.Buffer
 		command.Stdout = &stdout
 		command.Stderr = &stderr
@@ -1800,6 +1812,15 @@ func promptSeedTimeoutAction(opts seedCommandOptions, timeout time.Duration, fal
 	}
 }
 
+// seedAgentCommandArgs builds the seed agent's argv. For codex and claude the
+// prompt is parked behind clibase.DistillAgentPromptMarker, and
+// runSeedAgentPhase hands the slice to prepareAgentExec, which delivers the
+// prompt on stdin (codex) or through --system-prompt-file (claude) instead of
+// as an argument (issue #322). The prompt is short, but it has many lines: on
+// Windows the npm-installed claude.cmd and codex.cmd shims run through cmd.exe,
+// which ends the command line at the first newline, so the agent got only the
+// prompt's first line (125 of 1,442 bytes for the quick phase on Windows Server
+// 2025) and lost the required artifact names and every rule after them.
 func seedAgentCommandArgs(repoDir, phase string, opts seedCommandOptions) ([]string, error) {
 	_ = repoDir
 	if err := clibase.RejectAgentForNoEgress(opts.agent); err != nil {
@@ -1812,9 +1833,9 @@ func seedAgentCommandArgs(repoDir, phase string, opts seedCommandOptions) ([]str
 		}
 		return append([]string(nil), opts.agentCommand...), nil
 	case "codex":
-		return []string{"codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", seedAgentPrompt(phase)}, nil
+		return []string{"codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", clibase.DistillAgentPromptMarker, seedAgentPrompt(phase)}, nil
 	case "claude-code":
-		return []string{"claude", "--print", "--no-session-persistence", "--setting-sources", "user", "--settings", clibase.ClaudeDisableHooksSettings, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", "--system-prompt", seedAgentPrompt(phase)}, nil
+		return []string{"claude", "--print", "--no-session-persistence", "--setting-sources", "user", "--settings", clibase.ClaudeDisableHooksSettings, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", clibase.DistillAgentPromptMarker, seedAgentPrompt(phase)}, nil
 	default:
 		return nil, fmt.Errorf("unsupported --agent %q", opts.agent)
 	}
