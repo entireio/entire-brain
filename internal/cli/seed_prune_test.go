@@ -245,6 +245,25 @@ func TestAnotherOutputKeepsAndNamesItsOldDocuments(t *testing.T) {
 	}
 }
 
+// TestAnOutputInsideTheRepositoryNamesItsOldDocuments: an --output inside
+// the repository overlaps it, which stops the brain store's prune. Another
+// output removes nothing anyway, so it still names the documents it kept.
+func TestAnOutputInsideTheRepositoryNamesItsOldDocuments(t *testing.T) {
+	repoDir := seedPruneRepo(t, map[string]string{
+		"README.md":   "# readme\n",
+		"docs/old.md": "# Old guide\n",
+	})
+	outputDir := filepath.Join(repoDir, "out")
+	seedPruneRun(t, repoDir, outputDir)
+	gitAt(t, repoDir, "rm", "-q", "docs/old.md")
+	gitAt(t, repoDir, "commit", "-q", "-m", "drop old doc")
+	seedPruneRun(t, repoDir, outputDir, "--update")
+
+	assertSeedDoc(t, outputDir, "docs/old.md", true)
+	assertSeedWarns(t, outputDir, "old seed documents kept")
+	assertSeedWarns(t, outputDir, "seed/docs/docs/old.md")
+}
+
 // TestKeptDocumentsWarningIsBounded: the warning for an --output's kept
 // documents names at most seedKeptDocsShown of them and counts the rest.
 func TestKeptDocumentsWarningIsBounded(t *testing.T) {

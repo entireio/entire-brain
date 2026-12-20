@@ -1153,8 +1153,14 @@ func pruneSeedDocs(outputDir string, scan *seedScanResult, inBrainStore bool) (r
 	if docsDir := filepath.Join(outputDir, docsRel); seedDocsOverlapRepository(docsDir, scan.RepoDir) {
 		if inBrainStore {
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("old seed documents not removed: %s overlaps the repository, so a file there may be one of its own", docsDir))
+			return false
 		}
-		return false
+		// Another output removes nothing, so its seed/docs is walked only to
+		// name what it keeps, unless the repository lies inside it: every
+		// file there would be named.
+		if seedPathWithin(scan.RepoDir, docsDir) {
+			return false
+		}
 	}
 	prune := &seedDocsPrune{
 		outputDir:     outputDir,
