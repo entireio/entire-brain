@@ -416,7 +416,7 @@ func TestVerifyDistilledFactFromGitRefsCheckpoint(t *testing.T) {
 	ref := checkpointRefPrefix + checkpointID[len(checkpointID)-2:] + "/" + checkpointID
 	f.runner.responses[fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef)] = fakeCommandResponse{err: os.ErrNotExist}
 	f.runner.responses[fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef)] = fakeCommandResponse{err: os.ErrNotExist}
-	f.runner.responses[fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix)] = fakeCommandResponse{stdout: ref + "\n"}
+	f.runner.responses[fakeCommandKey("git", "for-each-ref", checkpointRefsAndOIDs, checkpointRefPrefix)] = fakeCommandResponse{stdout: ref + "\n"}
 	f.runner.responses[fakeCommandKey("git", "ls-tree", "-r", "--name-only", ref)] = fakeCommandResponse{stdout: "metadata.json\n0/metadata.json\n0/full.jsonl\n"}
 	f.runner.responses[fakeCommandKey("git", "cat-file", "-p", ref+":metadata.json")] = fakeCommandResponse{
 		stdout: `{"branch":"main","sessions":[{"metadata":"/0/metadata.json","transcript":"/0/full.jsonl"}]}`,
