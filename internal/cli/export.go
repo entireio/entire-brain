@@ -2094,7 +2094,8 @@ func loadAggregateCheckpointSources(ctx context.Context, runner CommandRunner, r
 			deferredErrors = append(deferredErrors, fmt.Sprintf("checkpoint ref %s unavailable: %v", ref, err))
 			continue
 		}
-		paths := treePathSet(pathsOut)
+		pathsByRoot := groupByCheckpointRoot(treePathSet(pathsOut))
+		oidsByRoot := groupByCheckpointRoot(oids)
 		for _, id := range checkpointIDsFromTreeListing(pathsOut) {
 			// First ref wins: the local ref keeps precedence for a checkpoint
 			// both refs carry, as before.
@@ -2102,7 +2103,7 @@ func loadAggregateCheckpointSources(ctx context.Context, runner CommandRunner, r
 				continue
 			}
 			root := checkpointPath(id)
-			sourcePaths := pathsUnderCheckpointRoot(paths, root)
+			sourcePaths := pathsByRoot[root]
 			if len(sourcePaths) == 0 {
 				continue
 			}
@@ -2112,7 +2113,7 @@ func loadAggregateCheckpointSources(ctx context.Context, runner CommandRunner, r
 				VirtualRoot: root,
 				ActualRoot:  root,
 				TreePaths:   sourcePaths,
-				OIDs:        oidsUnderCheckpointRoot(oids, root),
+				OIDs:        oidsByRoot[root],
 				LocalOnly:   localOnly,
 			}
 		}
@@ -2247,26 +2248,31 @@ func runCheckpointGitWithPolicy(ctx context.Context, runner CommandRunner, repoD
 	return runner.Run(ctx, repoDir, "git", args...)
 }
 
-func pathsUnderCheckpointRoot(paths map[string]struct{}, root string) map[string]struct{} {
-	subset := make(map[string]struct{})
-	prefix := strings.Trim(root, "/") + "/"
-	for candidate := range paths {
-		if strings.HasPrefix(candidate, prefix) {
-			subset[candidate] = struct{}{}
+// groupByCheckpointRoot splits a v1 branch listing by checkpoint root, the
+// first two path segments ("<id[:2]>/<id[2:]>"), in one pass. A path is in a
+// root's group exactly when it starts with that root and a slash. Scanning the
+// whole listing once per checkpoint instead is quadratic in the size of the
+// branch, and an idle watch tick does it on every pass.
+func groupByCheckpointRoot[V any](entries map[string]V) map[string]map[string]V {
+	groups := make(map[string]map[string]V)
+	for path, value := range entries {
+		first := strings.IndexByte(path, '/')
+		if first < 0 {
+			continue
 		}
-	}
-	return subset
-}
-
-func oidsUnderCheckpointRoot(oids map[string]string, root string) map[string]string {
-	subset := make(map[string]string)
-	prefix := strings.Trim(root, "/") + "/"
-	for candidate, oid := range oids {
-		if strings.HasPrefix(candidate, prefix) {
-			subset[candidate] = oid
+		second := strings.IndexByte(path[first+1:], '/')
+		if second < 0 {
+			continue
 		}
+		root := path[:first+1+second]
+		group := groups[root]
+		if group == nil {
+			group = make(map[string]V)
+			groups[root] = group
+		}
+		group[path] = value
 	}
-	return subset
+	return groups
 }
 
 func virtualizePerCheckpointTree(paths map[string]struct{}, root string) map[string]struct{} {
