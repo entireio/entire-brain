@@ -723,6 +723,31 @@ func TestPruneRetriesWhenItCannotCheckSeedDocs(t *testing.T) {
 	}
 }
 
+// TestAMarkerThatCannotBeCheckedCountsAsPending: when seed/ cannot be read,
+// the pending marker in it cannot be ruled out, so refresh reseeds.
+func TestAMarkerThatCannotBeCheckedCountsAsPending(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod read-only directory semantics are not portable on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory without permission")
+	}
+	t.Parallel()
+	brainDir := t.TempDir()
+	if seedPrunePending(brainDir) {
+		t.Error("a brain with no marker counts as pending")
+	}
+	writeSeedPruneFiles(t, brainDir, map[string]string{"seed/docs/old.md": "# Old\n"})
+	seedDir := filepath.Join(brainDir, seedDirName)
+	if err := os.Chmod(seedDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(seedDir, 0o700) })
+	if !seedPrunePending(brainDir) {
+		t.Error("a marker that cannot be checked does not count as pending")
+	}
+}
+
 // TestSeedDocsOverlapRepositoryComparesDirectoriesNotSpellings: the overlap
 // check holds for a seed/docs reached through a symlink into the repository,
 // and, where the filesystem folds case, for a repository spelled in another

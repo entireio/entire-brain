@@ -952,10 +952,12 @@ func writeSeedArtifacts(outputDir string, scan *seedScanResult) error {
 
 // seedPrunePending reports whether the seed in brainDir may have stopped
 // between its manifest write and the end of its prune (runSeed), so that the
-// manifest counting as current is no reason to skip a reseed.
+// manifest counting as current is no reason to skip a reseed. A marker that
+// cannot be checked counts as pending: a needless reseed costs time, while a
+// skipped one leaves old documents searchable.
 func seedPrunePending(brainDir string) bool {
 	_, err := os.Lstat(filepath.Join(brainDir, filepath.FromSlash(seedPrunePendingPath)))
-	return err == nil
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // seedOutputIsBrainStore reports whether an explicit --output is the
