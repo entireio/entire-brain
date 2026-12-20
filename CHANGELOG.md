@@ -5,6 +5,16 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An idle `watch` or `workspace watch` pass no longer costs more the more
+  checkpoints a repository has. A git-refs checkpoint whose ref has not moved
+  is listed from the metadata cache by its tree id, where every pass used to
+  list every such tree twice, each listing with its own filter probe. Matching
+  an `entire/checkpoints/v1` listing to its checkpoints is now one pass instead
+  of a scan per checkpoint, which at 10,000 checkpoints cost about half a
+  minute of CPU per pass (#683).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

@@ -234,7 +234,7 @@ func TestDiscoverCheckpointsUsesCompleteRoutedRemoteUnion(t *testing.T) {
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {err: errors.New("local v1 missing")},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {err: errors.New("local origin missing")},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("entire-test", "checkpoint", "explain", "--json", "--search-all", "--limit", "10"): {
 			stdout: `[
   {"checkpoint_id":"bbb222bbb222","is_logs_only":true},
@@ -318,7 +318,7 @@ func TestListAllCheckpointRefsUnionsPerCheckpointAndLegacyRefs(t *testing.T) {
 
 	const ulid = "01KVBJCWYA4YW6J5M9GP655HZN"
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {
 			stdout: checkpointRefPrefix + "ZN/" + ulid + "\n" +
 				checkpointRefPrefix + "v2/main\n" +
 				checkpointRefPrefix + "XX/01KVBJCWYA4YW6J5M9GP655HZN\n",
@@ -419,7 +419,7 @@ func TestDiscoverCheckpointsGitRefsCombinesLegacyAndRoutedResults(t *testing.T) 
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef): {
 			err: errors.New("origin legacy ref missing"),
 		},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("entire-test", "checkpoint", "explain", "--json", "--search-all", "--limit", "10"): {
 			stdout: `[
   {"checkpoint_id":"01KVBJCWYA4YW6J5M9GP655HZN","is_logs_only":true},
@@ -450,7 +450,7 @@ func TestDiscoverCheckpointsUnknownBackendCombinesLocalAndRoutedResults(t *testi
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef): {
 			err: errors.New("origin legacy ref missing"),
 		},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("entire-test", "checkpoint", "explain", "--json", "--search-all", "--limit", "10"): {
 			stdout: `[{"checkpoint_id":"01KVBJCWYA4YW6J5M9GP655HZN","is_logs_only":true}]`,
 		},
@@ -723,7 +723,7 @@ func TestLoadConfiguredCheckpointSnapshotNoEgressSkipsRemoteFetch(t *testing.T) 
 		t.Fatalf("write settings: %v", err)
 	}
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {err: errors.New("local v1 missing")},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {err: errors.New("local origin missing")},
 	}}
@@ -887,7 +887,7 @@ func TestLoadConfiguredCheckpointSnapshotUnionsAggregateAndGitRefsNewestFirst(t 
 			fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef): {
 				stdout: legacyRoot + "/metadata.json\n" + legacyRoot + "/0/metadata.json\n" + legacyRoot + "/0/full.jsonl\n",
 			},
-			fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {stdout: ulidRef + "\n"},
+			fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {stdout: ulidRef + "\n"},
 			fakeCommandKey("git", "ls-tree", "-r", "--name-only", ulidRef): {
 				stdout: "metadata.json\n0/metadata.json\n0/full.jsonl\n",
 			},
@@ -965,7 +965,7 @@ func TestLoadConfiguredCheckpointSnapshotSkipsUnreadableSibling(t *testing.T) {
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef): {
 			stdout: root + "/metadata.json\n" + root + "/0/metadata.json\n" + root + "/0/full.jsonl\n",
 		},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {stdout: corruptRef + "\n"},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {stdout: corruptRef + "\n"},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", corruptRef):                 {err: errors.New("checkpoint object is missing")},
 		fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/metadata.json"): {
 			stdout: `{"branch":"main","sessions":[{"metadata":"/` + root + `/0/metadata.json","transcript":"/` + root + `/0/full.jsonl"}]}`,
@@ -1030,7 +1030,7 @@ func TestCheckpointRootSummaryRejectsDuplicatePathOwnership(t *testing.T) {
 			}, "\n") + "\n"
 			runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 				fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {stdout: tree},
-				fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+				fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 				fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+badRoot+"/metadata.json"):   {stdout: test.badSummary},
 				fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+goodRoot+"/metadata.json"): {
 					stdout: `{"sessions":[{"metadata":"/` + goodRoot + `/0/metadata.json","transcript":"/` + goodRoot + `/0/full.jsonl"}]}`,
@@ -1157,7 +1157,7 @@ func TestExportNoEgressUsesOnlyLocalGitRefsObjects(t *testing.T) {
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {err: errors.New("legacy branch absent")},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {err: errors.New("legacy origin absent")},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {stdout: ref + "\n"},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {stdout: ref + "\n"},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", ref): {
 			stdout: "metadata.json\n0/metadata.json\n0/full.jsonl\n",
 		},
@@ -1213,7 +1213,7 @@ func TestExportNoEgressMissingPromisorTranscriptPublishesNothing(t *testing.T) {
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {err: os.ErrNotExist},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {err: os.ErrNotExist},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {stdout: ref + "\n"},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {stdout: ref + "\n"},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", ref): {
 			stdout: "metadata.json\n0/metadata.json\n0/full.jsonl\n",
 		},
@@ -1312,7 +1312,7 @@ func TestDiscoverCheckpointsMirrorsV1Settings(t *testing.T) {
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {err: errors.New("local v1 missing")},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {err: errors.New("local origin missing")},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("entire-test", "checkpoint", "explain", "--json", "--search-all", "--limit", "10"): {
 			stdout: `[{"checkpoint_id":"bbb222bbb222","is_logs_only":true}]`,
 		},

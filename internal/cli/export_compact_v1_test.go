@@ -40,7 +40,7 @@ func compactV1Fixture(t *testing.T, withCompact bool) (string, *fakeCommandRunne
 	}
 
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix): {},
+		fakeCommandKey("git", "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix): {},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {stdout: tree},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {},
 		fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/metadata.json"):      {stdout: summary},

@@ -1211,14 +1211,15 @@ func listAllCheckpointRefs(ctx context.Context, runner CommandRunner, repoDir st
 // the shard to match the checkpoint ID before passing an ID to the CLI.
 func listLocalPerCheckpointRefIDs(ctx context.Context, runner CommandRunner, repoDir string) (map[string]struct{}, []string) {
 	ids := make(map[string]struct{})
-	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, clibase.BrainNoEgressMode(), "for-each-ref", "--format=%(refname)", checkpointRefPrefix)
+	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, clibase.BrainNoEgressMode(), "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix)
 	warnings := warningLines("checkpoint refs", stderr)
 	if err != nil {
 		warnings = append(warnings, "checkpoint ref namespace unavailable: "+err.Error())
 		return ids, warnings
 	}
 	for _, line := range strings.Split(string(stdout), "\n") {
-		if id, ok := checkpointIDFromRefName(strings.TrimSpace(line)); ok {
+		ref, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if id, ok := checkpointIDFromRefName(ref); ok {
 			ids[id] = struct{}{}
 		}
 	}
@@ -2165,8 +2166,8 @@ func loadPerCheckpointSources(ctx context.Context, runner CommandRunner, repoDir
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		ref := refs[id]
-		pathsOut, oids, treeStderr, treeErr := listCheckpointTree(ctx, runner, repoDir, localOnly, ref, cache != nil)
+		ref := refs[id].Ref
+		pathsOut, oids, treeStderr, treeErr := listCheckpointTreeAt(ctx, runner, repoDir, localOnly, ref, refs[id].Tree, cache)
 		if treeErr != nil {
 			warnings = append(warnings, fmt.Sprintf("checkpoint ref %s unreadable: %v", ref, treeErr))
 			sources[id] = checkpointSnapshotSource{
@@ -2197,21 +2198,34 @@ func loadPerCheckpointSources(ctx context.Context, runner CommandRunner, repoDir
 	return sources, warnings, true
 }
 
-func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool) (map[string]string, []string, error) {
-	refs := make(map[string]string)
-	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "for-each-ref", "--format=%(refname)", checkpointRefPrefix)
+// perCheckpointRef is one git-refs checkpoint: its ref and the tree that ref
+// held when the namespace was listed. Tree is empty when git named none.
+type perCheckpointRef struct {
+	Ref  string
+	Tree string
+}
+
+// checkpointRefsAndTree lists each per-checkpoint ref with its tree in the
+// same call that enumerates the namespace. Ref names cannot contain a space.
+// %(tree) is empty for a ref that does not name a commit, which keeps that ref
+// on the uncached listing path.
+const checkpointRefsAndTree = "--format=%(refname) %(tree)"
+
+func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool) (map[string]perCheckpointRef, []string, error) {
+	refs := make(map[string]perCheckpointRef)
+	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "for-each-ref", checkpointRefsAndTree, checkpointRefPrefix)
 	warnings := warningLines("checkpoint refs", stderr)
 	if err != nil {
 		warnings = append(warnings, "checkpoint ref namespace unavailable: "+err.Error())
 		return refs, warnings, err
 	}
 	for _, line := range strings.Split(string(stdout), "\n") {
-		ref := strings.TrimSpace(line)
+		ref, tree, _ := strings.Cut(strings.TrimSpace(line), " ")
 		id, ok := checkpointIDFromRefName(ref)
 		if !ok {
 			continue
 		}
-		refs[id] = ref
+		refs[id] = perCheckpointRef{Ref: ref, Tree: strings.TrimSpace(tree)}
 	}
 	return refs, warnings, nil
 }
@@ -2223,22 +2237,78 @@ func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repo
 func listCheckpointTree(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool, ref string, wantOIDs bool) (names []byte, oids map[string]string, stderr []byte, err error) {
 	if wantOIDs {
 		out, outStderr, oidErr := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "ls-tree", "-r", ref)
-		if oidErr == nil && len(bytes.TrimSpace(out)) == 0 {
-			return nil, nil, outStderr, nil // an empty tree, which is an answer
-		}
 		if oidErr == nil {
-			if oids = treePathOIDs(out); len(oids) > 0 {
-				paths := make([]string, 0, len(oids))
-				for path := range oids {
-					paths = append(paths, path)
-				}
-				sort.Strings(paths)
-				return []byte(strings.Join(paths, "\n") + "\n"), oids, outStderr, nil
+			if names, oids, ok := parseCheckpointTreeListing(out); ok {
+				return names, oids, outStderr, nil
 			}
 		}
 	}
 	names, stderr, err = runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "ls-tree", "-r", "--name-only", ref)
 	return names, nil, stderr, err
+}
+
+// parseCheckpointTreeListing turns `git ls-tree -r` output into the sorted
+// path listing and the path -> object-id map. ok is false when non-empty
+// output names no object id: the caller then lists names only.
+func parseCheckpointTreeListing(out []byte) (names []byte, oids map[string]string, ok bool) {
+	if len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil, true // an empty tree, which is an answer
+	}
+	if oids = treePathOIDs(out); len(oids) == 0 {
+		return nil, nil, false
+	}
+	paths := make([]string, 0, len(oids))
+	for path := range oids {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return []byte(strings.Join(paths, "\n") + "\n"), oids, true
+}
+
+// listCheckpointTreeAt lists a per-checkpoint ref whose tree id the namespace
+// listing reported, through the metadata cache. A tree id names the tree's
+// whole recursive content, so its listing is as content-addressed as a blob:
+// a ref that has not moved since the last export spawns no git at all. The
+// watch daemon lists every such ref on every tick, so without this the idle
+// cost grows with the number of checkpoints (issue 683).
+//
+// A miss lists the TREE, not the ref. Listing the ref would read whatever it
+// holds now, and a ref that moved after enumeration would file one tree's
+// listing under another tree's id. Without a cache or a usable tree id this
+// is exactly listCheckpointTree.
+func listCheckpointTreeAt(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool, ref, tree string, cache *checkpointMetadataCache) (names []byte, oids map[string]string, stderr []byte, err error) {
+	if cache == nil || !isGitObjectID(tree) {
+		return listCheckpointTree(ctx, runner, repoDir, localOnly, ref, cache != nil)
+	}
+	if listing, ok := cache.treeListing(tree); ok {
+		if names, oids, ok := parseCheckpointTreeListing(listing); ok {
+			return names, oids, nil, nil
+		}
+	}
+	out, outStderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "ls-tree", "-r", tree)
+	if err == nil {
+		if names, oids, ok := parseCheckpointTreeListing(out); ok {
+			cache.recordTreeListing(tree, out)
+			return names, oids, outStderr, nil
+		}
+	}
+	// No ids to key the cache: names only and uncached, as listCheckpointTree
+	// falls back.
+	return listCheckpointTree(ctx, runner, repoDir, localOnly, tree, false)
+}
+
+// isGitObjectID reports whether value is a full SHA-1 or SHA-256 object id as
+// git prints it: lowercase hex, never something git would parse as an option.
+func isGitObjectID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func runCheckpointGitWithPolicy(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool, args ...string) ([]byte, []byte, error) {
@@ -2861,22 +2931,50 @@ const checkpointMetadataCachePath = "export/checkpoint-metadata-cache.json.gz"
 // to carry identical bytes — making the cache safe by construction. prev holds
 // entries loaded from disk; next accumulates the entries actually seen this
 // run and is what gets persisted (so blobs for dropped checkpoints age out).
+//
+// prevTrees and nextTrees do the same for per-checkpoint tree listings: the
+// `git ls-tree -r` output of a tree, keyed by that tree's object id.
 type checkpointMetadataCache struct {
-	prev   map[string][]byte
-	next   map[string][]byte
-	active bool // true once a reader actually populated `next` this run
+	prev      map[string][]byte
+	next      map[string][]byte
+	prevTrees map[string][]byte
+	nextTrees map[string][]byte
+	active    bool // true once a reader actually populated `next` this run
 }
 
 type checkpointMetadataCacheFile struct {
 	Version int               `json:"version"`
 	Blobs   map[string][]byte `json:"blobs"`
+	// Trees needs no version bump: an older binary ignores the field, and a
+	// file an older binary wrote simply starts with no tree listings.
+	Trees map[string][]byte `json:"trees,omitempty"`
 }
 
 func newCheckpointMetadataCache(prev map[string][]byte) *checkpointMetadataCache {
 	if prev == nil {
 		prev = map[string][]byte{}
 	}
-	return &checkpointMetadataCache{prev: prev, next: make(map[string][]byte, len(prev))}
+	return &checkpointMetadataCache{prev: prev, next: make(map[string][]byte, len(prev)), prevTrees: map[string][]byte{}, nextTrees: map[string][]byte{}}
+}
+
+// treeListing returns the listing cached for tree and carries it into the
+// entries this run persists, exactly as a blob read does.
+func (c *checkpointMetadataCache) treeListing(tree string) ([]byte, bool) {
+	listing, ok := c.nextTrees[tree]
+	if !ok {
+		listing, ok = c.prevTrees[tree]
+	}
+	if ok {
+		c.nextTrees[tree] = listing
+	}
+	return listing, ok
+}
+
+// recordTreeListing keeps a listing read this run. It does not mark the cache
+// active: whether this run may replace the file is still decided by the blob
+// readers, as before.
+func (c *checkpointMetadataCache) recordTreeListing(tree string, listing []byte) {
+	c.nextTrees[tree] = listing
 }
 
 // The cache holds the raw bytes of every checkpoint metadata blob, which for a
@@ -2901,7 +2999,11 @@ func loadCheckpointMetadataCache(path string) *checkpointMetadataCache {
 	if err := json.NewDecoder(limited).Decode(&file); err != nil || file.Version != checkpointMetadataCacheVersion || file.Blobs == nil {
 		return newCheckpointMetadataCache(nil)
 	}
-	return newCheckpointMetadataCache(file.Blobs)
+	cache := newCheckpointMetadataCache(file.Blobs)
+	if file.Trees != nil {
+		cache.prevTrees = file.Trees
+	}
+	return cache
 }
 
 func saveCheckpointMetadataCache(path string, cache *checkpointMetadataCache) {
@@ -2915,7 +3017,7 @@ func saveCheckpointMetadataCache(path string, cache *checkpointMetadataCache) {
 	if !cache.active {
 		return
 	}
-	file := checkpointMetadataCacheFile{Version: checkpointMetadataCacheVersion, Blobs: cache.next}
+	file := checkpointMetadataCacheFile{Version: checkpointMetadataCacheVersion, Blobs: cache.next, Trees: cache.nextTrees}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	if err := json.NewEncoder(gz).Encode(file); err != nil {
