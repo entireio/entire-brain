@@ -316,7 +316,10 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 	commitSeed := func() error {
 		// Read before the new manifest replaces the one that says which
 		// documents under seed/docs an earlier seed there wrote.
-		ownership := seedDocsOwnershipOf(outputDir, inBrainStore)
+		ownership, err := seedDocsOwnershipOf(outputDir, inBrainStore)
+		if err != nil {
+			return err
+		}
 		// Once a copy is written, seed/docs no longer matches the manifest
 		// there, and anything that ends the refresh before the new manifest
 		// (a failed write, a failed required agent run, the final worktree
@@ -1292,13 +1295,22 @@ const (
 
 // seedDocsOwnershipOf reads which files under outputDir's seed/docs a prune
 // may remove. It runs before the new manifest replaces the one it reads.
-func seedDocsOwnershipOf(outputDir string, inBrainStore bool) seedDocsOwnership {
+//
+// A manifest that is there but cannot be read fails the seed. Load reads a
+// missing manifest as an empty one, so this is not a first seed: the manifest
+// is the only record of the documents an earlier seed wrote, and a seed that
+// went on would publish a manifest without them, after which no record would
+// own their copies and the prune would keep them for good.
+func seedDocsOwnershipOf(outputDir string, inBrainStore bool) (seedDocsOwnership, error) {
 	if inBrainStore {
-		return seedDocsOwnership{all: true}
+		return seedDocsOwnership{all: true}, nil
 	}
 	manifested := map[string]bool{}
 	manifest, err := bmanifest.Load(outputDir)
-	if err == nil && manifest.Sources != nil && manifest.Sources.Seed != nil {
+	if err != nil {
+		return seedDocsOwnership{}, fmt.Errorf("read which seed documents the output holds: %w", err)
+	}
+	if manifest.Sources != nil && manifest.Sources.Seed != nil {
 		for _, doc := range manifest.Sources.Seed.Documents {
 			if doc.SeedPath != "" {
 				manifested[filepath.ToSlash(filepath.Clean(filepath.FromSlash(doc.SeedPath)))] = true
@@ -1328,7 +1340,7 @@ func seedDocsOwnershipOf(outputDir string, inBrainStore bool) seedDocsOwnership 
 			ownership.claims[rel] = []seedCopyClaim{claim}
 		}
 	}
-	return ownership
+	return ownership, nil
 }
 
 // seedUnreadClaims are the claims for one path whose file a seed could not

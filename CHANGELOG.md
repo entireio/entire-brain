@@ -16,7 +16,9 @@ All notable changes to `entire-brain` are recorded here. The format follows
   earlier seed there recorded. A removal that fails for a reason that can
   pass is tried again by the next seed. Two seeds into one `--output`
   directory now take turns, as two into the brain store already did, so
-  neither removes a document the other has just published (#608).
+  neither removes a document the other has just published. A seed into an
+  `--output` directory whose manifest is there but cannot be read now fails
+  instead of reading it as recording nothing (#608).
 
 ## [0.6.0] - 2026-11-29
 

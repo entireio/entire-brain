@@ -1143,7 +1143,7 @@ func TestAClaimOwnsOnlyTheCopyItDescribes(t *testing.T) {
 	if err := writeSeedPruneMarker(outputDir, []string{"seed/docs/listed.md", "seed/docs/made.md", "seed/docs/never.md", "seed/docs/other.md"}, claims); err != nil {
 		t.Fatal(err)
 	}
-	ownership := seedDocsOwnershipOf(outputDir, false)
+	ownership := mustSeedDocsOwnershipOf(t, outputDir, false)
 	for rel, want := range map[string]bool{
 		"seed/docs/listed.md": true,
 		"seed/docs/made.md":   true,
@@ -1189,7 +1189,7 @@ func TestAClaimNeverReadsMoreThanASeedDocument(t *testing.T) {
 	if err := writeSeedPruneMarker(outputDir, []string{rel}, claims); err != nil {
 		t.Fatal(err)
 	}
-	ownership := seedDocsOwnershipOf(outputDir, false)
+	ownership := mustSeedDocsOwnershipOf(t, outputDir, false)
 	if ownership.recorded[rel] || len(ownership.unreadClaims) != 0 {
 		t.Errorf("a claim for a file over the seed document limit: recorded = %v, unread = %v; want neither", ownership.recorded, ownership.unreadClaims)
 	}
@@ -1210,7 +1210,7 @@ func TestARewrittenMarkerKeepsItsClaims(t *testing.T) {
 	if err := writeSeedPruneMarker(outputDir, []string{"seed/docs/a.md"}, map[string][]seedCopyClaim{"seed/docs/a.md": {seedCopyClaimOf(oldBytes)}}); err != nil {
 		t.Fatal(err)
 	}
-	ownership := seedDocsOwnershipOf(outputDir, false)
+	ownership := mustSeedDocsOwnershipOf(t, outputDir, false)
 	scan := &seedScanResult{RepoDir: t.TempDir(), writtenDocs: map[string]bool{}, replacedDocs: map[string]bool{}}
 	claimer := newSeedCopyClaimer(outputDir, scan, &ownership)
 	scan.copyClaimer = claimer
@@ -1226,7 +1226,7 @@ func TestARewrittenMarkerKeepsItsClaims(t *testing.T) {
 	}
 	for content, want := range map[string]bool{string(oldBytes): true, string(newBytes): true, "# someone else's\n": false} {
 		writeSeedPruneFiles(t, outputDir, map[string]string{"seed/docs/a.md": content})
-		if got := seedDocsOwnershipOf(outputDir, false).recorded["seed/docs/a.md"]; got != want {
+		if got := mustSeedDocsOwnershipOf(t, outputDir, false).recorded["seed/docs/a.md"]; got != want {
 			t.Errorf("a.md holding %q: recorded = %v, want %v", content, got, want)
 		}
 	}
@@ -1274,7 +1274,7 @@ func TestAClaimThatCannotBeCheckedIsKept(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(copyPath, 0o600) })
 
-	ownership := seedDocsOwnershipOf(outputDir, false)
+	ownership := mustSeedDocsOwnershipOf(t, outputDir, false)
 	if ownership.recorded["seed/docs/a.md"] || ownership.unreadClaims["seed/docs/a.md"].err == nil {
 		t.Fatalf("an unreadable claimed copy: recorded = %v, unread = %v; want only unread", ownership.recorded, ownership.unreadClaims)
 	}
@@ -1295,7 +1295,7 @@ func TestAClaimThatCannotBeCheckedIsKept(t *testing.T) {
 	if err := os.Chmod(copyPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !seedDocsOwnershipOf(outputDir, false).recorded["seed/docs/a.md"] {
+	if !mustSeedDocsOwnershipOf(t, outputDir, false).recorded["seed/docs/a.md"] {
 		t.Error("once the copy can be read, its claim no longer owns it")
 	}
 }
@@ -1309,7 +1309,7 @@ func TestAPruneWithNoSeedDocsIsDone(t *testing.T) {
 	for _, inBrainStore := range []bool{true, false} {
 		outputDir := t.TempDir()
 		scan := &seedScanResult{RepoDir: t.TempDir()}
-		if retry := pruneSeedDocs(outputDir, scan, map[string]bool{}, seedDocsOwnershipOf(outputDir, inBrainStore)); retry || len(scan.Warnings) > 0 {
+		if retry := pruneSeedDocs(outputDir, scan, map[string]bool{}, mustSeedDocsOwnershipOf(t, outputDir, inBrainStore)); retry || len(scan.Warnings) > 0 {
 			t.Errorf("brain store %v: prune with no seed/docs: retry = %v, warnings = %q", inBrainStore, retry, scan.Warnings)
 		}
 	}
@@ -1651,4 +1651,39 @@ func TestPruneSeedDocsLeavesWhatItCannotSafelyRemove(t *testing.T) {
 			t.Error("a symlinked seed directory was skipped without a warning")
 		}
 	})
+}
+
+// mustSeedDocsOwnershipOf is seedDocsOwnershipOf for an output whose manifest
+// the test expects to be readable.
+func mustSeedDocsOwnershipOf(t *testing.T, outputDir string, inBrainStore bool) seedDocsOwnership {
+	t.Helper()
+	ownership, err := seedDocsOwnershipOf(outputDir, inBrainStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ownership
+}
+
+// TestSeedDocsOwnershipFailsOnAnUnreadableManifest: an explicit --output's
+// manifest is the only record of the documents an earlier seed wrote there.
+// One that is there but cannot be read used to count as an empty record, so
+// a seed whose later manifest write succeeded published a manifest without
+// those documents, and their copies stayed as no seed's, indexed for good.
+// The seed must fail instead. A missing manifest is a first seed and owns
+// nothing.
+func TestSeedDocsOwnershipFailsOnAnUnreadableManifest(t *testing.T) {
+	t.Parallel()
+	outputDir := t.TempDir()
+	ownership, err := seedDocsOwnershipOf(outputDir, false)
+	if err != nil || len(ownership.recorded) != 0 {
+		t.Fatalf("an output with no manifest: recorded = %v, err = %v; want nothing recorded and no error", ownership.recorded, err)
+	}
+
+	writeSeedPruneFiles(t, outputDir, map[string]string{bmanifest.FileName: `{"schema_version": `})
+	if _, err := seedDocsOwnershipOf(outputDir, false); err == nil {
+		t.Fatal("an output whose manifest cannot be read: no error; want the read failure")
+	}
+	if _, err := seedDocsOwnershipOf(outputDir, true); err != nil {
+		t.Errorf("the brain store reads no manifest for ownership: %v", err)
+	}
 }
