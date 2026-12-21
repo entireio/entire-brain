@@ -31,6 +31,13 @@ func TextOverlap(a, b string) float64 {
 	return float64(intersection) / float64(m)
 }
 
+// TextJaccard is |a ∩ b| / |a ∪ b| over the two texts' token sets, in [0, 1].
+// Unlike TextOverlap it penalizes length mismatch, so a short statement whose
+// tokens happen to be contained in a longer one scores low instead of 1.
+func TextJaccard(a, b string) float64 {
+	return jaccard(textTokens(a), textTokens(b))
+}
+
 // jaccard is |a ∩ b| / |a ∪ b|, and 0 when both sets are empty (two facts that
 // say nothing are not evidence of each other).
 func jaccard(a, b map[string]struct{}) float64 {
