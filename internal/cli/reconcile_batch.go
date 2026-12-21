@@ -43,32 +43,14 @@ type reconcileBatchStats struct {
 // independent evidence, so it is dropped before adjudication: no agent call,
 // no published copy, and no resurrection of a retracted or superseded twin.
 // Cross-session near-matches are untouched — they stay the agent's call.
-//
-// Both thresholds must pass. The overlap coefficient alone scores 1.0 for a
-// short statement contained in a longer one, which a later extraction pass can
-// legitimately produce by splitting a fact; Jaccard rejects that containment
-// case while the field twins (one swapped word, an appended clause) clear both.
-const (
-	sessionDupOverlapThreshold = 0.85
-	sessionDupJaccardThreshold = 0.6
-)
-
 func sameSessionNearMatch(candidate, stored factRecord, sessions map[string]struct{}) bool {
-	shared := false
 	for _, a := range stored.Provenance {
-		if a.SessionID == "" {
-			continue
-		}
+		// sessions never holds "", so an empty stored anchor cannot match.
 		if _, ok := sessions[a.SessionID]; ok {
-			shared = true
-			break
+			return factNearDuplicate(candidate.Text, stored.Text)
 		}
 	}
-	if !shared {
-		return false
-	}
-	return factTextOverlap(candidate.Text, stored.Text) >= sessionDupOverlapThreshold &&
-		factTextJaccard(candidate.Text, stored.Text) >= sessionDupJaccardThreshold
+	return false
 }
 
 // dropSameSessionReExtractions removes candidates that near-match a stored
@@ -79,10 +61,6 @@ func sameSessionNearMatch(candidate, stored factRecord, sessions map[string]stru
 // ponytail: a dropped twin's refinements and newer checkpoint anchor are lost
 // with it; the upgrade path is merging its anchors into the kept fact.
 func dropSameSessionReExtractions(candidates, rest []factRecord) ([]factRecord, int) {
-	if len(candidates) == 0 {
-		return candidates, 0
-	}
-	keep := make([]bool, len(candidates))
 	var kept []factRecord
 	for i := len(candidates) - 1; i >= 0; i-- {
 		c := candidates[i]
@@ -92,38 +70,13 @@ func dropSameSessionReExtractions(candidates, rest []factRecord) ([]factRecord, 
 				sessions[a.SessionID] = struct{}{}
 			}
 		}
-		dropped := false
-		if len(sessions) > 0 {
-			for _, f := range rest {
-				if sameSessionNearMatch(c, f, sessions) {
-					dropped = true
-					break
-				}
-			}
-			for _, f := range kept {
-				if dropped {
-					break
-				}
-				if sameSessionNearMatch(c, f, sessions) {
-					dropped = true
-				}
-			}
-		}
-		if !dropped {
-			keep[i] = true
+		twin := func(f factRecord) bool { return sameSessionNearMatch(c, f, sessions) }
+		if !slices.ContainsFunc(rest, twin) && !slices.ContainsFunc(kept, twin) {
 			kept = append(kept, c)
 		}
 	}
-	if len(kept) == len(candidates) {
-		return candidates, 0
-	}
-	out := candidates[:0]
-	for i, c := range candidates {
-		if keep[i] {
-			out = append(out, c)
-		}
-	}
-	return out, len(candidates) - len(out)
+	slices.Reverse(kept)
+	return kept, len(candidates) - len(kept)
 }
 
 func appendUniqueFactID(ids []string, id string) []string {

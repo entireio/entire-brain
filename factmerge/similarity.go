@@ -31,12 +31,34 @@ func TextOverlap(a, b string) float64 {
 	return float64(intersection) / float64(m)
 }
 
-// TextJaccard is |a ∩ b| / |a ∪ b| over the two texts' token sets, in [0, 1].
-// Unlike TextOverlap it penalizes length mismatch, so a short statement whose
-// tokens happen to be contained in a longer one scores low instead of 1.
-func TextJaccard(a, b string) float64 {
-	return jaccard(textTokens(a), textTokens(b))
+// NearDuplicate reports whether two texts make the same statement in slightly
+// different words: overlap coefficient >= 0.85 AND Jaccard >= 0.6 over the
+// token sets. The overlap gate catches re-wordings that swap or append a few
+// tokens; the Jaccard gate rejects the containment case — a short statement
+// whose tokens all appear in a longer one scores overlap 1.0 but is a distinct
+// statement, which a later extraction pass can legitimately produce by
+// splitting a fact. Like TextOverlap this is lexical, not semantic: the caller
+// owns the decision of what a match authorizes.
+func NearDuplicate(a, b string) bool {
+	ta, tb := textTokens(a), textTokens(b)
+	if len(ta) == 0 || len(tb) == 0 {
+		return false
+	}
+	intersection := 0
+	for k := range ta {
+		if _, ok := tb[k]; ok {
+			intersection++
+		}
+	}
+	union := len(ta) + len(tb) - intersection
+	return float64(intersection)/float64(min(len(ta), len(tb))) >= nearDupOverlapThreshold &&
+		float64(intersection)/float64(union) >= nearDupJaccardThreshold
 }
+
+const (
+	nearDupOverlapThreshold = 0.85
+	nearDupJaccardThreshold = 0.6
+)
 
 // jaccard is |a ∩ b| / |a ∪ b|, and 0 when both sets are empty (two facts that
 // say nothing are not evidence of each other).
