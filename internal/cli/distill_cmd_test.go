@@ -506,10 +506,10 @@ func TestRunDistillForBrainRedistillsOnContentChange(t *testing.T) {
 
 	// Count only transcript-chunk invocations (those carry the line-numbered
 	// transcript on stdin), so the reconcile agent's calls don't skew the tally.
-	var transcriptChunks int
+	var transcriptChunks []string
 	run := func(ctx context.Context, dir string, args []string, input []byte, timeout time.Duration) (string, error) {
-		if strings.Contains(string(input), "\tturn one") {
-			transcriptChunks++
+		if strings.Contains(string(input), "\tturn") {
+			transcriptChunks = append(transcriptChunks, string(input))
 		}
 		return "project.tooling.stack\tThe project uses Go.\n", nil
 	}
@@ -518,24 +518,29 @@ func TestRunDistillForBrainRedistillsOnContentChange(t *testing.T) {
 	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	if transcriptChunks != 2 {
-		t.Fatalf("first run should distill both sessions, got %d transcript chunks", transcriptChunks)
+	if len(transcriptChunks) != 2 {
+		t.Fatalf("first run should distill both sessions, got %d transcript chunks", len(transcriptChunks))
 	}
 
 	// Rewrite the main transcript bytes WITHOUT touching session id, checkpoint,
 	// path, or branch — the scenario a compact↔raw re-export or exporter fix
-	// produces. Incremental distill must notice and re-run only that session.
+	// produces. Incremental distill must notice and re-run only that session;
+	// this rewrite keeps the old lines as a prefix, so the extraction watermark
+	// scopes the re-run to the appended line.
 	mainTranscript := filepath.Join(brainDir, filepath.FromSlash("sessions/main/s1.jsonl"))
 	if err := os.WriteFile(mainTranscript, []byte("turn one\nturn two\nturn three\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	transcriptChunks = 0
+	transcriptChunks = nil
 	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
-	if transcriptChunks != 1 {
-		t.Fatalf("content change should re-distill exactly the changed session, got %d transcript chunks", transcriptChunks)
+	if len(transcriptChunks) != 1 {
+		t.Fatalf("content change should re-distill exactly the changed session, got %d transcript chunks: %q", len(transcriptChunks), transcriptChunks)
+	}
+	if !strings.Contains(transcriptChunks[0], "3\tturn three") || strings.Contains(transcriptChunks[0], "turn one") {
+		t.Fatalf("re-distill must cover exactly the changed content, got %q", transcriptChunks[0])
 	}
 }
 
