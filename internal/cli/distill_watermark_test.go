@@ -179,3 +179,67 @@ func TestDistillWatermarkSurvivesFailedTailRetry(t *testing.T) {
 		t.Fatalf("retry must re-dispatch the failed tail, got %q", joined)
 	}
 }
+
+// COR-2502's marathon, at the extraction layer: a 33-hour session exported as
+// duplicate rows advanced through 4 checkpoints, and every advance re-keyed the
+// cache entries and re-extracted the WHOLE transcript (~170 facts per
+// checkpoint). Replay the sequence: each checkpoint must dispatch exactly its
+// new line, and a checkpoint with no new content must dispatch nothing.
+func TestDistillWatermarkStopsMarathonReextraction(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	brainDir := t.TempDir()
+	for path, content := range map[string]string{
+		"sessions/unknown/s1.jsonl": "alpha one\nalpha two\n",
+		"sessions/main/s1.jsonl":    "alpha one\nalpha two\nalpha three\n",
+	} {
+		p := filepath.Join(brainDir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeDuplicateRowFixture(t, now, brainDir, "cp1")
+
+	var inputs []string
+	fakeRun := func(_ context.Context, _ string, _ []string, input []byte, _ time.Duration) (string, error) {
+		inputs = append(inputs, string(input))
+		return fmt.Sprintf("project.testing.chunks\tFact number %d about chunk input.\n", len(inputs)), nil
+	}
+	opts := distillCommandOptions{agent: "command", agentCommand: []string{"fake"}, run: fakeRun, maxChunkBytes: 30, timeout: time.Minute, concurrency: 1}
+
+	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
+		t.Fatalf("initial distill: %v", err)
+	}
+
+	growth := []string{"alpha four\n", "alpha five\n", "alpha six\n"}
+	for tick, addition := range growth {
+		at := now.Add(time.Duration(tick+1) * time.Hour)
+		growTranscript(t, brainDir, addition)
+		writeDuplicateRowFixture(t, at, brainDir, fmt.Sprintf("cp%d", tick+2))
+		rawLen := len(inputs)
+		if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, at); err != nil {
+			t.Fatalf("checkpoint %d distill: %v", tick+2, err)
+		}
+		calls := chunkCallsOnly(inputs[rawLen:])
+		if len(calls) != 1 {
+			t.Fatalf("checkpoint %d must dispatch exactly its new line, got %d calls: %q", tick+2, len(calls), calls)
+		}
+		wantLine := fmt.Sprintf("%d\t%s", tick+4, strings.TrimSuffix(addition, "\n"))
+		if !strings.Contains(calls[0], wantLine) || strings.Contains(calls[0], "alpha three") {
+			t.Fatalf("checkpoint %d must extract only %q, got %q", tick+2, wantLine, calls[0])
+		}
+	}
+
+	// A checkpoint that adds no content (a commit without new conversation)
+	// must cost nothing.
+	writeDuplicateRowFixture(t, now.Add(5*time.Hour), brainDir, "cp9")
+	rawLen := len(inputs)
+	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now.Add(5*time.Hour)); err != nil {
+		t.Fatalf("no-growth checkpoint distill: %v", err)
+	}
+	if calls := chunkCallsOnly(inputs[rawLen:]); len(calls) != 0 {
+		t.Fatalf("a no-growth checkpoint must dispatch nothing, got %q", calls)
+	}
+}
