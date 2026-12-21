@@ -213,6 +213,10 @@ type FactSource struct {
 	CandidatesReconciled int `json:"candidates_reconciled,omitempty"`
 	PromotedWithoutAgent int `json:"promoted_without_agent,omitempty"`
 	ReconcileClusters    int `json:"reconcile_clusters,omitempty"`
+	// SessionDupesDropped counts candidates dropped as same-session
+	// re-extractions before adjudication (COR-2502). They are not published
+	// and cost no agent call.
+	SessionDupesDropped int `json:"session_dupes_dropped,omitempty"`
 	// PendingReconcile counts staged candidates still on disk at summary time —
 	// including interrupted extraction, failed decisions, and queued review.
 	// They are excluded from Facts (not published). Distill retries failed

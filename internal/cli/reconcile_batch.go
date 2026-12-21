@@ -28,10 +28,55 @@ const reconcileFlagThreshold = 0.20
 // reconcileBatchStats is what the pass reports up to the distill summary, so
 // the staging flow is visible rather than looking like missing facts.
 type reconcileBatchStats struct {
-	Candidates int // staged candidates adjudicated (includes resumed leftovers)
-	Promoted   int // auto-promoted to active with no agent call
-	Clusters   int // similarity clusters sent to the agent
-	AgentCalls int // actual agent round-trips (waves across all clusters)
+	Candidates   int // staged candidates adjudicated (includes resumed leftovers)
+	Promoted     int // auto-promoted to active with no agent call
+	Clusters     int // similarity clusters sent to the agent
+	AgentCalls   int // actual agent round-trips (waves across all clusters)
+	SessionDupes int // same-session re-extractions dropped before adjudication
+}
+
+// Checkpoint distillation re-reads a session's transcript (regenerated compact
+// transcripts and re-keyed duplicate export rows defeat the chunk cache), so
+// one learning re-surfaces at every checkpoint with drifted wording and a
+// fresh content-derived id (COR-2502). Within ONE session a candidate that
+// near-matches an already-recorded statement is that re-extraction, not
+// independent evidence, so it is dropped before adjudication: no agent call,
+// no published copy, and no resurrection of a retracted or superseded twin.
+// Cross-session near-matches are untouched — they stay the agent's call.
+func sameSessionNearMatch(candidate, stored factRecord, sessions map[string]struct{}) bool {
+	for _, a := range stored.Provenance {
+		// sessions never holds "", so an empty stored anchor cannot match.
+		if _, ok := sessions[a.SessionID]; ok {
+			return factNearDuplicate(candidate.Text, stored.Text)
+		}
+	}
+	return false
+}
+
+// dropSameSessionReExtractions removes candidates that near-match a stored
+// fact (any status) or a fellow candidate sharing a session anchor. Candidates
+// arrive oldest-first; scanning newest-first keeps the newest wording when a
+// run carries twins (duplicate export rows of one session), while a twin of a
+// stored fact is dropped in the stored fact's favor.
+// ponytail: a dropped twin's refinements and newer checkpoint anchor are lost
+// with it; the upgrade path is merging its anchors into the kept fact.
+func dropSameSessionReExtractions(candidates, rest []factRecord) ([]factRecord, int) {
+	var kept []factRecord
+	for i := len(candidates) - 1; i >= 0; i-- {
+		c := candidates[i]
+		sessions := make(map[string]struct{}, len(c.Provenance))
+		for _, a := range c.Provenance {
+			if a.SessionID != "" {
+				sessions[a.SessionID] = struct{}{}
+			}
+		}
+		twin := func(f factRecord) bool { return sameSessionNearMatch(c, f, sessions) }
+		if !slices.ContainsFunc(rest, twin) && !slices.ContainsFunc(kept, twin) {
+			kept = append(kept, c)
+		}
+	}
+	slices.Reverse(kept)
+	return kept, len(candidates) - len(kept)
 }
 
 func appendUniqueFactID(ids []string, id string) []string {
@@ -77,6 +122,8 @@ func reconcileStagedCandidates(ctx context.Context, run base.DistillAgentRunner,
 		}
 		return candidates[i].ID < candidates[j].ID
 	})
+
+	candidates, stats.SessionDupes = dropSameSessionReExtractions(candidates, rest)
 
 	flagged, clusters, anchored := clusterFlaggedCandidates(candidates, rest)
 

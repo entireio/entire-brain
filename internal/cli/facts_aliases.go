@@ -50,6 +50,8 @@ func factRecordID(text string, sortedPaths []string) string {
 
 func factTextOverlap(a, b string) float64 { return factmerge.TextOverlap(a, b) }
 
+func factNearDuplicate(a, b string) bool { return factmerge.NearDuplicate(a, b) }
+
 func validFactPath(path string) bool { return factmerge.ValidPath(path) }
 
 func normalizeFactPaths(paths []string) []string { return factmerge.NormalizePaths(paths) }

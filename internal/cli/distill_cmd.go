@@ -974,9 +974,9 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 	fmt.Fprintf(cmd.OutOrStdout(), "distilled %d facts (%d distilled, %d authored, %d superseded) from %d chunks\n",
 		source.Facts, source.Distilled, source.Authored, source.Superseded, source.ChunksScanned)
 	if source.CandidatesReconciled > 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "reconciled %d candidates: %d promoted without an agent call, %d adjudicated in %d similarity cluster(s) (%d agent calls)\n",
-			source.CandidatesReconciled, source.PromotedWithoutAgent,
-			source.CandidatesReconciled-source.PromotedWithoutAgent, source.ReconcileClusters, source.ReconcileCalls)
+		fmt.Fprintf(cmd.OutOrStdout(), "reconciled %d candidates: %d promoted without an agent call, %d dropped as same-session re-extractions, %d adjudicated in %d similarity cluster(s) (%d agent calls)\n",
+			source.CandidatesReconciled, source.PromotedWithoutAgent, source.SessionDupesDropped,
+			source.CandidatesReconciled-source.PromotedWithoutAgent-source.SessionDupesDropped, source.ReconcileClusters, source.ReconcileCalls)
 	}
 	if source.PendingReconcile > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "%d candidates remain unpublished; rerun distill to retry failed decisions\n", source.PendingReconcile)
@@ -1309,6 +1309,7 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		warnings = append(warnings, recWarnings...)
 		batchTotals.Candidates += stats.Candidates
 		batchTotals.Promoted += stats.Promoted
+		batchTotals.SessionDupes += stats.SessionDupes
 		batchTotals.Clusters += stats.Clusters
 		batchTotals.AgentCalls += stats.AgentCalls
 		reconcileAgentCalls += stats.AgentCalls
@@ -1609,6 +1610,7 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		source.CandidatesReconciled = batchTotals.Candidates
 		source.PromotedWithoutAgent = batchTotals.Promoted
 		source.ReconcileClusters = batchTotals.Clusters
+		source.SessionDupesDropped = batchTotals.SessionDupes
 		source.TotalAgentCalls = extractionAgentCalls + reconcileAgentCalls
 		source.TokenUsage = usageCollector.summary(source.TotalAgentCalls)
 		source.ExtractionWaitSeconds = extractionSeconds
