@@ -177,11 +177,6 @@ type preparedSession struct {
 	rawBytes    int
 	preBytes    int
 	chunks      []transcriptChunk
-	// chunkHashes covers the transcript past the watermark cut (salted, in
-	// chunk order), including chunks the cache let this run skip; it becomes
-	// the session's cache record. chunks above holds only the chunks to
-	// dispatch.
-	chunkHashes []string
 	// watermark is the record the session earns when every chunk succeeds:
 	// extraction has covered the whole preprocessed transcript as of this run.
 	watermark distillWatermark
@@ -361,31 +356,17 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 				// Cut at the content-validated watermark: lines extraction has
 				// already covered never reach the chunker, so neither cache-key
 				// churn (a duplicated session re-keyed by its new checkpoint)
-				// nor a partially filled tail chunk re-extracts them. A force
-				// run re-extracts everything, same as it bypasses chunk reuse.
+				// nor a partially filled tail chunk re-extracts them. Facts
+				// from the skipped prefix are already in the store, and
+				// upsert-by-content-id makes even a stale skip harmless. A
+				// force run re-extracts everything: it just DROPPED the
+				// distilled facts it is about to regenerate.
 				watermarkCut := 0
 				if !distillOpts.force {
 					watermarkCut = distillWatermarkCut(prevCache, ps.branch, ps.session.SessionID, distillInput, distillOpts.cacheSalt)
 				}
 				ps.watermark = distillContentWatermark(distillInput, distillOpts.cacheSalt)
 				ps.chunks = chunkTranscriptFrom(distillInput, watermarkCut, distillOpts.maxChunkBytes)
-				ps.chunkHashes = distillChunkHashes(ps.chunks, distillOpts.cacheSalt)
-				if !distillOpts.force {
-					// Re-dispatch only chunks the cache has not seen succeed.
-					// Facts from skipped chunks are already in the store, and
-					// upsert-by-content-id makes even a stale skip harmless. A
-					// force run bypasses reuse: it just DROPPED the distilled
-					// facts it is about to regenerate.
-					if done := prevCache.chunkSet(distillSessionCacheKeyFor(ps.branch, ps.session, duplicateKeys)); len(done) > 0 {
-						kept := ps.chunks[:0]
-						for i := range ps.chunks {
-							if !done[ps.chunkHashes[i]] {
-								kept = append(kept, ps.chunks[i])
-							}
-						}
-						ps.chunks = kept
-					}
-				}
 				ps.release = releaseWork
 				f <- ps
 			}(ps)
@@ -627,21 +608,18 @@ type transcriptChunk struct {
 type distillCache struct {
 	Version  int               `json:"version"`
 	Sessions map[string]string `json:"sessions"`
-	// Chunks records, per session cache key, the content hashes of the
-	// transcript chunks whose agent calls succeeded. Chunking is prefix-stable
-	// (greedy by line from the watermark cut), so a GROWN transcript — the
-	// per-commit checkpoint distill — keeps earlier chunks byte-identical and
-	// re-dispatches only the hashes this map has not seen. Absent on older
-	// cache files: no reuse, one full distill repopulates it.
-	Chunks map[string][]string `json:"chunks,omitempty"`
 	// Watermarks records, per PLAIN branch+session key, how far into the
 	// session's preprocessed transcript extraction has already run. The session
-	// and chunk records above churn with the checkpoint-discriminated keys a
-	// duplicated export earns (COR-2502: every checkpoint re-keyed them and the
-	// whole transcript re-extracted), so the watermark deliberately ignores the
+	// records above churn with the checkpoint-discriminated keys a duplicated
+	// export earns (COR-2502: every checkpoint re-keyed them and the whole
+	// transcript re-extracted), so the watermark deliberately ignores the
 	// checkpoint: it is validated by content instead — the stored prefix hash
 	// must match the current transcript's first Lines lines, or the cut falls
-	// back to zero and the run re-extracts in full.
+	// back to zero and the run re-extracts in full. The watermark replaced the
+	// per-chunk hash cache ("chunks" in older cache files, ignored on read):
+	// the chunk cache only skipped work for byte-identical re-chunkings under
+	// a stable key, which the watermark subsumes, and its record was dropped
+	// on failure anyway.
 	Watermarks map[string]distillWatermark `json:"watermarks,omitempty"`
 }
 
@@ -652,30 +630,6 @@ type distillWatermark struct {
 	Lines      int    `json:"lines"`
 	PrefixHash string `json:"prefix_hash"`
 	Salt       string `json:"salt"`
-}
-
-// chunkSet returns the recorded chunk hashes for a cache key as a lookup set.
-func (c distillCache) chunkSet(key string) map[string]bool {
-	hashes := c.Chunks[key]
-	if len(hashes) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(hashes))
-	for _, h := range hashes {
-		set[h] = true
-	}
-	return set
-}
-
-// carryChunks copies the previous cache's chunk record for key, so a session
-// that is skipped, cached, or lazily re-keyed keeps its chunk reuse.
-func carryDistillChunks(dst *distillCache, src distillCache, dstKey, srcKey string) {
-	if hashes, ok := src.Chunks[srcKey]; ok {
-		if dst.Chunks == nil {
-			dst.Chunks = make(map[string][]string)
-		}
-		dst.Chunks[dstKey] = hashes
-	}
 }
 
 // distillWatermarkCut returns how many leading lines of content are already
@@ -739,24 +693,12 @@ func setDistillWatermark(cache *distillCache, branch, sessionID string, wm disti
 
 // carryDistillWatermark copies the previous cache's watermark for the session,
 // so a skipped, cached, or FAILED session keeps its extraction progress — the
-// failure path drops the session's fingerprint and chunk record on purpose
-// (retry), and without this carry a retry would re-extract from line zero.
+// failure path drops the session's fingerprint on purpose (retry), and
+// without this carry a retry would re-extract from line zero.
 func carryDistillWatermark(dst *distillCache, src distillCache, branch, sessionID string) {
 	if wm, ok := src.Watermarks[distillSessionCacheKey(branch, sessionID)]; ok {
 		setDistillWatermark(dst, branch, sessionID, wm)
 	}
-}
-
-// distillChunkHashes hashes each chunk's exact agent input together with the
-// configuration salt, so a prompt/model/taxonomy change invalidates chunk
-// reuse exactly like it invalidates session fingerprints.
-func distillChunkHashes(chunks []transcriptChunk, salt string) []string {
-	hashes := make([]string, len(chunks))
-	for i, chunk := range chunks {
-		sum := sha256.Sum256([]byte(salt + "\x00" + chunk.Text))
-		hashes[i] = "sha256:" + hex.EncodeToString(sum[:])
-	}
-	return hashes
 }
 
 type distillPlan struct {
@@ -1340,14 +1282,18 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		cache := newCache
 		if !final && (!distillOpts.force || resumeOnly) {
 			cache = distillCache{
-				Version:  distillCacheVersion,
-				Sessions: make(map[string]string, len(prevCache.Sessions)+len(newCache.Sessions)),
-				Chunks:   make(map[string][]string, len(prevCache.Chunks)+len(newCache.Chunks)),
+				Version:    distillCacheVersion,
+				Sessions:   make(map[string]string, len(prevCache.Sessions)+len(newCache.Sessions)),
+				Watermarks: make(map[string]distillWatermark, len(prevCache.Watermarks)+len(newCache.Watermarks)),
 			}
 			maps.Copy(cache.Sessions, prevCache.Sessions)
 			maps.Copy(cache.Sessions, newCache.Sessions)
-			maps.Copy(cache.Chunks, prevCache.Chunks)
-			maps.Copy(cache.Chunks, newCache.Chunks)
+			// This run's watermark wins over the previous cache's even when it
+			// is shorter (a rewritten transcript shrinks it); a stale winner is
+			// harmless either way, because the prefix hash must match before a
+			// watermark skips anything.
+			maps.Copy(cache.Watermarks, prevCache.Watermarks)
+			maps.Copy(cache.Watermarks, newCache.Watermarks)
 		}
 		return saveDistillCache(brainDir, cache)
 	}
@@ -1499,7 +1445,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			key := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			if prev, ok := prevCache.Sessions[key]; ok {
 				newCache.Sessions[key] = prev
-				carryDistillChunks(&newCache, prevCache, key, key)
 			} else if prev, ok := prevCache.Sessions[session.SessionID]; ok {
 				// A legacy entry stays under its legacy key (and formula) until
 				// its session is actually visited and grandfathered — copying it
@@ -1528,7 +1473,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			cacheHits++
 			cachedKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[cachedKey] = ps.fingerprint // unchanged; retain in cache and keep existing facts
-			carryDistillChunks(&newCache, prevCache, cachedKey, cachedKey)
 			carryDistillWatermark(&newCache, prevCache, branch, session.SessionID)
 			reportProgress()
 			continue
@@ -1625,10 +1569,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		if !sessionFailed {
 			doneKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[doneKey] = ps.fingerprint
-			if newCache.Chunks == nil {
-				newCache.Chunks = make(map[string][]string)
-			}
-			newCache.Chunks[doneKey] = ps.chunkHashes
 			setDistillWatermark(&newCache, branch, session.SessionID, ps.watermark)
 			rebuiltSessionCount[session.SessionID]++
 			// Even a session that yields no facts obsoletes what it used to
@@ -1637,10 +1577,10 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 				storeDirty = true
 			}
 		} else {
-			// The failure path drops the fingerprint and chunk record so the
-			// next run retries — but the lines BEFORE the watermark were
-			// extracted by an earlier successful run, and losing that would
-			// make the retry re-extract the whole transcript.
+			// The failure path drops the fingerprint so the next run retries —
+			// but the lines BEFORE the watermark were extracted by an earlier
+			// successful run, and losing that would make the retry re-extract
+			// the whole transcript.
 			carryDistillWatermark(&newCache, prevCache, branch, session.SessionID)
 		}
 		reportProgress()
