@@ -194,6 +194,26 @@ func TestCustomReplaceRefBaseBypassesTheCachedListing(t *testing.T) {
 	assertReplacementBypassesCachedListing(t)
 }
 
+// Git reads only base+<object id> as a replacement, so a ref that merely
+// shares a slashless base must not switch the cache off.
+func TestRefSharingTheReplacePrefixKeepsTheCache(t *testing.T) {
+	t.Setenv("GIT_REPLACE_REF_BASE", "refs/custom")
+	repo := newPerCheckpointRefRepo(t)
+	var commit string
+	for _, id := range perCheckpointFixtureIDs {
+		_, commit = perCheckpointRefFixture(t, repo, id, "session-"+id[len(id)-2:])
+	}
+	gitHardenRun(t, repo, "update-ref", "refs/custom-branch", commit)
+	runner := &gitListingCountingRunner{}
+	cachePath := filepath.Join(t.TempDir(), filepath.FromSlash(checkpointMetadataCachePath))
+	loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
+	runner.listings()
+	loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
+	if got := runner.listings(); len(got) != 0 {
+		t.Fatalf("a ref that only shares the replace prefix switched the cache off: %v", got)
+	}
+}
+
 func TestReplaceRefBaseFollowsGit(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

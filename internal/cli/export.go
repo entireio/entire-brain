@@ -2250,7 +2250,9 @@ func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repo
 		ref, object, _ := strings.Cut(strings.TrimSpace(line), " ")
 		if id, ok := checkpointIDFromRefName(ref); ok {
 			refs[id] = perCheckpointRef{Ref: ref, Object: strings.TrimSpace(object)}
-		} else if replaceListable && ref != "" && strings.HasPrefix(ref, replaceBase) {
+		} else if suffix, ok := strings.CutPrefix(ref, replaceBase); ok && replaceListable && isGitObjectID(suffix) {
+			// Git reads base+<object id> as a replacement and nothing else,
+			// so another ref that only shares the prefix does not count.
 			replaced = true
 		}
 	}
