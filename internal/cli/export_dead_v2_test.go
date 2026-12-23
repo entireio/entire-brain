@@ -36,7 +36,7 @@ func TestLoadConfiguredCheckpointSnapshotIgnoresCheckpointsVersionSetting(t *tes
 
 			root := checkpointPath("aaa111aaa111")
 			runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
-				fakeCommandKey("git", "for-each-ref", checkpointRefsAndOIDs, checkpointRefPrefix): {},
+				fakeCommandKey("git", checkpointRefListingArgs()...): {},
 				fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef): {
 					stdout: root + "/metadata.json\n" + root + "/0/metadata.json\n" + root + "/0/full.jsonl\n",
 				},

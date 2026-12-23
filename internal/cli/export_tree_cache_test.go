@@ -106,6 +106,28 @@ func perCheckpointRefFixture(t *testing.T, repo, id, sessionID string) (ref, com
 
 var perCheckpointFixtureIDs = []string{"01KVBJCWYA4YW6J5M9GP655H01", "01KVBJCWYA4YW6J5M9GP655H02", "01KVBJCWYA4YW6J5M9GP655H03"}
 
+// loadCachedCheckpointSnapshot loads the local snapshot through the metadata
+// cache at cachePath and saves the cache, as one export pass does.
+func loadCachedCheckpointSnapshot(t *testing.T, runner CommandRunner, repo, cachePath string) map[string]selectedSession {
+	t.Helper()
+	cache := loadCheckpointMetadataCache(cachePath)
+	snapshot, warnings, err := loadLocalCheckpointUnionSnapshot(context.Background(), runner, repo, checkpointBackendGitBranch, false, 0, checkpointBranchDestinations{}, nil, cache, true)
+	if err != nil {
+		t.Fatalf("load snapshot: %v (warnings %v)", err, warnings)
+	}
+	defer snapshot.Cleanup()
+	saveCheckpointMetadataCache(cachePath, cache)
+	return snapshot.Selected
+}
+
+func selectedSessionIDs(selected map[string]selectedSession) []string {
+	var sessions []string
+	for _, session := range selected {
+		sessions = append(sessions, session.SessionID)
+	}
+	return sessions
+}
+
 // TestIdleSnapshotListsNoUnmovedCheckpointRef is the part of issue 683 that
 // grows with history: every watch tick loaded the local snapshot twice, and
 // each load listed every git-refs checkpoint, so an idle tick spawned two
@@ -124,14 +146,7 @@ func TestIdleSnapshotListsNoUnmovedCheckpointRef(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), filepath.FromSlash(checkpointMetadataCachePath))
 	load := func() map[string]selectedSession {
 		t.Helper()
-		cache := loadCheckpointMetadataCache(cachePath)
-		snapshot, warnings, err := loadLocalCheckpointUnionSnapshot(context.Background(), runner, repo, checkpointBackendGitBranch, false, 0, checkpointBranchDestinations{}, nil, cache, true)
-		if err != nil {
-			t.Fatalf("load snapshot: %v (warnings %v)", err, warnings)
-		}
-		defer snapshot.Cleanup()
-		saveCheckpointMetadataCache(cachePath, cache)
-		return snapshot.Selected
+		return loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
 	}
 
 	first := load()
@@ -159,12 +174,43 @@ func TestIdleSnapshotListsNoUnmovedCheckpointRef(t *testing.T) {
 	if len(got) != 1 || slices.Contains(got[0], moved) || !slices.Contains(got[0], movedCommit) {
 		t.Fatalf("a moved ref should be listed once, by its new commit id: %v", got)
 	}
-	var sessions []string
-	for _, session := range third {
-		sessions = append(sessions, session.SessionID)
-	}
-	if !slices.Contains(sessions, "session-moved") {
+	if sessions := selectedSessionIDs(third); !slices.Contains(sessions, "session-moved") {
 		t.Fatalf("the moved ref's new session was not read: %v", sessions)
+	}
+}
+
+// A replace ref changes what git reads for a commit id without moving the
+// ref, so a listing cached under that id would hide the replacement. With any
+// replacement in the repository, every ref is listed live, as on main.
+func TestReplaceRefBypassesTheCachedListing(t *testing.T) {
+	t.Parallel()
+	repo := newPerCheckpointRefRepo(t)
+	ids := perCheckpointFixtureIDs
+	var replacedCommit string
+	for i, id := range ids {
+		_, commit := perCheckpointRefFixture(t, repo, id, "session-"+id[len(id)-2:])
+		if i == 1 {
+			replacedCommit = commit
+		}
+	}
+	runner := &gitListingCountingRunner{}
+	cachePath := filepath.Join(t.TempDir(), filepath.FromSlash(checkpointMetadataCachePath))
+	loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
+	runner.listings()
+
+	replacement := writeCheckpointRefCommit(t, repo, map[string]string{
+		"metadata.json":   `{"checkpoint_id":"` + ids[1] + `","branch":"main","sessions":[{"metadata":"/0/metadata.json","transcript":"/0/full.jsonl"}]}`,
+		"0/metadata.json": `{"checkpoint_id":"` + ids[1] + `","session_id":"session-replaced","branch":"main","agent":"Claude Code","created_at":"2026-12-01T11:00:00Z"}`,
+		"0/full.jsonl":    `{"type":"user","sessionId":"session-replaced","message":{"role":"user","content":"why"}}` + "\n",
+	})
+	gitHardenRun(t, repo, "replace", replacedCommit, replacement)
+
+	selected := loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
+	if got := runner.listings(); len(got) != len(ids) {
+		t.Fatalf("with a replace ref every checkpoint should be listed live, got %d listings: %v", len(got), got)
+	}
+	if sessions := selectedSessionIDs(selected); !slices.Contains(sessions, "session-replaced") {
+		t.Fatalf("the replacement's session was not read: %v", sessions)
 	}
 }
 

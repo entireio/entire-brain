@@ -40,10 +40,10 @@ func compactV1Fixture(t *testing.T, withCompact bool) (string, *fakeCommandRunne
 	}
 
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
-		fakeCommandKey("git", "for-each-ref", checkpointRefsAndOIDs, checkpointRefPrefix): {},
-		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                  {stdout: tree},
-		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):                {},
-		fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/metadata.json"):      {stdout: summary},
+		fakeCommandKey("git", checkpointRefListingArgs()...):                         {},
+		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):             {stdout: tree},
+		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1OriginRef):           {},
+		fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/metadata.json"): {stdout: summary},
 		fakeCommandKey("git", "cat-file", "-p", v1MainRef+":"+root+"/0/metadata.json"): {
 			stdout: `{"checkpoint_id":"aaa111aaa111","session_id":"session-one","branch":"main","created_at":"2026-01-01T00:00:00Z"}`,
 		},
