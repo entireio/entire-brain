@@ -184,14 +184,19 @@ func TestIdleSnapshotListsNoUnmovedCheckpointRef(t *testing.T) {
 // replacement in the repository, every ref is listed live, as on main.
 func TestReplaceRefBypassesTheCachedListing(t *testing.T) {
 	t.Parallel()
-	assertReplacementBypassesCachedListing(t)
+	assertReplacementBypassesCachedListing(t, false)
+}
+
+func TestUpperCaseReplaceRefBypassesTheCachedListing(t *testing.T) {
+	t.Parallel()
+	assertReplacementBypassesCachedListing(t, true)
 }
 
 // Git appends the object id to GIT_REPLACE_REF_BASE with no separator, so a
 // base without a trailing slash names refs like refs/custom<oid>.
 func TestCustomReplaceRefBaseBypassesTheCachedListing(t *testing.T) {
 	t.Setenv("GIT_REPLACE_REF_BASE", "refs/custom")
-	assertReplacementBypassesCachedListing(t)
+	assertReplacementBypassesCachedListing(t, false)
 }
 
 // Git reads only base+<object id> as a replacement, so a ref that merely
@@ -249,7 +254,7 @@ func TestReplaceRefBaseFollowsGit(t *testing.T) {
 	}
 }
 
-func assertReplacementBypassesCachedListing(t *testing.T) {
+func assertReplacementBypassesCachedListing(t *testing.T, upper bool) {
 	t.Helper()
 	repo := newPerCheckpointRefRepo(t)
 	ids := perCheckpointFixtureIDs
@@ -270,7 +275,13 @@ func assertReplacementBypassesCachedListing(t *testing.T) {
 		"0/metadata.json": `{"checkpoint_id":"` + ids[1] + `","session_id":"session-replaced","branch":"main","agent":"Claude Code","created_at":"2026-12-01T11:00:00Z"}`,
 		"0/full.jsonl":    `{"type":"user","sessionId":"session-replaced","message":{"role":"user","content":"why"}}` + "\n",
 	})
-	gitHardenRun(t, repo, "replace", replacedCommit, replacement)
+	if upper {
+		// Git honors a replace ref whose object id is written in upper case.
+		base, _ := replaceRefBase()
+		gitHardenRun(t, repo, "update-ref", base+strings.ToUpper(replacedCommit), replacement)
+	} else {
+		gitHardenRun(t, repo, "replace", replacedCommit, replacement)
+	}
 
 	selected := loadCachedCheckpointSnapshot(t, runner, repo, cachePath)
 	if got := runner.listings(); len(got) != len(ids) {

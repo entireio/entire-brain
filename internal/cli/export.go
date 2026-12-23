@@ -2250,9 +2250,10 @@ func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repo
 		ref, object, _ := strings.Cut(strings.TrimSpace(line), " ")
 		if id, ok := checkpointIDFromRefName(ref); ok {
 			refs[id] = perCheckpointRef{Ref: ref, Object: strings.TrimSpace(object)}
-		} else if suffix, ok := strings.CutPrefix(ref, replaceBase); ok && replaceListable && isGitObjectID(suffix) {
+		} else if suffix, ok := strings.CutPrefix(ref, replaceBase); ok && replaceListable && isGitObjectID(strings.ToLower(suffix)) {
 			// Git reads base+<object id> as a replacement and nothing else,
-			// so another ref that only shares the prefix does not count.
+			// so another ref that only shares the prefix does not count. Its
+			// hex parser takes either case, so this check does too.
 			replaced = true
 		}
 	}
