@@ -2214,47 +2214,45 @@ type perCheckpointRef struct {
 const checkpointRefsAndOIDs = "--format=%(refname) %(objectname)"
 
 // checkpointRefListingArgs lists the per-checkpoint namespace and, in the same
-// call, the refs git reads replacement objects from. The replace namespace
-// comes last, so a caller finds it at the end of the argv.
+// call, the refs git reads replacement objects from, when those can be listed.
 func checkpointRefListingArgs() []string {
-	return []string{"for-each-ref", checkpointRefsAndOIDs, checkpointRefPrefix, replaceRefBase()}
+	args := []string{"for-each-ref", checkpointRefsAndOIDs, checkpointRefPrefix}
+	if base, listable := replaceRefBase(); listable {
+		args = append(args, base+"*")
+	}
+	return args
 }
 
-// replaceRefBase is where git looks up replacement objects:
-// GIT_REPLACE_REF_BASE when it names a ref namespace, else refs/replace/.
-func replaceRefBase() string {
-	base := os.Getenv("GIT_REPLACE_REF_BASE")
-	if !strings.HasPrefix(base, "refs/") {
-		return "refs/replace/"
+// replaceRefBase is the prefix git reads replacement objects from: exactly
+// GIT_REPLACE_REF_BASE when it is set, else refs/replace/. Git appends the
+// object id to it with no separator, so no slash is implied. listable is false
+// for a base outside refs/, which for-each-ref cannot enumerate.
+func replaceRefBase() (base string, listable bool) {
+	base, set := os.LookupEnv("GIT_REPLACE_REF_BASE")
+	if !set {
+		return "refs/replace/", true
 	}
-	if !strings.HasSuffix(base, "/") {
-		base += "/"
-	}
-	return base
+	return base, strings.HasPrefix(base, "refs/")
 }
 
 func probeLocalPerCheckpointRefs(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool) (map[string]perCheckpointRef, []string, error) {
 	refs := make(map[string]perCheckpointRef)
-	args := checkpointRefListingArgs()
-	replaceBase := args[len(args)-1]
-	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, args...)
+	replaceBase, replaceListable := replaceRefBase()
+	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, checkpointRefListingArgs()...)
 	warnings := warningLines("checkpoint refs", stderr)
 	if err != nil {
 		warnings = append(warnings, "checkpoint ref namespace unavailable: "+err.Error())
 		return refs, warnings, err
 	}
-	replaced := false
+	// A base that cannot be listed may hide a replacement, so it counts as one.
+	replaced := !replaceListable
 	for _, line := range strings.Split(string(stdout), "\n") {
 		ref, object, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if strings.HasPrefix(ref, replaceBase) {
+		if id, ok := checkpointIDFromRefName(ref); ok {
+			refs[id] = perCheckpointRef{Ref: ref, Object: strings.TrimSpace(object)}
+		} else if replaceListable && ref != "" && strings.HasPrefix(ref, replaceBase) {
 			replaced = true
-			continue
 		}
-		id, ok := checkpointIDFromRefName(ref)
-		if !ok {
-			continue
-		}
-		refs[id] = perCheckpointRef{Ref: ref, Object: strings.TrimSpace(object)}
 	}
 	if replaced {
 		// A replacement changes what ls-tree reads for an object id without

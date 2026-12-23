@@ -184,6 +184,53 @@ func TestIdleSnapshotListsNoUnmovedCheckpointRef(t *testing.T) {
 // replacement in the repository, every ref is listed live, as on main.
 func TestReplaceRefBypassesTheCachedListing(t *testing.T) {
 	t.Parallel()
+	assertReplacementBypassesCachedListing(t)
+}
+
+// Git appends the object id to GIT_REPLACE_REF_BASE with no separator, so a
+// base without a trailing slash names refs like refs/custom<oid>.
+func TestCustomReplaceRefBaseBypassesTheCachedListing(t *testing.T) {
+	t.Setenv("GIT_REPLACE_REF_BASE", "refs/custom")
+	assertReplacementBypassesCachedListing(t)
+}
+
+func TestReplaceRefBaseFollowsGit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		set      bool
+		value    string
+		base     string
+		listable bool
+	}{
+		{name: "unset", base: "refs/replace/", listable: true},
+		{name: "no trailing slash", set: true, value: "refs/custom", base: "refs/custom", listable: true},
+		{name: "trailing slash", set: true, value: "refs/custom/", base: "refs/custom/", listable: true},
+		{name: "empty", set: true, value: "", base: "", listable: false},
+		{name: "outside refs", set: true, value: "custom/", base: "custom/", listable: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.set {
+				t.Setenv("GIT_REPLACE_REF_BASE", tc.value)
+			} else {
+				t.Setenv("GIT_REPLACE_REF_BASE", "")
+				if err := os.Unsetenv("GIT_REPLACE_REF_BASE"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			base, listable := replaceRefBase()
+			if base != tc.base || listable != tc.listable {
+				t.Fatalf("replaceRefBase() = %q, %v; want %q, %v", base, listable, tc.base, tc.listable)
+			}
+			args := checkpointRefListingArgs()
+			if hasPattern := slices.Contains(args, tc.base+"*"); hasPattern != tc.listable {
+				t.Fatalf("listing args %v: replace pattern present=%v, want %v", args, hasPattern, tc.listable)
+			}
+		})
+	}
+}
+
+func assertReplacementBypassesCachedListing(t *testing.T) {
+	t.Helper()
 	repo := newPerCheckpointRefRepo(t)
 	ids := perCheckpointFixtureIDs
 	var replacedCommit string
