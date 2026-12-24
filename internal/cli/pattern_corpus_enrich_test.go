@@ -2,6 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,13 +81,49 @@ func TestLinkEpisodeFacts(t *testing.T) {
 		{ID: "f1", Status: "active", Branch: "main", Text: "The worktree fingerprint hashes git status and the binary diff.", Locus: []string{"worktreefingerprint"}, Paths: []string{"architecture.x.y"}},
 		{ID: "f2", Status: "active", Branch: "main", Text: "Unrelated note about colors.", Paths: []string{"misc.x.y"}},
 	}
-	links := linkEpisodeFacts(facts, "fix the worktree fingerprint and run tests", nil)
+	links := linkEpisodeFacts(newFactLinkIndex(facts), "fix the worktree fingerprint and run tests", nil)
 	if len(links) != 1 || links[0].factID != "f1" {
 		t.Errorf("links = %+v, want only f1", links)
 	}
 	// Graceful: no facts -> no links.
-	if l := linkEpisodeFacts(nil, "anything", nil); l != nil {
+	if l := linkEpisodeFacts(newFactLinkIndex(nil), "anything", nil); l != nil {
 		t.Errorf("expected nil links with no facts, got %+v", l)
+	}
+}
+
+func TestLinkEpisodeFactsRanksByOverlapThenFactOrder(t *testing.T) {
+	facts := []factRecord{
+		{ID: "one", Status: "active", Text: "worktree worktree worktree"},
+		{ID: "retired", Status: "retracted", Text: "worktree fingerprint parser"},
+		{ID: "two", Status: "active", Text: "worktree fingerprint"},
+		{ID: "locus", Status: "active", Text: "parser", Locus: []string{"Fingerprint"}},
+		{ID: "file", Status: "active", Text: "snapshot"},
+		{ID: "tie", Status: "active", Text: "parser"},
+		{ID: "over-cap", Status: "active", Text: "parser"},
+	}
+	links := linkEpisodeFacts(newFactLinkIndex(facts), "worktree fingerprint parser", []corpusFileRef{{path: "internal/snapshot.go"}})
+	var got []string
+	for _, l := range links {
+		got = append(got, fmt.Sprintf("%s=%g", l.factID, l.weight))
+	}
+	if want := []string{"locus=3", "two=2", "one=1", "file=1", "tie=1"}; !slices.Equal(got, want) {
+		t.Errorf("links = %v, want %v", got, want)
+	}
+}
+
+// Every episode of a session is linked under the brain write lock, so linking
+// one must not read the facts it shares no word with.
+func TestLinkEpisodeFactsCostDoesNotGrowWithUnrelatedFacts(t *testing.T) {
+	allocs := func(unrelated int) float64 {
+		facts := []factRecord{{ID: "match", Status: "active", Text: "The worktree fingerprint."}}
+		for i := range unrelated {
+			facts = append(facts, factRecord{ID: strconv.Itoa(i), Status: "active", Text: "Unrelated note about colors."})
+		}
+		index := newFactLinkIndex(facts)
+		return testing.AllocsPerRun(20, func() { linkEpisodeFacts(index, "worktree fingerprint", nil) })
+	}
+	if few, many := allocs(1), allocs(1000); many > few {
+		t.Errorf("linking one episode allocated %g times with 1 unrelated fact and %g with 1000", few, many)
 	}
 }
 

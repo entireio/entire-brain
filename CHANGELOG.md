@@ -5,6 +5,13 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The pattern layer splits each fact into words once per branch instead of once
+  per episode. On a brain with 16,000 episodes and 7,400 active facts the step
+  held the brain write lock for about an hour, and `remember` failed with
+  `brain_locked` (#699).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added
