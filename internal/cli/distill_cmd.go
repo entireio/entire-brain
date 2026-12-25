@@ -177,12 +177,11 @@ type preparedSession struct {
 	rawBytes    int
 	preBytes    int
 	chunks      []transcriptChunk
-	// chunkHashes covers the FULL current transcript (salted, in chunk order),
-	// including chunks the cache let this run skip; it becomes the session's
-	// cache record. chunks above holds only the chunks to dispatch.
-	chunkHashes []string
-	results     []chan agentCallResult
-	sem         chan struct{}
+	checkpoint  distillCheckpoint
+	// Only duplicate exports wait for the preceding row of this session.
+	completed chan distillCheckpoint
+	results   []chan agentCallResult
+	sem       chan struct{}
 	// release frees the session's work-lookahead slot; the consumer calls it
 	// once the session's chunks are fully consumed. nil for sessions that
 	// carry no work (skip/cached/readErr).
@@ -262,6 +261,11 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 	prepQueue := make(chan chan preparedSession, distillSessionLookahead)
 	go func() { // stage A: in-order prep launcher
 		defer close(prepQueue)
+		remaining := make(map[string]int)
+		for _, s := range sessions {
+			remaining[s.SessionID]++
+		}
+		pending := make(map[string]chan distillCheckpoint)
 		enqueue := func(f chan preparedSession) bool {
 			select {
 			case prepQueue <- f:
@@ -312,8 +316,28 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 			case <-ctx.Done():
 				return
 			}
+			// A second export can share the first row's history even on a cold
+			// cache. Wait only for a preceding export of this ID, never another
+			// session. A failed extraction earns no new coverage.
+			prior := pending[session.SessionID]
+			remaining[session.SessionID]--
+			if remaining[session.SessionID] > 0 {
+				ps.completed = make(chan distillCheckpoint, 1)
+				pending[session.SessionID] = ps.completed
+			}
 			go func(ps preparedSession) {
 				releaseWork := func() { <-workSem }
+				previous := prevCache.previousCheckpoint(ps.session, ps.branch, duplicateKeys, distillOpts)
+				if prior != nil {
+					select {
+					case previous = <-prior:
+					case <-ctx.Done():
+						releaseWork()
+						return
+					}
+				}
+				// Cached or unreadable exports do not go through the result loop.
+				ps.checkpoint = previous
 				data, readErr := readCanonicalHistoryTranscript(ctx, brainDir, ps.session.TranscriptPath)
 				if readErr != nil {
 					releaseWork()
@@ -354,24 +378,7 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 						return
 					}
 				}
-				ps.chunks = chunkTranscript(distillInput, distillOpts.maxChunkBytes)
-				ps.chunkHashes = distillChunkHashes(ps.chunks, distillOpts.cacheSalt)
-				if !distillOpts.force {
-					// Re-dispatch only chunks the cache has not seen succeed.
-					// Facts from skipped chunks are already in the store, and
-					// upsert-by-content-id makes even a stale skip harmless. A
-					// force run bypasses reuse: it just DROPPED the distilled
-					// facts it is about to regenerate.
-					if done := prevCache.chunkSet(distillSessionCacheKeyFor(ps.branch, ps.session, duplicateKeys)); len(done) > 0 {
-						kept := ps.chunks[:0]
-						for i := range ps.chunks {
-							if !done[ps.chunkHashes[i]] {
-								kept = append(kept, ps.chunks[i])
-							}
-						}
-						ps.chunks = kept
-					}
-				}
+				ps.chunks, ps.checkpoint = checkpointChunks(ps.session, distillInput, previous, distillOpts)
 				ps.release = releaseWork
 				f <- ps
 			}(ps)
@@ -396,6 +403,9 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 				return
 			}
 			if ps.skip || ps.covered || ps.readErr != nil || ps.cached {
+				if ps.completed != nil {
+					ps.completed <- ps.checkpoint
+				}
 				select {
 				case prepared <- ps:
 					continue
@@ -413,6 +423,9 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 				}
 				ps.chunks = nil
 				ps.deferred = true
+				if ps.completed != nil {
+					ps.completed <- distillCheckpoint{}
+				}
 				select {
 				case prepared <- ps:
 					continue
@@ -613,49 +626,9 @@ type transcriptChunk struct {
 type distillCache struct {
 	Version  int               `json:"version"`
 	Sessions map[string]string `json:"sessions"`
-	// Chunks records, per session cache key, the content hashes of the
-	// transcript chunks whose agent calls succeeded. Chunking is prefix-stable
-	// (greedy by line from the transcript start), so a GROWN transcript — the
-	// per-commit checkpoint distill — keeps earlier chunks byte-identical and
-	// re-dispatches only the hashes this map has not seen. Absent on older
-	// cache files: no reuse, one full distill repopulates it.
-	Chunks map[string][]string `json:"chunks,omitempty"`
-}
-
-// chunkSet returns the recorded chunk hashes for a cache key as a lookup set.
-func (c distillCache) chunkSet(key string) map[string]bool {
-	hashes := c.Chunks[key]
-	if len(hashes) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(hashes))
-	for _, h := range hashes {
-		set[h] = true
-	}
-	return set
-}
-
-// carryChunks copies the previous cache's chunk record for key, so a session
-// that is skipped, cached, or lazily re-keyed keeps its chunk reuse.
-func carryDistillChunks(dst *distillCache, src distillCache, dstKey, srcKey string) {
-	if hashes, ok := src.Chunks[srcKey]; ok {
-		if dst.Chunks == nil {
-			dst.Chunks = make(map[string][]string)
-		}
-		dst.Chunks[dstKey] = hashes
-	}
-}
-
-// distillChunkHashes hashes each chunk's exact agent input together with the
-// configuration salt, so a prompt/model/taxonomy change invalidates chunk
-// reuse exactly like it invalidates session fingerprints.
-func distillChunkHashes(chunks []transcriptChunk, salt string) []string {
-	hashes := make([]string, len(chunks))
-	for i, chunk := range chunks {
-		sum := sha256.Sum256([]byte(salt + "\x00" + chunk.Text))
-		hashes[i] = "sha256:" + hex.EncodeToString(sum[:])
-	}
-	return hashes
+	// Checkpoints is keyed by session ID within this repository. A new
+	// checkpoint, a branch move or a duplicate export must not reset progress.
+	Checkpoints map[string]distillCheckpoint `json:"checkpoints,omitempty"`
 }
 
 type distillPlan struct {
@@ -1070,7 +1043,11 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	sortDistillSessions(sessions, distillOpts.newestFirst)
 
 	prevCache := loadDistillCache(brainDir)
-	newCache := distillCache{Version: distillCacheVersion, Sessions: make(map[string]string, len(sessions))}
+	newCache := distillCache{
+		Version:     distillCacheVersion,
+		Sessions:    make(map[string]string, len(sessions)),
+		Checkpoints: make(map[string]distillCheckpoint),
+	}
 	// Computed from the same (sessions, resolveBranch) pair the prefetch uses,
 	// so producer and consumer agree on every session's key.
 	duplicateKeys := distillDuplicateSessionKeys(sessions, func(session exportSession) string {
@@ -1239,14 +1216,14 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		cache := newCache
 		if !final && (!distillOpts.force || resumeOnly) {
 			cache = distillCache{
-				Version:  distillCacheVersion,
-				Sessions: make(map[string]string, len(prevCache.Sessions)+len(newCache.Sessions)),
-				Chunks:   make(map[string][]string, len(prevCache.Chunks)+len(newCache.Chunks)),
+				Version:     distillCacheVersion,
+				Sessions:    make(map[string]string, len(prevCache.Sessions)+len(newCache.Sessions)),
+				Checkpoints: make(map[string]distillCheckpoint, len(prevCache.Checkpoints)),
 			}
 			maps.Copy(cache.Sessions, prevCache.Sessions)
 			maps.Copy(cache.Sessions, newCache.Sessions)
-			maps.Copy(cache.Chunks, prevCache.Chunks)
-			maps.Copy(cache.Chunks, newCache.Chunks)
+			maps.Copy(cache.Checkpoints, prevCache.Checkpoints)
+			maps.Copy(cache.Checkpoints, newCache.Checkpoints)
 		}
 		return saveDistillCache(brainDir, cache)
 	}
@@ -1359,6 +1336,15 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	defer pipeCancel()
 	for ps := range startSessionPrefetch(pipeCtx, brainDir, repoDir, args, sessions, prevCache, distillOpts, resolveBranch) {
 		session, branch := ps.session, ps.branch
+		// Preserve successful progress on cache hits, filters and failed retries.
+		// Forced work must earn it again, even during an intermediate flush.
+		if !distillOpts.force || ps.skip {
+			if cp, ok := prevCache.Checkpoints[session.SessionID]; ok {
+				if _, advanced := newCache.Checkpoints[session.SessionID]; !advanced {
+					newCache.Checkpoints[session.SessionID] = cp
+				}
+			}
+		}
 		if ps.covered {
 			// Like a cache hit for progress (the counter must reach N/N), but
 			// writes no cache entry: the session stays covered, never cached,
@@ -1397,7 +1383,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			key := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			if prev, ok := prevCache.Sessions[key]; ok {
 				newCache.Sessions[key] = prev
-				carryDistillChunks(&newCache, prevCache, key, key)
 			} else if prev, ok := prevCache.Sessions[session.SessionID]; ok {
 				// A legacy entry stays under its legacy key (and formula) until
 				// its session is actually visited and grandfathered — copying it
@@ -1426,7 +1411,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			cacheHits++
 			cachedKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[cachedKey] = ps.fingerprint // unchanged; retain in cache and keep existing facts
-			carryDistillChunks(&newCache, prevCache, cachedKey, cachedKey)
 			reportProgress()
 			continue
 		}
@@ -1522,16 +1506,16 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		if !sessionFailed {
 			doneKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[doneKey] = ps.fingerprint
-			if newCache.Chunks == nil {
-				newCache.Chunks = make(map[string][]string)
-			}
-			newCache.Chunks[doneKey] = ps.chunkHashes
+			newCache.Checkpoints[session.SessionID] = ps.checkpoint
 			rebuiltSessionCount[session.SessionID]++
 			// Even a session that yields no facts obsoletes what it used to
 			// yield; the final flush must run so the sweep can drop those.
 			if distillOpts.force {
 				storeDirty = true
 			}
+		}
+		if ps.completed != nil {
+			ps.completed <- newCache.Checkpoints[session.SessionID]
 		}
 		reportProgress()
 	}
@@ -1833,6 +1817,7 @@ func buildDistillPlanContext(ctx context.Context, brainDir string, manifest *exp
 	distillOpts.transcriptMode = manifest.Sources.Sessions.TranscriptMode
 	distillOpts.cacheSalt = cacheSalt
 	plan := distillPlan{CacheSalt: cacheSalt}
+	progress := make(map[string]distillCheckpoint)
 	for _, session := range sessions {
 		branch := resolveDistillBranch(manifest, session)
 		if distillOpts.branch != "" && branch != distillOpts.branch {
@@ -1879,7 +1864,11 @@ func buildDistillPlanContext(ctx context.Context, brainDir string, manifest *exp
 		plan.RawBytes += int64(sessionPlan.RawBytes)
 		plan.PreprocessedBytes += int64(sessionPlan.PreprocessedBytes)
 		sessionPlan.Fingerprint = distillFingerprintForSession(session, branch, distillInput, distillOpts)
-		chunks := chunkTranscript(distillInput, distillOpts.maxChunkBytes)
+		previous, ok := progress[session.SessionID]
+		if !ok {
+			previous = prevCache.previousCheckpoint(session, branch, duplicateKeys, distillOpts)
+		}
+		chunks, checkpoint := checkpointChunks(session, distillInput, previous, distillOpts)
 		sessionPlan.ChunksIfUncached = len(chunks)
 		plan.ChunksIfUncached += sessionPlan.ChunksIfUncached
 		if !distillOpts.force {
@@ -1902,6 +1891,7 @@ func buildDistillPlanContext(ctx context.Context, brainDir string, manifest *exp
 			plan.Sessions = append(plan.Sessions, sessionPlan)
 			continue
 		}
+		progress[session.SessionID] = checkpoint
 		plan.SessionsToDistill++
 		for chunkIndex := range chunks {
 			workIndex := len(plan.Work)
@@ -2251,14 +2241,16 @@ func chunkTranscript(content string, maxBytes int) []transcriptChunk {
 // markdown headings (a chunk would start "12\t## Title", not "## Title").
 // Chunk StartLine/EndLine metadata is preserved either way.
 func chunkLines(content string, maxBytes int, numberLines bool) []transcriptChunk {
+	return chunkLineRange(strings.Split(content, "\n"), 0, maxBytes, numberLines)
+}
+
+func chunkLineRange(lines []string, lineNo, maxBytes int, numberLines bool) []transcriptChunk {
 	if maxBytes <= 0 {
 		maxBytes = defaultDistillChunkSize
 	}
-	lines := strings.Split(content, "\n")
 	var chunks []transcriptChunk
 	var buf strings.Builder
 	startLine := 0
-	lineNo := 0
 	flush := func(endLine int) {
 		if buf.Len() == 0 {
 			return

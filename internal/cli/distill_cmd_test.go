@@ -506,10 +506,10 @@ func TestRunDistillForBrainRedistillsOnContentChange(t *testing.T) {
 
 	// Count only transcript-chunk invocations (those carry the line-numbered
 	// transcript on stdin), so the reconcile agent's calls don't skew the tally.
-	var transcriptChunks int
+	var transcriptChunks []string
 	run := func(ctx context.Context, dir string, args []string, input []byte, timeout time.Duration) (string, error) {
-		if strings.Contains(string(input), "\tturn one") {
-			transcriptChunks++
+		if !strings.HasPrefix(string(input), "CANDIDATES") {
+			transcriptChunks = append(transcriptChunks, string(input))
 		}
 		return "project.tooling.stack\tThe project uses Go.\n", nil
 	}
@@ -518,8 +518,8 @@ func TestRunDistillForBrainRedistillsOnContentChange(t *testing.T) {
 	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	if transcriptChunks != 2 {
-		t.Fatalf("first run should distill both sessions, got %d transcript chunks", transcriptChunks)
+	if len(transcriptChunks) != 2 {
+		t.Fatalf("first run should distill both sessions, got %q", transcriptChunks)
 	}
 
 	// Rewrite the main transcript bytes WITHOUT touching session id, checkpoint,
@@ -530,12 +530,12 @@ func TestRunDistillForBrainRedistillsOnContentChange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	transcriptChunks = 0
+	transcriptChunks = nil
 	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
-	if transcriptChunks != 1 {
-		t.Fatalf("content change should re-distill exactly the changed session, got %d transcript chunks", transcriptChunks)
+	if len(transcriptChunks) != 1 || transcriptChunks[0] != "3\tturn three\n" {
+		t.Fatalf("only the appended line should reach the agent, got %q", transcriptChunks)
 	}
 }
 
@@ -1115,7 +1115,11 @@ func TestRunDistillForBrainForceFlushDoesNotResurrectCache(t *testing.T) {
 	forceRun := func(ctx context.Context, dir string, args []string, input []byte, timeout time.Duration) (string, error) {
 		calls++
 		if calls == 2 { // s2's distill call: at least one flush has happened
-			if _, ok := loadDistillCache(brainDir).Sessions[distillSessionCacheKey("feature", "s2")]; ok {
+			cache := loadDistillCache(brainDir)
+			if _, ok := cache.Checkpoints["s2"]; ok {
+				t.Error("force flush retained unvisited checkpoint progress")
+			}
+			if _, ok := cache.Sessions[distillSessionCacheKey("feature", "s2")]; ok {
 				sawResurrectedEntry = true
 			}
 		}

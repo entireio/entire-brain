@@ -119,7 +119,7 @@ func TestDistillCancellationPreservesCompletedWrites(t *testing.T) {
 				t.Fatalf("completed fact not published: %+v %v", facts, err)
 			}
 			cache := loadDistillCache(brainDir)
-			if len(cache.Sessions) != 1 || len(cache.Chunks) != 1 {
+			if len(cache.Sessions) != 1 || len(cache.Checkpoints) != 1 {
 				t.Fatalf("completed cache not saved: %+v", cache)
 			}
 			manifest, err := bmanifest.Load(brainDir)

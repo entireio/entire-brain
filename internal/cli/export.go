@@ -2689,6 +2689,7 @@ func addSnapshotSession(selected map[string]selectedSession, checkpointID string
 	}
 	sourceBranch := sessionBranch(meta.Branch, checkpointBranch)
 	candidate := selectedSession{
+		CheckpointRange:      meta.CheckpointRange,
 		CheckpointID:         checkpointID,
 		SessionIndex:         sessionIndex,
 		SessionID:            meta.SessionID,
@@ -3135,6 +3136,7 @@ func selectRoutedCheckpointSessionsWithBreaker(ctx context.Context, runner Comma
 				createdAt = *session.CreatedAt
 			}
 			candidate := selectedSession{
+				CheckpointRange:  session.CheckpointRange,
 				CheckpointID:     detail.CheckpointID,
 				SessionIndex:     session.Index,
 				SessionID:        session.SessionID,
@@ -3217,6 +3219,7 @@ func flattenSessions(selected map[string]selectedSession) []exportSession {
 	sessions := make([]exportSession, 0, len(selected))
 	for _, session := range selected {
 		sessions = append(sessions, exportSession{
+			CheckpointRange:      session.CheckpointRange,
 			SessionID:            session.SessionID,
 			Branch:               session.Branch,
 			SourceBranch:         session.SourceBranch,
@@ -4075,6 +4078,7 @@ type checkpointExportEnvelope struct {
 }
 
 type checkpointExportSession struct {
+	bmanifest.CheckpointRange
 	Index            int                   `json:"index"`
 	CheckpointID     string                `json:"checkpoint_id,omitempty"`
 	SessionID        string                `json:"session_id,omitempty"`
@@ -4200,6 +4204,7 @@ type checkpointRemoteSettings struct {
 }
 
 type selectedSession struct {
+	bmanifest.CheckpointRange
 	CheckpointID         string
 	SessionIndex         int
 	SessionID            string

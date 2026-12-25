@@ -81,7 +81,16 @@ type Branch struct {
 	Default      bool   `json:"default,omitempty"`
 }
 
+// CheckpointRange describes where the current checkpoint starts in each
+// representation of a session. The offsets are not interchangeable.
+type CheckpointRange struct {
+	PreviousCheckpointID      string `json:"previous_checkpoint_id,omitempty"`
+	CheckpointTranscriptStart int    `json:"checkpoint_transcript_start,omitempty"`
+	CompactTranscriptStart    int    `json:"compact_transcript_start,omitempty"`
+}
+
 type Session struct {
+	CheckpointRange
 	SessionID            string                `json:"session_id"`
 	Branch               string                `json:"branch,omitempty"`
 	SourceBranch         string                `json:"source_branch,omitempty"`
