@@ -66,7 +66,9 @@ func commandRegressionFixture(t *testing.T) (Options, string, string) {
 // threshold for a formable task candidate.
 func installPromotableCorpus(t *testing.T, brainDir string) {
 	t.Helper()
-	donor := promotableCorpusDir(t, time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC))
+	// Promotion scores use time.Since. Keep the evidence fresh so these
+	// command tests exercise an eligible task on any calendar date.
+	donor := promotableCorpusDir(t, time.Now().UTC())
 	data, err := os.ReadFile(filepath.Join(donor, filepath.FromSlash(patterncore.CorpusPath)))
 	if err != nil {
 		t.Fatal(err)
