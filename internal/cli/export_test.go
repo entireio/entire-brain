@@ -358,7 +358,10 @@ func TestCheckpointIDFromRefNameValidatesLayoutAndShard(t *testing.T) {
 	}{
 		{name: "ulid", ref: checkpointRefPrefix + "ZN/01KVBJCWYA4YW6J5M9GP655HZN", want: "01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "migrated hex", ref: checkpointRefPrefix + "f6/a1b2c3d4e5f6", want: "a1b2c3d4e5f6"},
+		{name: "ulid under folded shard", ref: checkpointRefPrefix + "zn/01KVBJCWYA4YW6J5M9GP655HZN", want: "01KVBJCWYA4YW6J5M9GP655HZN"},
+		{name: "migrated hex under folded shard", ref: checkpointRefPrefix + "F6/a1b2c3d4e5f6", want: "a1b2c3d4e5f6"},
 		{name: "wrong shard", ref: checkpointRefPrefix + "AA/01KVBJCWYA4YW6J5M9GP655HZN"},
+		{name: "wrong folded shard", ref: checkpointRefPrefix + "aa/01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "aggregate v2 ref", ref: removedV2MainRef},
 		{name: "extra component", ref: checkpointRefPrefix + "ZN/extra/01KVBJCWYA4YW6J5M9GP655HZN"},
 		{name: "lowercase ulid", ref: checkpointRefPrefix + "zn/01kvbjcwya4yw6j5m9gp655hzn"},
