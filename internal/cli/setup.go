@@ -1079,15 +1079,13 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 	ui.StartTask("Configuring agent integration…")
 	agentsPhase.Step("memory sync triggers")
 	report.Hook = inspectSessionEndHook(repoDir)
-	hookLine, hookWired := setupHookSummary(report.Hook, rend.Dash())
-
-	// The push hook rides this phase for the reason the phase exists: both
-	// hooks are wiring that makes later work reach the brain without anyone
-	// remembering to run anything. It arrived on main as a flat block after
-	// the watcher; it depends on nothing the watcher does, so it belongs
-	// beside the hook it is a sibling of rather than in a row of its own.
 	agentsPhase.Step("push hook")
-	pushDetails := refreshSetupPushHook(ctx, opts, repoDir, brainCmd)
+	connected := !setupOpts.localOnly && setupHostedFacts(storage.BrainDir, brainCmd).Bound
+	hookLine, hookWired := refreshSetupPushHook(ctx, opts, repoDir, brainCmd, connected)
+	if connected && !hookWired {
+		report.Warnings = append(report.Warnings, hookLine)
+		ui.ShortWarning(hookLine, brainCmd)
+	}
 
 	// Agent instructions ride this phase for the same reason: they are the step
 	// that makes the brain discoverable at all. A failure here is one warning,
@@ -1102,11 +1100,10 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 		report.Warnings = append(report.Warnings, agentWarning)
 	}
 
-	phaseDetails := append(append([]string{}, pushDetails...), agentDetails...)
 	if setupAgentsPhaseDidWork(hookWired, report.Agents) {
-		agentsPhase.OK(hookLine, phaseDetails...)
+		agentsPhase.OK(hookLine, agentDetails...)
 	} else {
-		agentsPhase.Skip(hookLine, phaseDetails...)
+		agentsPhase.Skip(hookLine, agentDetails...)
 	}
 	if agentWarning != "" {
 		ui.ShortWarning(agentWarning, brainCmd)
@@ -1136,6 +1133,11 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 	}
 	if history != nil {
 		report.Facts = history.status()
+		if fresh && history.Skipped > 0 {
+			detail := fmt.Sprintf("Historical sessions: %d skipped permanently because no export was available", history.Skipped)
+			report.Warnings = append(report.Warnings, detail)
+			ui.ShortWarning(detail, brainCmd)
+		}
 	}
 	if historyErr != nil {
 		factsPhase.Fail("historical import skipped", historyErr)
@@ -1561,7 +1563,7 @@ func setupSyncedRow(outcome hostedSyncOutcome) string {
 	if outcome.Kept > 0 {
 		detail = "pulled " + formatCount(outcome.Kept) + " team memories"
 	}
-	return "Hosted memory store synced: " + detail + ". Eligible memories upload on push."
+	return "Hosted memory store synced: " + detail + "."
 }
 
 // formatCount groups thousands ("3544" reads worse than "3,544" in a sentence
@@ -2793,33 +2795,31 @@ func describeDaemonState(state daemonState, brainCmd string) string {
 	}
 }
 
-// refreshSetupPushHook refreshes an ALREADY-INSTALLED pre-push hook and
-// returns the detail line describing what happened.
-//
-// Setup owns the upgrade beat because the baked plugin path goes stale when
-// the binary moves and the hook's [ -x ] guard turns that into a silent
-// no-op. Fresh installs stay with `connect`: a bare setup after a disconnect
-// must not resurrect the hook, and setup on a never-connected repo must not
-// rearrange another tool's hooks for a feature that is switched off.
-//
-// Every branch returns a line, including the ones that did nothing, because
-// these are phase DETAILS -- `--verbose` only -- and the reader who asked for
-// them is the one who wants to know why their push is not uploading.
-func refreshSetupPushHook(ctx context.Context, opts Options, repoDir, brainCmd string) []string {
+// Repair a missing hook only for a live binding. Leave other tools' hooks
+// and orphaned backups alone: installing over them would change what Git runs.
+func refreshSetupPushHook(ctx context.Context, opts Options, repoDir, brainCmd string, connected bool) (string, bool) {
 	state, path, err := refreshPushHook(ctx, opts, repoDir)
+	if err == nil && connected && state == pushHookAbsent {
+		_, primaryErr := os.Lstat(path)
+		_, backupErr := os.Lstat(path + pushHookBackupSuffix)
+		dir, dirErr := os.Lstat(filepath.Dir(path))
+		if dirErr == nil && dir.IsDir() && os.IsNotExist(primaryErr) && os.IsNotExist(backupErr) {
+			state, path, err = installPushHook(ctx, opts, repoDir)
+		}
+	}
 	if err != nil {
-		return []string{"push hook not refreshed (use memories sync for manual uploads): " + setupui.FlattenText(err.Error())}
+		return "push hook not refreshed (use memories sync for manual uploads): " + setupui.FlattenText(err.Error()), false
 	}
 	switch state {
 	case pushHookSharedDir:
-		return []string{"push hook: core.hooksPath is shared across repos (" + path + "); not managed - use memories sync for manual uploads"}
+		return "Shared core.hooksPath. Run `" + base.SetupBrainCommand(brainCmd) + " memories sync` to upload manually.", false
 	case pushHookAbsent:
-		return []string{"push hook not installed (run `" + base.SetupBrainCommand(brainCmd) + " connect` to upload memories on push)"}
+		return "Push hook not installed. Run `" + base.SetupBrainCommand(brainCmd) + " connect` to upload memories on push.", false
 	case pushHookUnchanged:
-		return []string{"push hook already current (" + path + ")"}
+		return "push hook already current (" + path + ")", true
 	case pushHookChainedIn:
-		return []string{"push hook runs via the host CLI's chain (" + path + ")"}
+		return "push hook runs via the host CLI's chain (" + path + ")", true
 	default:
-		return []string{"push hook refreshed (" + path + ")"}
+		return "push hook installed or refreshed (" + path + ")", true
 	}
 }

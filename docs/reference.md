@@ -287,14 +287,20 @@ Use `--backfill-budget 0` for all remaining historical sessions in one pass.
 Use `--no-backfill` to decline. After a decline, interruption, or budget stop, run `entire brain setup --backfill` to continue.
 An ordinary setup leaves the import alone. An upgrade also requires explicit consent to start an import.
 
-Setup selects one export per session ID. Older exports can contain details absent from the selected export.
+Setup selects one export per session ID.
+If some sessions have no readable export, setup permanently skips those sessions.
+If all exports are unavailable, setup waits for a retry.
+Older exports can contain details absent from the selected export.
 The search index still includes those exports. The import excludes later work, even when you resume it.
 If the selected checkpoint disappears, the import permanently skips that session.
 For exports without a checkpoint ID, the same rule applies if the transcript changes before the import reads it.
 The import does not substitute a newer version. No memories come from a skipped export.
 Use `entire brain status` to check pending and skipped sessions.
 
-During new work, save verified lessons with `entire brain remember` before pushing or replying.
+During new work, save verified lessons with `entire brain remember`.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
+An earlier save can link the memory to the previous commit.
 In connected repositories, the Git pre-push hook starts a background check.
 The worker waits up to 30 seconds for Git to update the local tracking branches for `origin`.
 For each memory linked to commits, all linked commits must be reachable from those branches.

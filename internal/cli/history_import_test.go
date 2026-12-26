@@ -304,12 +304,53 @@ func TestHistoryImportConcurrentSelection(t *testing.T) {
 	}
 }
 
+func TestHistoryImportPartialInventory(t *testing.T) {
+	f := newSetupTestFixture(t, "healthy")
+	m, err := bmanifest.Load(f.storage.BrainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Sources.Sessions.UnavailableSessions = []bmanifest.UnavailableSession{
+		{SessionID: "missing", Branch: "main"}, {SessionID: "missing", Branch: "other"},
+		{SessionID: "healthy", Branch: "other"},
+	}
+	if err := writeBrainManifestAndReadme(f.storage.BrainDir, *m); err != nil {
+		t.Fatal(err)
+	}
+	opts := defaultSetupOptions()
+	opts.yes, opts.noDaemon = true, true
+	rec := &recordedSetup{agent: "codex"}
+	out := runSetupTerseForTest(t, f, opts, rec)
+	if rec.spawnCalls != 1 || !strings.Contains(out, "1 skipped") {
+		t.Fatalf("expected one import and one visible skip, launches=%d: %s", rec.spawnCalls, out)
+	}
+	h := importState(t, f)
+	if h.Total != 2 || h.Skipped != 1 || len(h.Pending) != 1 || h.Pending["healthy"] == "" {
+		t.Fatalf("partial selection: %+v", h)
+	}
+	f.writeSessions(t, "healthy", "missing", "live")
+	calls := 0
+	if err := historyWorker(t, f, distillCommandOptions{}, func(prompt string) (string, error) {
+		calls++
+		if !strings.Contains(prompt, "marker healthy") {
+			t.Errorf("unexpected import: %s", prompt)
+		}
+		return "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := importState(t, f).status(); calls != 1 || got.Skipped != 1 || got.Distilled != 1 || got.Pending() != 0 {
+		t.Fatalf("unexpected resumed import: calls=%d %+v", calls, got)
+	}
+}
+
 func TestHistoryImportIncompleteAndDamagedState(t *testing.T) {
 	f := newSetupTestFixture(t, "one")
 	m, err := bmanifest.Load(f.storage.BrainDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.Sources.Sessions.Sessions = nil
 	m.Sources.Sessions.UnavailableSessions = []bmanifest.UnavailableSession{{SessionID: "missing"}}
 	if err := writeBrainManifestAndReadme(f.storage.BrainDir, *m); err != nil {
 		t.Fatal(err)

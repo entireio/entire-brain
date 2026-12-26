@@ -168,12 +168,15 @@ Configured remote history sources and hosted memories sync also use the network;
 ### Background maintenance and memory sync
 
 At first setup, you can import past sessions once. Setup selects one export per session.
+If some sessions have no readable export, setup permanently skips those sessions.
+If all exports are unavailable, setup waits for a retry.
 If the selected export changes or disappears, the import permanently skips that session.
 Use `entire brain setup --backfill` to continue with the remaining original exports.
 The watcher keeps the local indexes current without extracting memories.
 
 During work, use `entire brain remember` to save a verified lesson locally.
-Save it before you push or give your final answer.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
 In a connected repository, the Git pre-push hook starts a background check.
 Brain uploads a memory linked to a commit only when Git tracks that commit on `origin`.
 A later save waits for the next push. Use `entire brain memories sync` to sync manually.

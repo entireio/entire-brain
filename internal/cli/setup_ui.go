@@ -611,12 +611,6 @@ func detectSetupFacts(ctx context.Context, opts Options, setupOpts setupCommandO
 	return detected, commitsKnown
 }
 
-// setupHookSummary retains the legacy reporting seam without treating a host
-// session-end hook as evidence that Brain maintenance is configured.
-func setupHookSummary(_ setupHookState, _ string) (string, bool) {
-	return "Eligible memories upload on push", false
-}
-
 // setupPreflightRows wraps the daemon pre-flight warning to the terminal.
 //
 // The text is unchanged — it is the best line in the command: it names the

@@ -29,7 +29,8 @@ const (
 )
 const rememberBeforePush = rememberBegin + `
 When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
-Save each new lesson and its reason before you push or give your final answer.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
 Skip known facts, routine checks, temporary failures, and inconclusive measurements.
 Use entire brain remember "<lesson and reason>" --path project.development.lesson --json
 Choose a specific three-part path when possible, for example constraints.testing.fixtures.

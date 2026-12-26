@@ -3313,7 +3313,7 @@ func TestInlineRememberBeforePush(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := strings.Count(string(body), "entire brain remember")
-			if brain && (n != 1 || !strings.Contains(string(body), "before you push")) || !brain && n != 0 {
+			if brain && (n != 1 || !strings.Contains(string(body), "after the final commit and before you push")) || !brain && n != 0 {
 				t.Fatalf("%s brain=%t: %s", name, brain, body)
 			}
 		}

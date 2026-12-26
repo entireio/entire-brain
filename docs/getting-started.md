@@ -487,7 +487,8 @@ equivalents, for a brain built with `refresh` or a repository set up with
 `--no-daemon`.
 
 Use `entire brain watch` for local refresh. During work, save new lessons with `entire brain remember`.
-Save them before you push or give your final answer. The watcher does not distill sessions.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer. The watcher does not distill sessions.
 
 If you also want generated seed summaries, run refresh with an agent instead of
 the deterministic seed path:

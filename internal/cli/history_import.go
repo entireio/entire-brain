@@ -113,11 +113,20 @@ func freezeHistory(ctx context.Context, storage repoStorage, covered map[string]
 	if m.Sources == nil || m.Sources.Sessions == nil {
 		return nil, false, nil
 	}
-	if len(m.Sources.Sessions.UnavailableSessions) > 0 {
+	source := m.Sources.Sessions
+	latest := latestHistoryRows(source.Sessions)
+	if len(latest) == 0 && len(source.UnavailableSessions) > 0 {
 		return nil, false, errors.New("session inventory incomplete. Refresh the missing checkpoints before importing history")
 	}
-	latest := latestHistoryRows(m.Sources.Sessions.Sessions)
-	h := &historyImport{Version: 1, Total: len(latest), Pending: map[string]string{}}
+	// An export can be missing on one branch but readable on another.
+	// Count each session once, just as we do for the selected exports.
+	missing := make(map[string]bool)
+	for _, row := range source.UnavailableSessions {
+		if _, readable := latest[row.SessionID]; !readable && row.SessionID != "" {
+			missing[row.SessionID] = true
+		}
+	}
+	h := &historyImport{Version: 1, Total: len(latest) + len(missing), Skipped: len(missing), Pending: map[string]string{}}
 	cache := loadDistillCache(storage.BrainDir)
 	for id, row := range latest {
 		if err := ctx.Err(); err != nil {

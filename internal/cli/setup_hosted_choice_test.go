@@ -362,3 +362,73 @@ func TestSetupAbortsOnACanceledContext(t *testing.T) {
 		t.Fatalf("a canceled run must install and spend nothing: installs=%d spawns=%d", rec.installCalls, rec.spawnCalls)
 	}
 }
+
+func TestSetupRepairsMissingPushHookOnlyWhenSafe(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		bound, optedOut, localOnly      bool
+		foreign, shared, backup, repair bool
+		warning                         string
+	}{
+		{name: "connected", bound: true, repair: true},
+		{name: "local"},
+		{name: "disconnected", bound: true, optedOut: true},
+		{name: "local override", bound: true, localOnly: true},
+		{name: "user hook", bound: true, foreign: true, warning: "connect` to upload"},
+		{name: "orphaned backup", bound: true, backup: true, warning: "connect` to upload"},
+		{name: "shared directory", bound: true, shared: true, warning: "memories sync"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupTestFixture(t, "s1")
+			if tc.bound {
+				if err := brainstore.WriteHostedRepoBinding(f.storage.BrainDir, brainstore.HostedRepoBinding{
+					RepoID: "r", BaseURL: "https://cell.example.com", OptedOut: tc.optedOut,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hooks := filepath.Join(f.repoDir, ".git", "hooks")
+			config := gitHooksDisabledPath
+			if tc.shared {
+				hooks = t.TempDir()
+				config = hooks + "\n" + config
+			}
+			f.runner.responses[fakeCommandKey("git", "rev-parse", "--git-common-dir")] = fakeCommandResponse{stdout: ".git\n"}
+			f.runner.responses[fakeCommandKey("git", "config", "--get-all", "core.hooksPath")] = fakeCommandResponse{stdout: config + "\n"}
+			path := filepath.Join(hooks, pushHookName)
+			if tc.foreign || tc.backup {
+				target := path
+				if tc.backup {
+					target += pushHookBackupSuffix
+				}
+				if err := os.MkdirAll(hooks, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, []byte(testHostHook), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := defaultSetupOptions()
+			opts.noDaemon, opts.noBackfill, opts.localOnly = true, true, tc.localOnly
+			rec := &recordedSetup{agent: "codex", hostedSyncOutcome: hostedSyncOutcome{Attempted: true, PullSucceeded: true}}
+			out := runSetupTerseForTest(t, f, opts, rec)
+			if tc.warning != "" && (!strings.Contains(out, tc.warning) || strings.Contains(out, "Eligible memories upload on push")) {
+				t.Errorf("incorrect upload status: %s", out)
+			}
+			switch {
+			case tc.foreign:
+				if got := readHook(t, path); got != testHostHook {
+					t.Fatalf("changed user hook: %s", got)
+				}
+			case tc.repair:
+				if got := readHook(t, path); !strings.Contains(got, pushHookMarker) || !strings.Contains(got, "--pushed") {
+					t.Fatalf("missing current hook: %s", got)
+				}
+			default:
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("unexpected hook: %v", err)
+				}
+			}
+		})
+	}
+}

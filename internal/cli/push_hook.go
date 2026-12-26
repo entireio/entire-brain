@@ -194,8 +194,7 @@ func installPushHook(ctx context.Context, opts Options, repoDir string) (pushHoo
 	}
 }
 
-// pushHookAbsent reports that no hook of ours exists anywhere; refresh-only
-// callers (setup) leave the repo untouched in that case.
+// pushHookAbsent means we found no Brain hook. Another hook may own the path.
 const pushHookAbsent pushHookState = "absent"
 
 // pushHookSharedDir reports that core.hooksPath points outside this repo —
@@ -203,13 +202,8 @@ const pushHookAbsent pushHookState = "absent"
 // must not write or delete anything.
 const pushHookSharedDir pushHookState = "shared-hooks-dir"
 
-// refreshPushHook updates an ALREADY-INSTALLED hook (ours in the primary slot
-// or moved aside by the host CLI) and never installs a fresh one. Setup owns
-// the upgrade beat — the baked selfPath goes stale when the plugin binary
-// moves, and the hook's [ -x ] guard turns that into a silent no-op — but
-// fresh installs belong to connect: a bare `setup` after a disconnect must
-// not resurrect the hook, and setup on a never-connected repo must not move
-// other tools' hooks around for a feature that is gated off.
+// refreshPushHook only updates installed hooks. Setup decides whether a
+// missing hook can be restored after checking the current hosted binding.
 func refreshPushHook(ctx context.Context, opts Options, repoDir string) (pushHookState, string, error) {
 	hooksDir, inRepo, err := gitHooksDir(ctx, opts, repoDir)
 	if err != nil {

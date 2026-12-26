@@ -214,8 +214,8 @@ const rememberGuidance = `When you confirm why an approach failed, record the ca
 For a decision, record why you chose or rejected the approach.
 Include what would change the decision if you know it.
 For a new constraint, state when it applies and what breaks if you ignore it.
-Before you push or reply, check for a missed lesson that would change how another
-agent works in this repository.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
 
 Use the memories you already retrieved. If a memory covers the same lesson,
 skip it. Skip progress reports, guesses, temporary errors, and details

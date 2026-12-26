@@ -45,7 +45,7 @@ func TestRememberGuidanceAcrossModes(t *testing.T) {
 			continue
 		}
 		for _, phrase := range []string{
-			"Before you push or reply",
+			"after the final commit and before you push",
 			"why an approach failed",
 			"what would change the decision",
 			"same lesson",
