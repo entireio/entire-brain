@@ -39,6 +39,11 @@ func TestRememberGuidanceAcrossModes(t *testing.T) {
 			}
 			continue
 		}
+		if strings.Contains(name, "graph") {
+			// The shared guide is byte-identical to Graph. Test the inline rule
+			// for this case in TestRealProductsPreserveSharedAgentInstructions.
+			continue
+		}
 		for _, phrase := range []string{
 			"Before you push or reply",
 			"why an approach failed",

@@ -43,7 +43,7 @@ Runtime data deletion, plugin removal, and temporary tool unavailability do not
 remove repository activation. To explicitly remove a product, remove its name
 from the metadata's enabled list, then regenerate using a remaining enabled
 product. To remove all activation, remove the guide and managed instruction
-pointers (and any legacy redirects). There is no new removal command.
+pointers, Brain reminders, and any legacy redirects. There is no new removal command.
 
 Both binaries must be upgraded to this contract. Older binaries can overwrite
 the metadata or infer activation using their old rules.
@@ -82,15 +82,18 @@ reject the new mode field rather than silently discarding it.
 ## One installed guide
 
 Either initializer writes `.entire/agent-guide.md`, the only workflow body.
-Both use shared standard-library-only activation, rendering, and installer code
-under `internal/agentsetup`, mirrored in the two source repositories. There is no dependency on the peer binary and no
-recursive initialization.
+The two products render identical combined guides in normal and strict mode.
+Each product can run setup independently.
 
 A single `entire-agent:begin` / `entire-agent:end` managed block references the guide
 from each independent `AGENTS.md` / `CLAUDE.md` instruction file. When Claude already
 imports AGENTS, its block records inheritance instead of adding another guide
 import. Existing instruction-file aliases remain supported. Text outside managed
 blocks is preserved, including CRLF content.
+
+Brain setup also writes a separate `entire-brain-remember:begin` / `entire-brain-remember:end` block beside the shared pointer.
+This keeps the reminder when Graph replaces the pointer. If Claude imports AGENTS, only AGENTS gets the reminder.
+When you remove Brain activation, remove this block from both files.
 
 Legacy Graph and Brain blocks are validated and removed. Existing
 `.entire/graph-agent.md` and `.entire/brain-agent.md` become short redirects, so

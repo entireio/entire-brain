@@ -21,12 +21,19 @@ import (
 const Path = ".entire/agent-guide.md"
 const Pointer = "<!-- entire-agent:begin -->\nRead .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.\n@.entire/agent-guide.md\n<!-- entire-agent:end -->\n"
 
-const rememberBeforePush = `When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
+// Graph rewrites the shared pointer on setup. Manage this adjacent section
+// separately so Graph cannot remove a Brain reminder or duplicate it.
+const (
+	rememberBegin = "<!-- entire-brain-remember:begin -->"
+	rememberEnd   = "<!-- entire-brain-remember:end -->"
+)
+const rememberBeforePush = rememberBegin + `
+When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
 Save each new lesson and its reason before you push or give your final answer.
 Skip known facts, routine checks, temporary failures, and inconclusive measurements.
 Use entire brain remember "<lesson and reason>" --path project.development.lesson --json
 Choose a specific three-part path when possible, for example constraints.testing.fixtures.
-`
+` + rememberEnd + "\n"
 
 func pathLandsInGitDir(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
@@ -153,7 +160,7 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 	}
 	pointer := Pointer
 	if state, ok, parseErr := parseActivation(guide); parseErr == nil && ok && state.products["brain"] {
-		pointer = strings.Replace(pointer, agentPointerEnd, rememberBeforePush+agentPointerEnd, 1)
+		pointer += rememberBeforePush
 	}
 
 	// Compute every byte that depends on instruction-file reads before creating or
@@ -1931,7 +1938,31 @@ func readAndValidateInstructionFile(root *os.Root, name, path string) ([]byte, i
 	if err != nil {
 		return nil, -1, -1, err
 	}
-	return content, begin, end, nil
+	// Remove only our own prior reminder before rendering the new pointer.
+	// This also handles a switch to Claude inheritance through AGENTS.md.
+	start, stop, err := validateManagedMarkers(path, content, rememberBegin, rememberEnd)
+	if err != nil {
+		return nil, -1, -1, err
+	}
+	if start >= 0 {
+		if begin >= 0 && start < end && stop > begin {
+			return nil, -1, -1, fmt.Errorf("%s: overlapping agent instruction blocks", path)
+		}
+		// The separator belongs to the reminder. Leave the original trailing
+		// bytes (including a missing final newline or a CRLF footer) untouched.
+		if begin >= 0 {
+			afterPointer := end + len(agentPointerEnd)
+			if start >= afterPointer {
+				switch string(content[afterPointer:start]) {
+				case "\n", "\r\n":
+					start = afterPointer
+				}
+			}
+		}
+		content = append(content[:start], content[stop+len(rememberEnd):]...)
+		begin, end, err = validatePointerMarkers(path, content)
+	}
+	return content, begin, end, err
 }
 
 // ensureRenderedInstructionFits keeps setup from writing an instruction file
@@ -1954,8 +1985,12 @@ func ensureRenderedInstructionFits(path string, source, rendered []byte) error {
 // comments, or other Markdown regions are still managed-marker tokens and must not make the
 // replacement range ambiguous.
 func validatePointerMarkers(path string, content []byte) (int, int, error) {
-	beginToken := []byte(agentPointerBegin)
-	endToken := []byte(agentPointerEnd)
+	return validateManagedMarkers(path, content, agentPointerBegin, agentPointerEnd)
+}
+
+func validateManagedMarkers(path string, content []byte, first, last string) (int, int, error) {
+	beginToken := []byte(first)
+	endToken := []byte(last)
 	beginCount := bytes.Count(content, beginToken)
 	endCount := bytes.Count(content, endToken)
 	begin := bytes.Index(content, beginToken)
@@ -1974,7 +2009,7 @@ func validatePointerMarkers(path string, content []byte) (int, int, error) {
 	}
 	return -1, -1, fmt.Errorf(
 		"%s: malformed Entire agent managed markers (%s); back up the file, preserve user-owned text, reduce it to zero markers or exactly one complete %q / %q pair with begin before end, then rerun setup",
-		path, reason, agentPointerBegin, agentPointerEnd,
+		path, reason, first, last,
 	)
 }
 

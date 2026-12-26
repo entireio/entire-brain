@@ -223,7 +223,7 @@ obvious from the code. If you learned nothing new and durable, save nothing.
 Use the following command for each distinct lesson.
 `
 
-const brainWorkflow = brainBriefIntro + brainRetrieval
+const brainWorkflow = brainBriefIntro + brainRetrieval + "Reuse useful code locations from the brief.\n\n" + rememberGuidance + rememberCommand
 
 // brainBriefIntro carries no self-assessed exit. "Skip this when equivalent task
 // context is already available" shipped here once; sufficiency is self-assessed and
@@ -259,9 +259,17 @@ escalation when memories and their anchors miss:
 
     entire brain query --source history "<question>" --json
 
-Reuse useful code locations from the brief.
+`
 
-` + rememberGuidance + `
+// Graph also writes the combined guide. Keep that shared text identical
+// across products. The Brain reminder in the entry points survives either setup.
+const sharedBrainRetrieval = brainRetrieval + `Reuse useful code locations from the brief. Use Brain retrieval for previous
+decisions, attempts, documentation, and durable memories - Brain's episodic record
+of what was decided, what went wrong before, and what must stay true. Record one
+when you learn something durable that the code does not already state:
+` + rememberCommand
+
+const rememberCommand = `
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
 Categories are architecture, constraints, preferences, project and workflow.
@@ -310,7 +318,7 @@ Each later locate or relationship question MUST also go through Graph:
 
 ` + graphCommands + `
 ` + graphVerbNotes + `
-` + brainRetrieval + `
+` + sharedBrainRetrieval + `
 The Graph obligation holds when the brief has already reported locations: a brief
 reports where code is, not what depends on it. A Graph query after a brief is not
 redundant. Do not ask both tools the SAME question without an identified gap.

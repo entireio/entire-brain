@@ -112,7 +112,7 @@ dynamic dispatch and unmodeled relationships with targeted supplementary
 inspection. State unresolved coverage limits in the answer.
 `
 
-const strictBrainWorkflow = `Use Brain for task context, retained knowledge, and history.
+const strictBrainIntro = `Use Brain for task context, retained knowledge, and history.
 ALWAYS check Brain availability and version once per session, at the first
 substantive task or historical question, BEFORE the brief or any fallback:
 
@@ -168,7 +168,15 @@ Cite the retrieved evidence for historical claims. Distinguish recorded rational
 from inference. An empty result means no evidence was found; it does not establish
 that a decision or previous attempt never existed.
 
-` + rememberGuidance + `
+`
+
+const strictBrainWorkflow = strictBrainIntro + rememberGuidance + strictRememberCommand
+const sharedStrictBrainWorkflow = strictBrainIntro + `Durable memories are Brain's episodic record. When you establish something durable
+that the code does not already state - a decision and its rationale, an
+invariant, a gotcha that cost you time - RECORD it before finishing:
+` + strictRememberCommand
+
+const strictRememberCommand = `
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
 Categories are architecture, constraints, preferences, project and workflow.
@@ -184,7 +192,7 @@ working-tree source. Verify claims about present behavior against current source
 and executed tests.
 `
 
-const strictCombinedWorkflow = strictBrainWorkflow + "\n" + strictGraphWorkflow + `
+const strictCombinedWorkflow = sharedStrictBrainWorkflow + "\n" + strictGraphWorkflow + `
 Both sets of mandatory rules apply.
 Brain answers recorded-context and historical questions; Graph answers structural
 questions and entity-level revision comparisons.

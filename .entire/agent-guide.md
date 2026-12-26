@@ -56,17 +56,9 @@ Cite the retrieved evidence for historical claims. Distinguish recorded rational
 from inference. An empty result means no evidence was found; it does not establish
 that a decision or previous attempt never existed.
 
-When you confirm why an approach failed, record the cause and any verified fix.
-For a decision, record why you chose or rejected the approach.
-Include what would change the decision if you know it.
-For a new constraint, state when it applies and what breaks if you ignore it.
-Before you push or reply, check for a missed lesson that would change how another
-agent works in this repository.
-
-Use the memories you already retrieved. If a memory covers the same lesson,
-skip it. Skip progress reports, guesses, temporary errors, and details
-obvious from the code. If you learned nothing new and durable, save nothing.
-Use the following command for each distinct lesson.
+Durable memories are Brain's episodic record. When you establish something durable
+that the code does not already state - a decision and its rationale, an
+invariant, a gotcha that cost you time - RECORD it before finishing:
 
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
