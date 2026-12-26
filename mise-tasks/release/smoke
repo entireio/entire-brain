@@ -62,8 +62,7 @@ smoke_branch="smoke-$stamp"
 # inside them: the brain reads `git status` for its dirty gates and freshness
 # axes, so state dirs nested in the worktree flood it with the brain's own
 # writes — the seed then refuses to build and leg 1's release gate fails on a
-# mess the suite itself made. (hosted-sync-smoke.sh still nests; it asserts no
-# freshness, so it survives it.)
+# mess the suite itself made.
 scratch="$work/a/repo"
 clone_b="$work/b/repo"
 
@@ -165,13 +164,15 @@ fi
 # ---------------------------------------------------------------- leg 1: setup
 leg 1
 
-# The remote must be github-shaped or entire-brain and entire-graph derive
-# different repo keys (see scripts/demo-agent-session.sh). Never fetched.
+# Keep the GitHub-shaped fetch URL for Brain and Graph identity. Push only
+# to the disposable bare repo so the anchor is reachable on origin.
 git init -q -b main "$scratch"
 git -C "$scratch" config user.name 'Release Smoke'
 git -C "$scratch" config user.email 'release-smoke@example.invalid'
 git -C "$scratch" config commit.gpgsign false
+git init -q --bare "$work/remote.git"
 git -C "$scratch" remote add origin "https://github.com/entireio/release-smoke-$stamp.git"
+git -C "$scratch" remote set-url --push origin "$work/remote.git"
 
 mkdir -p "$scratch/greet"
 cat >"$scratch/go.mod" <<'GOMOD'
@@ -295,6 +296,8 @@ leg 6
 # flag below keeps this leg valid even if the default changes again. connect
 # records the binding (the consent moment) and runs the first sync; the
 # explicit sync after it is the exchange this leg asserts on.
+machine a "$scratch" git push -q origin "$smoke_branch"
+git -C "$scratch" merge-base --is-ancestor HEAD "refs/remotes/origin/$smoke_branch" || fail "commit missing on origin"
 brain_a connect --repo-id "$REPO_ID" --api-url "$API_URL" ||
   fail "connect failed"
 brain_a memories sync --memories-backend http --branch "$smoke_branch" --json >/dev/null ||
@@ -302,7 +305,7 @@ brain_a memories sync --memories-backend http --branch "$smoke_branch" --json >/
 
 # Remote visibility, straight from the hosted store, on this run's unique
 # branch (per-fact feed endpoint per internal/factsync/perfact.go:
-# GET {base}/api/v1/repos/{id}/brain/facts, paginated).
+# GET {base}/api/v1/brain/repos/{id}/facts, paginated).
 needle=$(printf '%s' "$fact_text" | cut -c1-60)
 remote_has_fact() { # remote_has_fact <branch> <needle>
   "$devcheck" remote-fact "$API_URL" "$REPO_ID" "$1" "$2"

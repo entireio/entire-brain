@@ -5,6 +5,37 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+### Upgrade requirements
+
+- Run `entire brain setup` in each repository after upgrading. This refreshes
+  the agent instructions and the Git push hook. Existing memories stay in place.
+- If you return to v0.6.0, rerun setup with that version. Older binaries
+  cannot use the new push hook.
+
+### Changed
+
+- Import past sessions once during setup. Use `entire brain setup --backfill`
+  to resume an incomplete import. The watcher still updates local indexes.
+  It no longer extracts memories from new sessions. The old `watch --distill`
+  option has no effect.
+- Agents now use `entire brain remember` to save verified lessons locally.
+  Save a lesson after the final commit and before pushing. If you save it
+  later, automatic upload waits for the next push.
+- In connected repositories, a Git push starts a background upload check.
+  Brain keeps commit-linked memories local until Git confirms the commit
+  on `origin`. A rejected push leaves those memories available for retry.
+  Use `entire brain memories sync` for a manual sync.
+- Hosted memory sync now uses the `/brain` API routes.
+
+### Fixed
+
+- Remembered lessons retain their session and commit references. Brain
+  uses checkpoint capture times to associate lessons with checkpoints.
+- A session can return to an earlier transcript without leaving its
+  background processing job stalled.
+
 ## [0.6.0] - 2026-11-29
 
 ### Added
