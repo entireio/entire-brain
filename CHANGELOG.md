@@ -5,6 +5,19 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A reseed of the brain store now removes the documents under `seed/docs/`
+  it did not write this time. A document deleted from the repository, or one
+  an earlier `refresh --worktree` copied while it was untracked, used to keep
+  its copy, and `query` kept returning it although `file-index.json` no
+  longer listed it. A file that cannot be removed safely, such as a symlink,
+  is left and reported as a seed warning, and a removal that fails for a
+  reason that can pass is tried again by the next refresh. A seed into an
+  `--output` directory other than the brain store removes nothing there,
+  since files in it may not be a seed's, and names the documents it kept in a
+  warning instead (#608).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

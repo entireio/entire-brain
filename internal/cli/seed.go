@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +34,14 @@ const (
 	defaultSeedMaxFiles     = 2000
 	defaultAgentMaxInput    = 500000
 	defaultAgentMaxOutput   = 200000
+)
+
+// seedPrunePendingPath marks a brain store seed whose manifest may be written
+// while the prune of old seed/docs files has not finished (runSeed). Refresh
+// reseeds while it is there.
+const (
+	seedPrunePendingPath = "seed/prune-pending"
+	seedPrunePendingText = "A seed refresh may have written its manifest without finishing the removal of old seed/docs files. The next refresh reseeds while this file is here.\n"
 )
 
 type seedCommandOptions struct {
@@ -114,6 +123,9 @@ type seedScanResult struct {
 	Coverage    *seedHistoryCoverage
 	Warnings    []string
 	Fingerprint string
+	// writtenDocs holds the seed/docs paths writeSeedDocs wrote, for the
+	// prune that runs once the new manifest is written.
+	writtenDocs map[string]bool
 }
 
 func newSeedCommand(opts Options) *cobra.Command {
@@ -243,6 +255,7 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 	if err != nil {
 		return err
 	}
+	inBrainStore := persistentSeed || seedOutputIsBrainStore(outputDir, storage.BrainDir)
 	worktreeHash := ""
 	if seedOpts.worktree {
 		worktreeHash, err = worktreeFingerprint(ctx, opts.Runner, repoDir)
@@ -281,9 +294,24 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 	}
 	var seedManifest *seedSourceManifest
 	commitSeed := func() error {
+		// Once a copy is written, the brain store's seed/docs no longer
+		// matches its manifest, and anything that ends the refresh before
+		// the new manifest (a failed write, a failed required agent run, the
+		// final worktree check) keeps that manifest. So the pending marker
+		// goes down before any copy, and a seed that cannot write it copies
+		// none. While it is there the next refresh reseeds, and that seed's
+		// prune puts seed/docs right.
+		if inBrainStore {
+			if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, seedPrunePendingPath, []byte(seedPrunePendingText), 0o600); err != nil {
+				return err
+			}
+		}
 		if err := writeSeedArtifacts(outputDir, &scan); err != nil {
 			return err
 		}
+		// seed/risks.md is already written, so a warning from the prune is
+		// reported by writing it again, and the manifest too.
+		reported := len(scan.Warnings)
 
 		seedManifest = &seedSourceManifest{
 			GeneratedAt:       opts.Now().UTC(),
@@ -297,7 +325,7 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 			Commands:          scan.Commands,
 			HistoryBaseline:   buildSeedHistoryBaseline(ctx, opts.Runner, repoDir, outputDir),
 			HistoryCoverage:   manifestCoverage,
-			Warnings:          scan.Warnings,
+			Warnings:          slices.Clone(scan.Warnings),
 			DeterministicPath: []string{"seed/repo-overview.md", "seed/architecture.md", "seed/commands.md", "seed/conventions.md", "seed/risks.md", "seed/history-gaps.md", "seed/file-index.json"},
 		}
 
@@ -325,9 +353,35 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 				return errors.New("worktree_changed: worktree content changed during seed refresh")
 			}
 		}
-
+		// Pruning waits until the new manifest is written. A refresh that is
+		// refused, or whose manifest write fails, keeps the previous manifest,
+		// and with it the previous worktree hash: had it already removed a
+		// document the earlier seed copied, a tree restored to that state
+		// would match the hash, the next refresh would skip the reseed, and
+		// the document would stay missing from search. The other way round,
+		// a refresh that stops once the manifest is saved and before the
+		// prune finishes leaves old documents behind a manifest that counts
+		// as current. The pending marker covers that: it is removed last, and
+		// while it is there refresh reseeds (seedPrunePending). A prune that
+		// could not remove a document for a reason that may pass keeps the
+		// marker too, so the next refresh tries again.
 		if err := writeBrainSeedSourceLocked(outputDir, storage.Key, seedManifest); err != nil {
 			return err
+		}
+		retryPrune := pruneSeedDocs(outputDir, &scan, inBrainStore)
+		if pruneWarnings := scan.Warnings[reported:]; len(pruneWarnings) > 0 {
+			seedManifest.Warnings = append(seedManifest.Warnings, pruneWarnings...)
+			if err := writeBrainSeedSourceLocked(outputDir, storage.Key, seedManifest); err != nil {
+				return err
+			}
+			if err := writeSeedRisks(outputDir, &scan); err != nil {
+				return err
+			}
+		}
+		if inBrainStore && !retryPrune {
+			if err := brainstore.RemoveBrainRelativeFile(outputDir, seedPrunePendingPath); err != nil {
+				return err
+			}
 		}
 		if persistentSeed {
 			cursor := seedCursor{
@@ -350,7 +404,11 @@ func runSeed(ctx context.Context, cmd *cobra.Command, opts Options, seedOpts see
 		}
 		return nil
 	}
-	if persistentSeed {
+	// The brain store's write lock covers the whole seed, an --output that
+	// names the store included: two seeds there would otherwise each prune
+	// by what they wrote, and could remove a document the other's manifest
+	// has just published.
+	if inBrainStore {
 		if err := brainstore.WithBrainWriteLockContext(ctx, outputDir, commitSeed); err != nil {
 			return err
 		}
@@ -883,13 +941,42 @@ func writeSeedArtifacts(outputDir string, scan *seedScanResult) error {
 	if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(filepath.Join(seedDirName, "conventions.md")), []byte(renderSeedConventions(*scan)), 0o600); err != nil {
 		return err
 	}
-	if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(filepath.Join(seedDirName, "risks.md")), []byte(renderSeedRisks(*scan)), 0o600); err != nil {
+	if err := writeSeedRisks(outputDir, scan); err != nil {
 		return err
 	}
 	if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(filepath.Join(seedDirName, "history-gaps.md")), []byte(renderSeedHistoryGaps(*scan)), 0o600); err != nil {
 		return err
 	}
 	return nil
+}
+
+// seedPrunePending reports whether the seed in brainDir may have stopped
+// between its manifest write and the end of its prune (runSeed), so that the
+// manifest counting as current is no reason to skip a reseed. A marker that
+// cannot be checked counts as pending: a needless reseed costs time, while a
+// skipped one leaves old documents searchable.
+func seedPrunePending(brainDir string) bool {
+	_, err := os.Lstat(filepath.Join(brainDir, filepath.FromSlash(seedPrunePendingPath)))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// seedOutputIsBrainStore reports whether an explicit --output is the
+// repository's brain store, judged by filesystem identity rather than by how
+// the path is spelled.
+func seedOutputIsBrainStore(outputDir, brainDir string) bool {
+	output, err := os.Stat(outputDir)
+	if err != nil {
+		return false
+	}
+	brain, err := os.Stat(brainDir)
+	return err == nil && os.SameFile(output, brain)
+}
+
+// writeSeedRisks writes seed/risks.md from the scan's warnings. The prune runs
+// after seed/risks.md is first written, so what it adds is written again with
+// this.
+func writeSeedRisks(outputDir string, scan *seedScanResult) error {
+	return brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(filepath.Join(seedDirName, "risks.md")), []byte(renderSeedRisks(*scan)), 0o600)
 }
 
 // dropSeedDocument records that a selected document did not make it into the
@@ -932,6 +1019,7 @@ func markSeedFileNotIndexed(scan *seedScanResult, path, reason string) {
 // to the configured maximum source bytes. The copy updates document metadata
 // to describe the bytes actually read, excluding any truncation marker.
 func writeSeedDocs(outputDir string, scan *seedScanResult) error {
+	scan.writtenDocs = map[string]bool{}
 	limit := scan.MaxFileBytes
 	if limit <= 0 {
 		limit = defaultSeedMaxFileBytes
@@ -987,7 +1075,7 @@ func writeSeedDocs(outputDir string, scan *seedScanResult) error {
 			}
 			rendered := renderExtractedDocument(doc.Path, text)
 			doc.Bytes = int64(len(rendered))
-			if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(cleanDst), []byte(rendered), 0o600); err != nil {
+			if err := writeSeedDoc(outputDir, scan, filepath.ToSlash(cleanDst), []byte(rendered)); err != nil {
 				return err
 			}
 			continue
@@ -998,6 +1086,11 @@ func writeSeedDocs(outputDir string, scan *seedScanResult) error {
 		// kept precisely because it is oversized is pure waste.
 		data, truncated, err := clibase.ReadFilePrefix(src, limit)
 		if err != nil {
+			// Said, like every other drop: the prune that follows a committed
+			// refresh removes an earlier copy of a document this run did not
+			// write, so a silent skip would leave it recorded as seeded with
+			// nothing on disk.
+			dropSeedDocument(scan, doc, fmt.Sprintf("not read: %v", err))
 			continue
 		}
 		doc.Bytes = int64(len(data))
@@ -1005,11 +1098,307 @@ func writeSeedDocs(outputDir string, scan *seedScanResult) error {
 		if truncated {
 			data = append(data, []byte("\n\n[truncated]\n")...)
 		}
-		if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, filepath.ToSlash(cleanDst), data, 0o600); err != nil {
+		if err := writeSeedDoc(outputDir, scan, filepath.ToSlash(cleanDst), data); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// writeSeedDoc writes one document's copy and records it in scan.writtenDocs.
+// A failed write stops the seed before its prune, so only a written copy
+// needs recording.
+func writeSeedDoc(outputDir string, scan *seedScanResult, rel string, data []byte) error {
+	if err := brainstore.WriteBrainRelativeFileAtomic(outputDir, rel, data, 0o600); err != nil {
+		return err
+	}
+	scan.writtenDocs[rel] = true
+	return nil
+}
+
+// seedKeptDocsShown bounds how many kept documents one warning names.
+const seedKeptDocsShown = 10
+
+// pruneSeedDocs removes every file under the brain store's seed/docs that
+// this seed did not write, so the directory holds exactly the documents of
+// the current scan. Without it a reseed only ever added: a document deleted
+// from the repository, or one an earlier --worktree seed copied while it was
+// untracked, stayed on disk, and the doc index (loadDocRecordsFromSeed reads
+// every .md under seed/) kept returning it although file-index.json no
+// longer listed it.
+//
+// Only the brain store is pruned, since nothing but a seed writes its
+// seed/docs. Any other --output may hold files no seed there wrote, so its
+// files this seed did not write are left, and named in one warning.
+//
+// A file that cannot be removed safely is left and reported as a warning
+// rather than failing the seed, and so is the whole directory when a
+// component of seed/docs is a symlink, or when seed/docs and the repository
+// overlap.
+//
+// It reports whether a later seed should try again: reading the directory,
+// checking a path or removing a file failed with a filesystem error, which
+// may pass. A symlink and a directory that overlaps the repository are left
+// by design, and stay until someone removes them, so they never ask for a
+// retry.
+func pruneSeedDocs(outputDir string, scan *seedScanResult, inBrainStore bool) (retry bool) {
+	docsRel := filepath.Join(seedDirName, seedDocsDirName)
+	if err := clibase.RejectExistingSymlinkPathComponents(outputDir, docsRel); err != nil {
+		if !inBrainStore {
+			return false
+		}
+		scan.Warnings = append(scan.Warnings, fmt.Sprintf("old seed documents not removed: %v", err))
+		return seedPruneFailureMayPass(err)
+	}
+	if docsDir := filepath.Join(outputDir, docsRel); seedDocsOverlapRepository(docsDir, scan.RepoDir) {
+		if inBrainStore {
+			scan.Warnings = append(scan.Warnings, fmt.Sprintf("old seed documents not removed: %s overlaps the repository, so a file there may be one of its own", docsDir))
+			return false
+		}
+		// Another output removes nothing, so its seed/docs is walked only to
+		// name what it keeps, unless the repository lies inside it: every
+		// file there would be named.
+		if seedPathWithin(scan.RepoDir, docsDir) {
+			return false
+		}
+	}
+	prune := &seedDocsPrune{
+		outputDir:     outputDir,
+		docsRel:       filepath.ToSlash(docsRel),
+		scan:          scan,
+		remove:        inBrainStore,
+		uncheckedSeen: map[string]bool{},
+	}
+	if err := filepath.WalkDir(filepath.Join(outputDir, docsRel), prune.visit); err != nil {
+		prune.unchecked(err)
+	}
+	prune.written = seedDocsMatcher(outputDir, scan.writtenDocs, prune.uncheckedIdentity)
+	for _, file := range prune.files {
+		prune.consider(file)
+	}
+	if inBrainStore {
+		prune.removeEmptyDirs()
+	} else {
+		prune.reportKept()
+	}
+	return prune.retry
+}
+
+// seedPruneFailureMayPass reports whether a prune failure is a filesystem
+// error, such as a permission, that a later try may get past, rather than a
+// refusal (a symlink, a path that escapes) that it never will.
+func seedPruneFailureMayPass(err error) bool {
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr)
+}
+
+// seedDocsPrune is one pruneSeedDocs pass.
+type seedDocsPrune struct {
+	outputDir string
+	docsRel   string
+	scan      *seedScanResult
+	// remove is set for the brain store; elsewhere the files this seed did
+	// not write go in kept instead.
+	remove  bool
+	written func(rel string) bool
+	// files and dirs list what is under seed/docs, in walk order.
+	files []seedDocsFile
+	dirs  []string
+	kept  []string
+	retry bool
+	// uncheckedSeen holds the identity warnings already given, since the
+	// matcher may check the same path more than once.
+	uncheckedSeen map[string]bool
+}
+
+// seedDocsFile is a non-directory entry under seed/docs.
+type seedDocsFile struct {
+	rel     string
+	symlink bool
+}
+
+func (p *seedDocsPrune) visit(path string, d fs.DirEntry, err error) error {
+	// What is not there has nothing to remove: a seed that copied no
+	// document never made seed/docs, and a retry for it would come back on
+	// every refresh.
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		p.unchecked(err)
+		return nil
+	}
+	rel, relErr := filepath.Rel(p.outputDir, path)
+	if relErr != nil {
+		return nil
+	}
+	rel = filepath.ToSlash(rel)
+	if d.IsDir() {
+		if rel != p.docsRel {
+			p.dirs = append(p.dirs, rel)
+		}
+		return nil
+	}
+	p.files = append(p.files, seedDocsFile{rel: rel, symlink: d.Type()&fs.ModeSymlink != 0})
+	return nil
+}
+
+// consider removes one file this seed did not write, or keeps it where
+// nothing is removed.
+func (p *seedDocsPrune) consider(file seedDocsFile) {
+	if p.written(file.rel) {
+		return
+	}
+	if !p.remove {
+		p.kept = append(p.kept, file.rel)
+		return
+	}
+	if err := brainstore.RemoveBrainRelativeFile(p.outputDir, file.rel); err != nil {
+		p.scan.Warnings = append(p.scan.Warnings, fmt.Sprintf("old seed document not removed: %s: %v", file.rel, err))
+		p.retry = p.retry || (!file.symlink && seedPruneFailureMayPass(err))
+	}
+}
+
+// reportKept names, in one warning, the files under an explicit --output's
+// seed/docs that this seed did not write.
+func (p *seedDocsPrune) reportKept() {
+	if len(p.kept) == 0 {
+		return
+	}
+	shown, more := p.kept, ""
+	if len(shown) > seedKeptDocsShown {
+		shown, more = shown[:seedKeptDocsShown], fmt.Sprintf(" and %d more", len(p.kept)-seedKeptDocsShown)
+	}
+	p.scan.Warnings = append(p.scan.Warnings, fmt.Sprintf("old seed documents kept: only the brain store's %s is pruned, so %d files this seed did not write stay in this output: %s%s", p.docsRel, len(p.kept), strings.Join(shown, ", "), more))
+}
+
+// uncheckedIdentity records a path whose identity the matcher could not
+// check. The answer may then be wrong for a file that is another spelling
+// of it, so a failure that may pass asks for a retry, which keeps the
+// pending marker.
+func (p *seedDocsPrune) uncheckedIdentity(err error) {
+	p.retry = p.retry || seedPruneFailureMayPass(err)
+	warning := fmt.Sprintf("old seed document not checked: %v", err)
+	if !p.uncheckedSeen[warning] {
+		p.uncheckedSeen[warning] = true
+		p.scan.Warnings = append(p.scan.Warnings, warning)
+	}
+}
+
+// unchecked records a part of seed/docs the walk could not read.
+func (p *seedDocsPrune) unchecked(err error) {
+	p.scan.Warnings = append(p.scan.Warnings, fmt.Sprintf("old seed documents not checked: %v", err))
+	p.retry = true
+}
+
+// removeEmptyDirs removes the brain store's empty directories under
+// seed/docs, deepest first, so a directory emptied by removing its children
+// goes too. A directory that still holds anything is left by os.Remove.
+func (p *seedDocsPrune) removeEmptyDirs() {
+	for i := len(p.dirs) - 1; i >= 0; i-- {
+		dir := p.dirs[i]
+		if clibase.RejectExistingSymlinkPathComponents(p.outputDir, dir) == nil {
+			_ = os.Remove(filepath.Join(p.outputDir, filepath.FromSlash(dir)))
+		}
+	}
+}
+
+// seedDocsMatcher reports whether a file under outputDir is one of names: by
+// name, or else by filesystem identity. On a case-insensitive filesystem a
+// document renamed only in case is written over the old directory entry,
+// which can keep the old spelling, so a name alone does not tell. Identity
+// alone counts, since the filesystem's folding need not match Go's. A name
+// or file whose identity cannot be read for a reason other than its absence
+// goes to unchecked, and the caller must retry rather than take the answer
+// as final.
+func seedDocsMatcher(outputDir string, names map[string]bool, unchecked func(error)) func(rel string) bool {
+	infos := make([]os.FileInfo, 0, len(names))
+	for name := range names {
+		info, err := os.Lstat(filepath.Join(outputDir, filepath.FromSlash(name)))
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				unchecked(err)
+			}
+			continue
+		}
+		infos = append(infos, info)
+	}
+	return func(rel string) bool {
+		if names[rel] {
+			return true
+		}
+		if len(infos) == 0 {
+			return false
+		}
+		have, err := os.Lstat(filepath.Join(outputDir, filepath.FromSlash(rel)))
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				unchecked(err)
+			}
+			return false
+		}
+		for _, info := range infos {
+			if os.SameFile(have, info) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// seedDocsOverlapRepository reports whether docsDir and the repository share
+// any path: either one inside the other.
+func seedDocsOverlapRepository(docsDir, repoDir string) bool {
+	if strings.TrimSpace(repoDir) == "" {
+		return false
+	}
+	return seedPathWithin(docsDir, repoDir) || seedPathWithin(repoDir, docsDir)
+}
+
+// seedPathWithin reports whether path is root or lies under it. Each ancestor
+// of path, as given and with symlinks resolved, is compared with root by
+// filesystem identity rather than by spelling: on a case-insensitive
+// filesystem /work/Repo and /work/repo are one directory, which no comparison
+// of the two strings can tell.
+func seedPathWithin(path, root string) bool {
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for _, spelling := range seedPathSpellings(path) {
+		for dir := spelling; ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+				return true
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// seedPathSpellings returns path made absolute, and also with its symlinks
+// resolved when that differs. A path that does not exist yet is resolved
+// through its deepest ancestor that does.
+func seedPathSpellings(path string) []string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil
+	}
+	spellings := []string{abs}
+	rest := ""
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			spellings = append(spellings, filepath.Join(resolved, rest))
+			break
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
+	return uniqueCleanPaths(spellings)
 }
 
 // renderExtractedDocument wraps extracted text as markdown, with a header that
