@@ -937,9 +937,9 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 			filepath.Join(storage.BrainDir, brainstore.BrainLockDirName, brainstore.BrainDistillLockName))
 	}, func() error {
 		// We hold the lock, so this pass will really run: NOW the agent has to
-		// exist. ollama is named because it is auto-selected ahead of the
-		// cloud agents (issue #328); the old text listed only codex and
-		// claude-code, so a user whose local model was missing was told to
+		// exist. ollama is named because --agent ollama needs neither CLI;
+		// auto never selects it (issue #328). The old text listed only codex
+		// and claude-code, so a user whose local model was missing was told to
 		// install something else entirely.
 		if distillOpts.agent == "none" {
 			return errors.New("distillation requires an agent (ollama, codex, or claude-code); none found on PATH")
@@ -2851,7 +2851,7 @@ func execOllamaDistillAgent(ctx context.Context, dir string, args []string, inpu
 	if model == "" {
 		return "", errors.New("distill: --agent ollama requires --model")
 	}
-	endpoint := strings.TrimSpace(os.Getenv("ENTIRE_BRAIN_OLLAMA_URL"))
+	endpoint := strings.TrimSpace(os.Getenv(ollamaURLEnv))
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:11434/api/generate"
 	}

@@ -5,6 +5,13 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- With `ENTIRE_BRAIN_OLLAMA_URL` set, `distill`, `refresh --agent auto` and
+  `setup` now say when auto-selection picks codex or claude instead. Auto never
+  selects Ollama, so the URL went unused without a word; a non-loopback URL is
+  also named as one `--agent ollama` would refuse (part of #328).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/entireio/entire-brain/internal/cli/internal/semstore"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -891,7 +892,38 @@ func agentProbeBinary(agent string) string {
 func resolveRefreshAgentAnnounced(ctx context.Context, runner CommandRunner, repoDir, model string, out io.Writer) string {
 	agent := defaultRefreshAgent(ctx, runner, repoDir)
 	announceResolvedAgent(out, agent, model)
+	if notice := ignoredOllamaURLNotice(agent); notice != "" && out != nil {
+		fmt.Fprintln(out, "agent: note: "+notice)
+	}
 	return agent
+}
+
+// ollamaURLEnv points `--agent ollama` at an Ollama endpoint. Nothing else
+// reads it.
+const ollamaURLEnv = "ENTIRE_BRAIN_OLLAMA_URL"
+
+// ignoredOllamaURLNotice says that ollamaURLEnv is set but auto-selection
+// picked a cloud agent, so the variable goes unused (issue #328). Auto never
+// picks Ollama: defaultRefreshAgent tries the detected harness, codex, then
+// claude. A user who set the variable expected their local model and got a
+// cloud run, and the auto-selected line alone does not tell them why.
+//
+// The hint names distill because seed synthesis and setup's --agent do not
+// take ollama. The URL itself is not printed: it may carry credentials. A URL
+// that --agent ollama would refuse (anything but loopback) gets that said
+// instead, so the hint never points at a flag that fails.
+//
+// Empty when the variable is unset or the agent is not a cloud agent.
+func ignoredOllamaURLNotice(agent string) string {
+	endpoint := strings.TrimSpace(os.Getenv(ollamaURLEnv))
+	if endpoint == "" || agent == "" || agent == "none" || agent == "ollama" {
+		return ""
+	}
+	notice := fmt.Sprintf("%s is set but not used: auto-selection picked %s and never picks Ollama", ollamaURLEnv, agent)
+	if u, err := url.Parse(endpoint); err != nil || !isLoopbackHTTPURL(u) {
+		return notice + ", and --agent ollama would refuse this URL because it only accepts Ollama on this machine (localhost or 127.0.0.1)"
+	}
+	return notice + " (distill uses it with --agent ollama --model <name>)"
 }
 
 // announceResolvedAgent prints the choice BEFORE anything is spent on it,
