@@ -137,7 +137,7 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	if _, err := execute(t, newMemoryNotifyCommand(opts), "--event", "checkpoint", "--session", "s1", "--branch", "feat-x"); err != nil {
 		t.Fatal(err)
 	}
-	if len(launches) != 1 || launches[0] != "feat-x" {
+	if len(launches) != 0 {
 		t.Fatalf("checkpoint launches=%v", launches)
 	}
 	launches = nil
@@ -154,8 +154,7 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 }
 
 // The hook passes the pre-push ref list's local SHAs and the remote URL;
-// notify forwards both to the detached push-work child so facts anchored to
-// the pushed commits upload in this same beat (COR-2435).
+// notify forwards both so the detached child can wait for origin to advance.
 func TestNotifyCommandForwardsPushedTips(t *testing.T) {
 	opts, _ := memoryAdminCommandFixture(t)
 	originalWork := memoryPushWorkLaunch
@@ -197,9 +196,8 @@ func TestPushWorkCommandPassesTipsToSync(t *testing.T) {
 	}
 }
 
-// A repo with a separate push URL still gets the same-beat shortcut: the
-// pre-push hook reports the PUSH URL, so the guard accepts either of origin's
-// configured URLs.
+// The pre-push hook reports the push URL. Wait for tracking updates even
+// when origin has a separate fetch URL.
 func TestPushWorkCommandAcceptsOriginPushURL(t *testing.T) {
 	opts, _ := memoryAdminCommandFixture(t)
 	runner := opts.Runner.(*fakeCommandRunner)

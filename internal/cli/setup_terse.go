@@ -45,8 +45,9 @@ func terseReportFor(report setupReport, timings *setupTimings, queryable bool, o
 		Queryable: queryable,
 		Sessions:  report.Facts.Sessions,
 		Distilled: report.Facts.Distilled,
-		Queued:    report.Facts.Queued,
-		BrainCmd:  base.SetupBrainCommand(brainCmd),
+		Covered:   report.Facts.Covered, UnavailableHistory: report.Facts.Skipped,
+		Queued:   report.Facts.Queued,
+		BrainCmd: base.SetupBrainCommand(brainCmd),
 	}
 	if timings != nil {
 		out.Elapsed = timings.total()
@@ -103,7 +104,7 @@ func terseReportFor(report setupReport, timings *setupTimings, queryable bool, o
 		len(out.Unavailable) == 0 &&
 		out.UnnamedFailures == 0 &&
 		report.Facts.Sessions > 0 &&
-		report.Facts.Pending() == 0 &&
+		report.Facts.Pending() == 0 && report.Facts.Skipped == 0 && report.Facts.Covered == 0 &&
 		out.Watcher == setupui.WatcherAlreadyRunning
 	return out
 }

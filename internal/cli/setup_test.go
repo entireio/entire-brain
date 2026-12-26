@@ -979,14 +979,10 @@ func TestBrainWatchDaemonArgsStayTokenFrugal(t *testing.T) {
 	// The argv is the machine-wide half and must stay free of anything
 	// per-repo: a workspace, an interval or a model rendered here goes into a
 	// unit whose path is shared, so the next repo's `setup` overwrites it.
-	if args != "workspace watch --distill" {
+	if args != "workspace watch" {
 		t.Fatalf("the installed argv must be constant and workspace-independent, got %q", args)
 	}
-	// The cost contract itself is unchanged; it is now carried by the plan.
 	w := daemonWatchOptions(t, opts)
-	if !w.Distill {
-		t.Fatal("the deterministic refresh is free, but the daemon must still be allowed to distill")
-	}
 	if w.DistillEvery != 24*time.Hour {
 		t.Fatalf("the gated step must stay interval-gated, got --distill-every %s", w.DistillEvery)
 	}
@@ -1021,82 +1017,21 @@ func daemonWatchOptions(t *testing.T, setupOpts setupCommandOptions) watch.Flags
 	return applyWatchPlanEntry(w, setupWatchPlanEntryFor(setupOpts, setupTestNow))
 }
 
-// TestDaemonBudgetSemanticsAllowOneRunPerWindow is the regression test for the
-// one-shot daemon. The installed watcher is a KeepAlive service that never
-// exits, and --budget counts gated agent runs for the life of the PROCESS with
-// no reset — so `--budget 1` did not mean "one run per --distill-every window",
-// it meant one run EVER, machine-wide, across every repo. A machine that
-// distilled once and then never again looked healthy in every status output.
-//
-// This simulates the real daemon: one long-lived process, one shared agentCalls
-// counter (workspaceWatchLoop's), two member repos with their own cursors,
-// across three --distill-every windows. The contract is one gated run per repo
-// per window: 6, not 1.
-func TestDaemonBudgetSemanticsAllowOneRunPerWindow(t *testing.T) {
-	t.Parallel()
+func TestDaemonRefreshesAcrossWindowsWithoutSpending(t *testing.T) {
 	w := daemonWatchOptions(t, defaultSetupOptions())
-	if !w.Distill {
-		t.Fatal("the installed daemon must enable distill")
-	}
-
-	type repo struct {
-		cursorPath  string
-		fingerprint string
-	}
-	repos := []*repo{
-		{cursorPath: filepath.Join(t.TempDir(), "watch.json"), fingerprint: "a0"},
-		{cursorPath: filepath.Join(t.TempDir(), "watch.json"), fingerprint: "b0"},
-	}
-	// One process, one shared counter — exactly what workspaceWatchLoop keeps.
-	agentCalls := 0
-	distilled := 0
-	now := setupTestNow
-	const windows = 3
-	for window := 0; window < windows; window++ {
-		for i, r := range repos {
-			// New work landed in each repo since the last window.
-			r.fingerprint = fmt.Sprintf("repo%d-window%d", i, window)
-			steps := watch.Steps{
-				Now:         func() time.Time { return now },
-				Fingerprint: func(context.Context) string { return r.fingerprint },
-				Refresh:     func(context.Context) error { return nil },
-				Seed:        func(context.Context) error { return nil },
-				Distill:     func(context.Context) error { distilled++; return nil },
-			}
-			watch.Tick(context.Background(), io.Discard, w, r.cursorPath, steps, &agentCalls)
-		}
-		now = now.Add(w.DistillEvery)
-	}
-
-	if want := windows * len(repos); distilled != want {
-		t.Fatalf("a long-lived daemon must distill once per repo per --distill-every window: got %d, want %d "+
-			"(a process-lifetime --budget makes this 1 and the daemon never spends again)", distilled, want)
-	}
-}
-
-// TestDaemonBudgetGateStillHoldsInsideAWindow is the other half: dropping
-// --budget must not make the daemon spend every tick.
-func TestDaemonBudgetGateStillHoldsInsideAWindow(t *testing.T) {
-	t.Parallel()
-	w := daemonWatchOptions(t, defaultSetupOptions())
-	cursorPath := filepath.Join(t.TempDir(), "watch.json")
-	agentCalls := 0
-	distilled := 0
-	now := setupTestNow
-	for tick := 0; tick < 5; tick++ {
-		fingerprint := fmt.Sprintf("changed-every-tick-%d", tick)
+	path := filepath.Join(t.TempDir(), "watch.json")
+	calls, refreshes := 0, 0
+	for i := range 4 {
+		now := setupTestNow.Add(time.Duration(i) * 48 * time.Hour)
 		steps := watch.Steps{
 			Now:         func() time.Time { return now },
-			Fingerprint: func(context.Context) string { return fingerprint },
-			Refresh:     func(context.Context) error { return nil },
-			Seed:        func(context.Context) error { return nil },
-			Distill:     func(context.Context) error { distilled++; return nil },
+			Fingerprint: func(context.Context) string { return fmt.Sprint(i) },
+			Refresh:     func(context.Context) error { refreshes++; return nil },
 		}
-		watch.Tick(context.Background(), io.Discard, w, cursorPath, steps, &agentCalls)
-		now = now.Add(w.Interval)
+		watch.Tick(context.Background(), io.Discard, w, path, steps, &calls)
 	}
-	if distilled != 1 {
-		t.Fatalf("inside one --distill-every window the cursor must allow exactly one spend, got %d", distilled)
+	if calls != 0 || refreshes != 4 {
+		t.Fatalf("calls=%d refreshes=%d", calls, refreshes)
 	}
 }
 

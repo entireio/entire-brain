@@ -162,21 +162,21 @@ type agentCallResult struct {
 const distillSessionLookahead = 256
 
 // preparedSession is one session's distill work, prepared by the pipeline
-// ahead of the consumer. Exactly one of skip/readErr/cached/chunks describes
-// its disposition; chunk agent calls (when any) were dispatched into the
-// run's shared pool and are consumed strictly in order via result(i).
+// ahead of the consumer. The consumer reads chunk results in order via
+// result(i), even when the shared pool runs calls concurrently.
 type preparedSession struct {
-	session     exportSession
-	branch      string
-	skip        bool  // filtered out by --branch/--session: carry cache through
-	covered     bool  // fact provenance already cites it and no cache entry exists: no work, no cache write
-	deferred    bool  // --max-sessions budget spent: carry cache through, distill next run
-	readErr     error // canonical input refusal: abort without publication
-	cached      bool  // fingerprint matched: keep facts, no agent work
-	fingerprint string
-	rawBytes    int
-	preBytes    int
-	chunks      []transcriptChunk
+	session        exportSession
+	branch         string
+	skip           bool  // filtered out by --branch/--session: carry cache through
+	historyChanged bool  // the original setup export changed before prefetch
+	covered        bool  // fact provenance already cites it and no cache entry exists: no work, no cache write
+	deferred       bool  // --max-sessions budget spent: carry cache through, distill next run
+	readErr        error // canonical input refusal: abort without publication
+	cached         bool  // fingerprint matched: keep facts, no agent work
+	fingerprint    string
+	rawBytes       int
+	preBytes       int
+	chunks         []transcriptChunk
 	// chunkHashes covers the FULL current transcript (salted, in chunk order),
 	// including chunks the cache let this run skip; it becomes the session's
 	// cache record. chunks above holds only the chunks to dispatch.
@@ -232,6 +232,12 @@ func (ps *preparedSession) result(i int) (string, error) {
 // distillSessionLookahead; it closes when all sessions are produced or ctx is
 // canceled. Cancel ctx to stop preparation, dispatch, and in-flight calls.
 func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []string, sessions []exportSession, prevCache distillCache, distillOpts distillCommandOptions, resolveBranch func(exportSession) string) <-chan preparedSession {
+	// The consumer records completed sessions while the workers prefetch.
+	// Keep an immutable copy for checking checkpoint-free transcripts at use.
+	var expected map[string]string
+	if distillOpts.history != nil {
+		expected = maps.Clone(distillOpts.history.Pending)
+	}
 	prepared := make(chan preparedSession, distillSessionLookahead)
 	duplicateKeys := distillDuplicateSessionKeys(sessions, resolveBranch)
 	var sem chan struct{}
@@ -322,6 +328,12 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 					return
 				}
 				content := string(data)
+				if expected != nil && ps.session.LatestCheckpoint == "" && distillSessionFingerprint(ps.session, ps.session.Branch, content, "") != expected[ps.session.SessionID] {
+					releaseWork()
+					ps.historyChanged = true
+					f <- ps
+					return
+				}
 				// Strip tool calls/outputs and meta records up front: this is
 				// the actual input the agent distills. Fingerprinting the
 				// preprocessed input (not raw bytes) means churn confined to
@@ -395,7 +407,7 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 			case <-ctx.Done():
 				return
 			}
-			if ps.skip || ps.covered || ps.readErr != nil || ps.cached {
+			if ps.skip || ps.covered || ps.historyChanged || ps.readErr != nil || ps.cached {
 				select {
 				case prepared <- ps:
 					continue
@@ -510,9 +522,12 @@ func validateDistillCanonicalInputs(ctx context.Context, brainDir string, sessio
 }
 
 type distillCommandOptions struct {
-	branch string
+	setupHistory bool
+	historyPath  string
+	history      *historyImport
+	branch       string
 	// session restricts distillation to one session id — the fast
-	// single-session path behind `hook session-end` (Phase 2 item 5). Other
+	// single-session path for manual recovery. Other
 	// sessions carry their cache entries through untouched, exactly like the
 	// branch filter. Incompatible with force: the single-session path skips
 	// the whole-corpus reconcile and stale-fact sweep a forced rebuild is for.
@@ -548,17 +563,10 @@ type distillCommandOptions struct {
 	// plan and the run, so the two can never disagree. --force ignores
 	// coverage entirely.
 	covered map[string]bool
-	// onPassSkipped fires when the cross-process pass lock was already held, so
-	// this run did nothing and spent nothing. `distill` still exits 0 (another
-	// process is doing the work), but a caller that RESERVED a spend window
-	// before calling has to be able to give it back.
-	onPassSkipped func()
-	// onDeferredSessions reports work left by a successfully persisted capped pass.
-	onDeferredSessions func(int)
 	// maxSessions caps how many UNCACHED sessions one run distills (0 =
 	// unlimited). Paired with newestFirst it is "distill the N newest sessions
 	// that still need it", the token budget for a backfill pass; the remaining
-	// sessions stay uncached and are picked up by the next run or the watcher.
+	// sessions stay uncached and are picked up by the next explicit run.
 	maxSessions int
 	// concurrency is the distill agent-call pool size; <=1 means strictly
 	// sequential, lazy agent calls (the zero value keeps tests and library
@@ -783,6 +791,8 @@ func newDistillCommand(opts Options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&distillOpts.branch, "branch", "", "Limit distillation to a single branch (default: all exported branches)")
 	cmd.Flags().StringVar(&distillOpts.session, "session", "", "Limit distillation to a single session id (the fast per-session path; incompatible with --force)")
+	cmd.Flags().BoolVar(&distillOpts.setupHistory, "setup-history", false, "Process only the historical sessions selected by setup")
+	_ = cmd.Flags().MarkHidden("setup-history")
 	cmd.Flags().BoolVar(&distillOpts.force, "force", false, "Recompute all distilled memories from scratch instead of skipping unchanged sessions")
 	cmd.Flags().BoolVar(&distillOpts.json, "json", false, "Emit the memory source summary as JSON")
 	cmd.Flags().StringVar(&distillOpts.agent, "agent", "auto", "Distillation agent: auto, codex, claude-code, ollama, or command")
@@ -824,6 +834,13 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 	storage, err := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir)
 	if err != nil {
 		return err
+	}
+	if distillOpts.setupHistory {
+		if distillOpts.force || distillOpts.session != "" || distillOpts.branch != "" {
+			return errors.New("--setup-history cannot be combined with --force, --session or --branch")
+		}
+		distillOpts.historyPath = historyImportPath(storage)
+		distillOpts.newestFirst = true
 	}
 	if distillOpts.covered == nil {
 		feedDir, _ := hostedFeedDirForKey(opts.Env, storage.Key)
@@ -871,6 +888,12 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 		return errors.New("--session cannot be combined with --force: the fast single-session path skips the whole-corpus reconcile and sweep a forced rebuild exists for")
 	}
 	if distillOpts.dryRun {
+		if distillOpts.setupHistory {
+			distillOpts.history, err = readHistoryImport(distillOpts.historyPath)
+			if err != nil {
+				return err
+			}
+		}
 		report, err := buildDistillDryRunReportContext(ctx, storage.BrainDir, distillOpts, opts.Now().UTC())
 		if err != nil {
 			return err
@@ -881,12 +904,7 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 		printDistillDryRunReport(cmd, report)
 		return nil
 	}
-	// The agent check is deliberately NOT here any more; it moved below the
-	// pass lock. A pass that finds the lock held does nothing, so the agent it
-	// would have used is irrelevant, and complaining about the agent first
-	// reports the wrong reason: a supervised watcher told "no agent on PATH"
-	// treats a transient contention as a configuration error and gives up,
-	// where "another pass holds this brain" is a wait-and-retry.
+	// Check agent availability only if we obtain the pass lock.
 	if distillOpts.run == nil && distillOpts.agent != "none" {
 		distillOpts.run = defaultDistillAgentRunner(distillOpts.agent)
 	}
@@ -908,24 +926,12 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 		// for a repaint, fatal for a completion event.
 		task.Event(distillProgressLabel(p))
 	}
-	// One pass at a time per brain. Every in-process caller funnels through here
-	// — the detached `setup` backfill child, the watcher's gated distill step,
-	// and a human running `distill` — so this is the one
-	// place that can stop two of them spending tokens on the same sessions.
+	// Manual distillation and setup share a per-repository pass lock.
 	var source *factSourceManifest
 	skipped := false
 	// Contention is decided before the agent is: see above.
 	err = brainstore.WithDistillPassLock(storage.BrainDir, func() {
 		skipped = true
-		// Tell the CALLER, not just the terminal. A skipped pass spends
-		// nothing, and a supervised watcher that cannot tell "done" from
-		// "someone else was holding the lock" burns its whole --distill-every
-		// window on a no-op and logs "spent tokens" while doing it — which is
-		// exactly what `setup` produces, since it spawns the hours-long
-		// detached backfill and installs a watcher that ticks immediately.
-		if distillOpts.onPassSkipped != nil {
-			distillOpts.onPassSkipped()
-		}
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"distill: another distill pass already holds %s for this brain; skipping so the same sessions are not distilled twice\n",
 			filepath.Join(storage.BrainDir, brainstore.BrainLockDirName, brainstore.BrainDistillLockName))
@@ -947,6 +953,16 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 		distillOpts.entityProvenance = entities.NewProvenanceResolver(ctx, entityConfig(opts), repoDir)
 		distillOpts.checkpointCommits = newCheckpointCommitResolver(ctx, opts, repoDir)
 		var runErr error
+		if distillOpts.setupHistory {
+			distillOpts.history, runErr = readHistoryImport(distillOpts.historyPath)
+			if runErr != nil {
+				return runErr
+			}
+			if len(distillOpts.history.Pending) == 0 {
+				skipped = true
+				return nil
+			}
+		}
 		source, runErr = runDistillForBrain(ctx, repoDir, storage.BrainDir, distillOpts, opts.Now().UTC())
 		return runErr
 	})
@@ -957,9 +973,6 @@ func runDistill(ctx context.Context, cmd *cobra.Command, opts Options, distillOp
 	if skipped {
 		return nil
 	}
-	// Results are durable and the distillation/write locks have been released.
-	// This event must not depend on another commit or on a watcher timer.
-	syncHostedMemoriesOnEvent(ctx, cmd.ErrOrStderr(), opts, repoDir, storage, distillOpts.branch)
 	if distillOpts.json {
 		data, err := json.MarshalIndent(source, "", "  ")
 		if err != nil {
@@ -1015,7 +1028,7 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	if err != nil {
 		return nil, err
 	}
-	if manifest.Sources == nil || manifest.Sources.Sessions == nil || len(manifest.Sources.Sessions.Sessions) == 0 {
+	if manifest.Sources == nil || manifest.Sources.Sessions == nil || (distillOpts.history == nil && len(manifest.Sources.Sessions.Sessions) == 0) {
 		return nil, errors.New("no exported sessions; run `" + base.BrainInvocation(os.LookupEnv, "refresh") + "` first")
 	}
 	if distillOpts.run == nil {
@@ -1062,13 +1075,13 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	distillOpts.legacyCacheSalt = distillCacheSaltVersion(prompt, reconcilePromptText, distillCacheSaltThreshold, distillOpts, 0)
 	distillOpts.cacheSalt = distillCacheSalt(prompt, reconcilePromptText, distillCacheSaltThreshold, distillOpts)
 
-	sessions := append([]exportSession(nil), manifest.Sources.Sessions.Sessions...)
-	// Excluded sessions must never produce new derived facts.
-	// Chronological order so any future supersession chain reconstructs
-	// deterministically regardless of incremental vs --force. --newest-first
-	// reverses it for the backfill pass (see sortDistillSessions).
-	sortDistillSessions(sessions, distillOpts.newestFirst)
-
+	sessions, err := distillInputs(ctx, brainDir, manifest, distillOpts)
+	if err != nil {
+		return nil, err
+	}
+	if h := distillOpts.history; h != nil && len(sessions) == 0 {
+		return &factSourceManifest{}, writeJSONFile(distillOpts.historyPath, h)
+	}
 	prevCache := loadDistillCache(brainDir)
 	newCache := distillCache{Version: distillCacheVersion, Sessions: make(map[string]string, len(sessions))}
 	// Computed from the same (sessions, resolveBranch) pair the prefetch uses,
@@ -1237,7 +1250,7 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			}
 		}
 		cache := newCache
-		if !final && (!distillOpts.force || resumeOnly) {
+		if distillOpts.history != nil || (!final && (!distillOpts.force || resumeOnly)) {
 			cache = distillCache{
 				Version:  distillCacheVersion,
 				Sessions: make(map[string]string, len(prevCache.Sessions)+len(newCache.Sessions)),
@@ -1248,7 +1261,14 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			maps.Copy(cache.Chunks, prevCache.Chunks)
 			maps.Copy(cache.Chunks, newCache.Chunks)
 		}
-		return saveDistillCache(brainDir, cache)
+		if err := saveDistillCache(brainDir, cache); err != nil {
+			return err
+		}
+		if h := distillOpts.history; h != nil {
+			// The modified selection becomes durable only after the cache.
+			return writeJSONFile(distillOpts.historyPath, h)
+		}
+		return nil
 	}
 	flushFactStores := func(final bool) error {
 		return brainstore.WithBrainWriteLockSettlement(ctx, brainDir, func() error {
@@ -1359,10 +1379,12 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	defer pipeCancel()
 	for ps := range startSessionPrefetch(pipeCtx, brainDir, repoDir, args, sessions, prevCache, distillOpts, resolveBranch) {
 		session, branch := ps.session, ps.branch
-		if ps.covered {
-			// Like a cache hit for progress (the counter must reach N/N), but
-			// writes no cache entry: the session stays covered, never cached,
-			// so a later --force is the only way to re-derive it here.
+		if ps.covered || ps.historyChanged {
+			// Only the consumer changes import state. Neither case consumes the
+			// extraction budget or creates a cache entry for unseen content.
+			if ps.historyChanged {
+				distillOpts.history.skip(session.SessionID)
+			}
 			sessionsDone++
 			if distillOpts.progress != nil {
 				distillOpts.progress(distillProgress{SessionsDone: sessionsDone, SessionsTotal: totalSessions, Branch: branch, Facts: factsFound})
@@ -1426,6 +1448,9 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 			cacheHits++
 			cachedKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[cachedKey] = ps.fingerprint // unchanged; retain in cache and keep existing facts
+			if h := distillOpts.history; h != nil {
+				delete(h.Pending, session.SessionID)
+			}
 			carryDistillChunks(&newCache, prevCache, cachedKey, cachedKey)
 			reportProgress()
 			continue
@@ -1522,6 +1547,9 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 		if !sessionFailed {
 			doneKey := distillSessionCacheKeyFor(branch, session, duplicateKeys)
 			newCache.Sessions[doneKey] = ps.fingerprint
+			if h := distillOpts.history; h != nil {
+				delete(h.Pending, session.SessionID)
+			}
 			if newCache.Chunks == nil {
 				newCache.Chunks = make(map[string][]string)
 			}
@@ -1627,9 +1655,6 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	if err != nil {
 		return nil, err
 	}
-	if distillOpts.onDeferredSessions != nil {
-		distillOpts.onDeferredSessions(budgetDeferred)
-	}
 	return source, nil
 }
 
@@ -1642,7 +1667,7 @@ func buildDistillDryRunReportContext(ctx context.Context, brainDir string, disti
 	if err != nil {
 		return distillDryRunReport{}, err
 	}
-	if manifest.Sources == nil || manifest.Sources.Sessions == nil || len(manifest.Sources.Sessions.Sessions) == 0 {
+	if manifest.Sources == nil || manifest.Sources.Sessions == nil || (distillOpts.history == nil && len(manifest.Sources.Sessions.Sessions) == 0) {
 		return distillDryRunReport{}, errors.New("no exported sessions; run `" + base.BrainInvocation(os.LookupEnv, "refresh") + "` first")
 	}
 	distillOpts.dryRun = true
@@ -1818,8 +1843,10 @@ func buildDistillPlanContext(ctx context.Context, brainDir string, manifest *exp
 	if distillOpts.maxChunkBytes <= 0 {
 		distillOpts.maxChunkBytes = defaultDistillChunkSize
 	}
-	sessions := append([]exportSession(nil), manifest.Sources.Sessions.Sessions...)
-	sortDistillSessions(sessions, distillOpts.newestFirst)
+	sessions, err := distillInputs(ctx, brainDir, manifest, distillOpts)
+	if err != nil {
+		return distillPlan{}, err
+	}
 	prevCache := loadDistillCache(brainDir)
 	// Same disambiguation the run uses, so the plan a --dry-run prints is the
 	// plan the run executes. Computed over the UNFILTERED session list for the
@@ -1894,7 +1921,7 @@ func buildDistillPlanContext(ctx context.Context, brainDir string, manifest *exp
 			}
 		}
 		// Budget: once the cap is reached, remaining sessions are planned but
-		// carry no work. They stay uncached, so the next run (or the watcher)
+		// carry no work. They stay uncached, so the next explicit run
 		// distills them — the cap defers spend, it never drops a session.
 		if distillOpts.maxSessions > 0 && plan.SessionsToDistill >= distillOpts.maxSessions {
 			sessionPlan.BudgetDeferred = true

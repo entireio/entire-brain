@@ -42,10 +42,8 @@ const (
 // <remote-ref> <remote-sha> per line), runs the chained hook FIRST on the
 // unchanged list — a push it rejects never happened, so notify must not fire —
 // and only then notifies with the local SHAs (--pushed) and the remote URL
-// (--remote), so facts anchored to the commits this push delivers upload in
-// the same beat (COR-2435). A push the REMOTE later rejects (non-fast-forward)
-// can still upload early: pre-push cannot see the transfer result, so that
-// residue is accepted best-effort — the commits usually land on the next push.
+// (--remote). The detached worker waits for Git to update origin's tracking
+// refs. This hook cannot see whether the remote accepts the push.
 func pushHookContent(selfPath string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
@@ -118,7 +116,7 @@ func installPushHook(ctx context.Context, opts Options, repoDir string) (pushHoo
 		// repository at once: a hook written there fires for repos that never
 		// connected, and a later uninstall on one repo would strip it for all
 		// of them. Managing per-repo state in a shared directory is wrong in
-		// both directions, so refuse; uploads ride the daemon tick instead.
+		// both directions, so refuse; use memories sync for manual uploads instead.
 		return pushHookSharedDir, hooksDir, nil
 	}
 	selfPath, err := os.Executable()
@@ -196,8 +194,7 @@ func installPushHook(ctx context.Context, opts Options, repoDir string) (pushHoo
 	}
 }
 
-// pushHookAbsent reports that no hook of ours exists anywhere; refresh-only
-// callers (setup) leave the repo untouched in that case.
+// pushHookAbsent means we found no Brain hook. Another hook may own the path.
 const pushHookAbsent pushHookState = "absent"
 
 // pushHookSharedDir reports that core.hooksPath points outside this repo —
@@ -205,13 +202,8 @@ const pushHookAbsent pushHookState = "absent"
 // must not write or delete anything.
 const pushHookSharedDir pushHookState = "shared-hooks-dir"
 
-// refreshPushHook updates an ALREADY-INSTALLED hook (ours in the primary slot
-// or moved aside by the host CLI) and never installs a fresh one. Setup owns
-// the upgrade beat — the baked selfPath goes stale when the plugin binary
-// moves, and the hook's [ -x ] guard turns that into a silent no-op — but
-// fresh installs belong to connect: a bare `setup` after a disconnect must
-// not resurrect the hook, and setup on a never-connected repo must not move
-// other tools' hooks around for a feature that is gated off.
+// refreshPushHook only updates installed hooks. Setup decides whether a
+// missing hook can be restored after checking the current hosted binding.
 func refreshPushHook(ctx context.Context, opts Options, repoDir string) (pushHookState, string, error) {
 	hooksDir, inRepo, err := gitHooksDir(ctx, opts, repoDir)
 	if err != nil {

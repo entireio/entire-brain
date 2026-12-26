@@ -30,3 +30,30 @@ func TestBrainGuidesSpellOutTheRememberPathRule(t *testing.T) {
 		}
 	}
 }
+
+func TestRememberGuidanceAcrossModes(t *testing.T) {
+	for name, guide := range AllGuides() {
+		if !strings.Contains(name, "brain") {
+			if strings.Contains(guide, "entire brain remember") {
+				t.Errorf("%s includes Brain instructions", name)
+			}
+			continue
+		}
+		if strings.Contains(name, "graph") {
+			// The shared guide is byte-identical to Graph. Test the inline rule
+			// for this case in TestRealProductsPreserveSharedAgentInstructions.
+			continue
+		}
+		for _, phrase := range []string{
+			"after the final commit and before you push",
+			"why an approach failed",
+			"what would change the decision",
+			"same lesson",
+			"save nothing",
+		} {
+			if !strings.Contains(guide, phrase) {
+				t.Errorf("%s lacks remember guidance %q", name, phrase)
+			}
+		}
+	}
+}

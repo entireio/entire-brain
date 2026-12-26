@@ -207,7 +207,7 @@ func TestConnectRunsInitialPull(t *testing.T) {
 	}
 	for _, want := range []string{
 		"is now syncing memories",
-		"sync periodically, at session end, and on git push",
+		"Eligible memories upload on Git push",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output must contain %q, got:\n%s", want, out)

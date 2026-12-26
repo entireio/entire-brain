@@ -146,9 +146,8 @@ Brain-only guide containing no Graph instructions at all — installing Graph do
 not change that, because activation is recorded in the guide rather than probed.
 Run `entire graph setup` too if you want both.
 
-The two setups compose in **either order**. The guide text is mirrored between
-the two products, so both render the same combined guide; each run only adds its
-own product to the recorded activation.
+The two setups compose in **either order**. Each product adds its own activation to the combined guide.
+Run `entire brain setup` again after an upgrade to refresh the memory instructions.
 
 Review the generated files and commit them together when the instructions should apply to your team. Restart your agent or reload its repository instructions so it picks up the guide.
 
@@ -168,11 +167,20 @@ Configured remote history sources and hosted memories sync also use the network;
 
 ### Background maintenance and memory sync
 
-The watcher updates local repository context and runs distillation within the configured budget.
-For connected repositories, Brain syncs after a post-commit checkpoint notification and after distillation saves its results.
-Existing push notifications and manual sync remain supported.
-The watcher does not upload or pull memories on idle ticks.
-Brain no longer processes session-end notifications.
+At first setup, you can import past sessions once. Setup selects one export per session.
+If some sessions have no readable export, setup permanently skips those sessions.
+If all exports are unavailable, setup waits for a retry.
+If the selected export changes or disappears, the import permanently skips that session.
+Use `entire brain setup --backfill` to continue with the remaining original exports.
+The watcher keeps the local indexes current without extracting memories.
+
+During work, use `entire brain remember` to save a verified lesson locally.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
+In a connected repository, the Git pre-push hook starts a background check.
+Brain uploads a memory linked to a commit only when Git tracks that commit on `origin`.
+A later save waits for the next push. Use `entire brain memories sync` to sync manually.
+Setup can download team memories. Checkpoints and completed imports do not start uploads.
 
 Sync sends new or changed record versions and saves server acknowledgements locally.
 Overlapping uploads use one process lock; successful batches do not need another upload.

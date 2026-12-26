@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	patterncore "github.com/entireio/entire-brain/internal/cli/patterns"
@@ -66,17 +67,21 @@ func commandRegressionFixture(t *testing.T) (Options, string, string) {
 // threshold for a formable task candidate.
 func installPromotableCorpus(t *testing.T, brainDir string) {
 	t.Helper()
-	donor := promotableCorpusDir(t, time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC))
-	data, err := os.ReadFile(filepath.Join(donor, filepath.FromSlash(patterncore.CorpusPath)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(brainDir, filepath.FromSlash(patterncore.CorpusPath))), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(brainDir, filepath.FromSlash(patterncore.CorpusPath)), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Pin both the evidence timestamps and the time.Since calls used by
+	// promotion scoring. Keep the command under test on its normal clock.
+	synctest.Test(t, func(t *testing.T) {
+		donor := promotableCorpusDir(t, time.Now().UTC())
+		data, err := os.ReadFile(filepath.Join(donor, filepath.FromSlash(patterncore.CorpusPath)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(brainDir, filepath.FromSlash(patterncore.CorpusPath))), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(brainDir, filepath.FromSlash(patterncore.CorpusPath)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func seedRegressionDeepDossier(t *testing.T, brainDir, taskID string) {

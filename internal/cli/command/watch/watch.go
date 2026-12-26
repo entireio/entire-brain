@@ -3,13 +3,11 @@ package watch
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,14 +18,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// watch keeps the brain fresh automatically. Token-frugality is structural, not a quota:
-// the deterministic refresh (sessions + semantic index + durable history reconciliation, seed agent
-// ALWAYS "none") spends ZERO agent tokens and runs whenever the checkpoint/HEAD fingerprint changes.
-// The ONLY token-spending
-// work — distill and/or agent seed synthesis (--seed-agent) — is OFF by default and, when enabled, runs
-// at most once per --distill-every, on the cheap --model/--effort, capped by --budget, and a persisted
-// cursor means a restart never re-spends within the interval. Both token steps share the one gate, so
-// --seed-agent is bounded exactly like --distill (it is NOT per-change spend).
+// Watch refreshes local indexes. Optional seed synthesis uses the persisted
+// interval and process budget. The watcher never extracts session memories.
 type Flags struct {
 	Interval time.Duration
 	Once     bool
@@ -39,24 +31,11 @@ type Flags struct {
 	// change (the pre-short-term behavior). A full short-term buffer always
 	// forces consolidation regardless of the interval.
 	ConsolidateEvery time.Duration
-	Distill          bool
-	DistillEvery     time.Duration
-	DistillAgent     string
-	DistillJobs      int
-	// DistillMaxSessions caps how many NOT-YET-DISTILLED sessions one gated
-	// pass processes (0 = no cap). --distill-every and the persisted cursor
-	// bound how OFTEN the daemon spends; this is the only thing that bounds how
-	// MUCH one spend costs. Without it a supervised watcher's first gated tick
-	// distills the entire remaining corpus of every repo in the workspace —
-	// exactly the spend `setup` told the user it had capped at 25.
-	DistillMaxSessions int
-	SeedAgent          string
-	Model              string
-	Effort             string
-	// Budget caps gated agent runs for the life of THIS PROCESS (distill + seed;
-	// each spends tokens); 0 = unlimited. It is not window-scoped and never
-	// resets while the process lives, which makes it the wrong guard for a
-	// supervised daemon — see brainWatchDaemonArgs, which deliberately omits it.
+	DistillEvery     time.Duration // legacy flag name for the optional seed interval
+	SeedAgent        string
+	Model            string
+	Effort           string
+	// Budget limits optional seed calls for the lifetime of this process.
 	Budget int
 }
 
@@ -65,7 +44,6 @@ type Flags struct {
 type Cursor struct {
 	ReportedFailures map[string]bool `json:"reported_failures,omitempty"`
 	PendingSeed      bool            `json:"pending_seed,omitempty"`
-	PendingDistill   bool            `json:"pending_distill,omitempty"`
 	// LastFingerprint tracks the input already queued for agent work, even
 	// when the deterministic refresh is deferred. PendingRefresh keeps that
 	// unfinished refresh eligible without requeueing completed agent steps.
@@ -91,8 +69,8 @@ const watchCursorLockName = "watch.lock"
 
 // Steps are the side-effecting operations of one tick. Injected so the loop's gating logic
 // (change detection, agent interval/budget, cursor persistence) is unit-testable without running a real
-// refresh/seed/distill. Refresh is ALWAYS the free (seed-agent none) deterministic refresh; Seed and
-// Distill are the gated, token-spending steps.
+// refresh/seed. Refresh is ALWAYS the free (seed-agent none) deterministic refresh; only
+// explicit seed synthesis can spend tokens.
 type Steps struct {
 	Now         func() time.Time
 	Fingerprint func(context.Context) string
@@ -112,7 +90,6 @@ type Steps struct {
 	Maintain func(context.Context) error
 	Refresh  func(context.Context) error
 	Seed     func(context.Context) error
-	Distill  func(context.Context) error
 	Paused   func() bool
 }
 
@@ -122,15 +99,7 @@ func DefaultFlags() Flags {
 		Interval:         5 * time.Minute,
 		ConsolidateEvery: 30 * time.Minute,
 		DistillEvery:     24 * time.Hour,
-		// "auto", not "codex". A hardcoded vendor here was a THIRD codex default
-		// that never reached defaultRefreshAgent at all, so reordering that
-		// function alone would have left the watcher — the one unattended path
-		// that spends tokens on its own — routing repository content to codex
-		// forever. runDistill resolves "auto" on this path (distill_cmd.go), and
-		// `setup` still overrides it per workspace through the watch plan.
-		DistillAgent: "auto",
-		DistillJobs:  1,
-		SeedAgent:    "none",
+		SeedAgent:        "none",
 	}
 }
 
@@ -140,11 +109,16 @@ func BindFlags(cmd *cobra.Command, w *Flags) {
 	cmd.Flags().DurationVar(&w.Interval, "interval", w.Interval, "Poll interval between ticks")
 	cmd.Flags().DurationVar(&w.ConsolidateEvery, "consolidate-every", w.ConsolidateEvery, "Minimum interval between full consolidations (heavy refresh); the per-tick short-term delta covers freshness in between. 0 = consolidate on every change; a full short-term buffer always consolidates")
 	cmd.Flags().BoolVar(&w.Once, "once", false, "Run a single pass and exit (no daemon loop)")
-	cmd.Flags().BoolVar(&w.Distill, "distill", false, "Run distill (SPENDS TOKENS) when new sessions land — gated by --distill-every + --budget")
-	cmd.Flags().DurationVar(&w.DistillEvery, "distill-every", w.DistillEvery, "Minimum interval between gated agent runs")
-	cmd.Flags().StringVar(&w.DistillAgent, "agent", w.DistillAgent, "Agent for the distill step (used only with --distill)")
-	cmd.Flags().IntVar(&w.DistillJobs, "jobs", w.DistillJobs, "Parallel distill extraction jobs when --distill is enabled; reconciliation and writes remain deterministic")
-	cmd.Flags().IntVar(&w.DistillMaxSessions, "max-sessions", w.DistillMaxSessions, "Cap how many not-yet-distilled sessions ONE gated distill pass processes (0 = no cap). --distill-every bounds how often the daemon spends; this bounds how much each spend costs")
+	// Old service files must still parse and refresh after a binary upgrade.
+	cmd.Flags().Bool("distill", false, "Deprecated")
+	_ = cmd.Flags().MarkDeprecated("distill", "ignored. Use setup for historical imports.")
+	cmd.Flags().DurationVar(&w.DistillEvery, "distill-every", w.DistillEvery, "Minimum interval between optional seed runs")
+	cmd.Flags().String("agent", "auto", "Legacy option. Ignored.")
+	cmd.Flags().Int("jobs", 1, "Legacy option. Ignored.")
+	cmd.Flags().Int("max-sessions", 0, "Legacy option. Ignored.")
+	for _, name := range []string{"agent", "jobs", "max-sessions"} {
+		_ = cmd.Flags().MarkHidden(name)
+	}
 	cmd.Flags().StringVar(&w.SeedAgent, "seed-agent", w.SeedAgent, "Agent for gated seed synthesis (SPENDS TOKENS); none = deterministic seed only. Bounded by --distill-every + --budget, NOT per-change")
 	_ = cmd.Flags().MarkHidden("seed-agent")
 	cmd.Flags().StringVar(&w.Model, "model", "", "Fast/cheap model for the gated agent steps")
@@ -177,9 +151,6 @@ func runWatch(ctx context.Context, cmd *cobra.Command, cfg Config, w Flags, targ
 	if w.Interval <= 0 {
 		w.Interval = 5 * time.Minute
 	}
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -205,29 +176,11 @@ func runWatch(ctx context.Context, cmd *cobra.Command, cfg Config, w Flags, targ
 	// before the first tick, so it carries no tick number; watchLoop stamps
 	// everything from there on, and the two writers never nest.
 	banner := NewLogPrefixWriter(cmd.OutOrStdout(), LogFields{Build: opts.Version, Repo: repoKey}, now)
-	fmt.Fprintf(banner, "[watch] %s — interval %s, distill=%v (every %s, agent=%s, jobs=%d, model=%q, max-sessions=%s, run-budget=%s)\n",
-		repoKey, w.Interval, w.Distill, w.DistillEvery, w.DistillAgent, w.DistillJobs, w.Model,
-		CapLabel(w.DistillMaxSessions), CapLabel(w.Budget))
+	fmt.Fprintf(banner, "[watch] %s — interval %s\n", repoKey, w.Interval)
 	return watchLoop(ctx, cmd.OutOrStdout(), LogFields{Build: opts.Version, Repo: repoKey}, now, w, cursorPath,
 		func(sink io.Writer) Steps {
 			return cfg.Deps.StepsForRepo(StepCommand(cmd, sink), opts, w, repoDir, now)
 		})
-}
-
-// CapLabel renders a cap where a non-positive value means "no cap".
-//
-// The banner printed a bare "budget=0", and 0 is the value a setup-installed
-// watcher ALWAYS has: setup deliberately never passes --budget, because that
-// counter is process-lifetime and never resets (see brainWatchDaemonArgs). So
-// the one number the daemon's log offered about spend was both meaningless and
-// easy to read as "zero allowed", while the cap that actually binds it --
-// --max-sessions, carried per workspace in the machine watch plan -- was not
-// printed at all.
-func CapLabel(value int) string {
-	if value <= 0 {
-		return "uncapped"
-	}
-	return strconv.Itoa(value)
 }
 
 // SignalContext returns a context cancelled on SIGINT/SIGTERM so `watch` and `workspace watch`
@@ -240,7 +193,7 @@ func SignalContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // line its ticks write -- stamped once per line by watchLogPrefixWriter -- so
 // a tick cannot forget it and a line added later inherits it. The steps are
 // built FROM the attributed sink rather than passed in already built, so the
-// refresh/seed/distill progress lines land in the same stream, carrying the
+// refresh/seed progress lines land in the same stream, carrying the
 // same tick and repo, instead of going unattributed to the raw stdout.
 //
 // out must be the RAW sink: wrapping it again outside would stamp every line
@@ -271,7 +224,7 @@ func watchLoop(ctx context.Context, out io.Writer, fields LogFields, now func() 
 }
 
 // Tick runs one pass: cheap change detection, then (only on change) the free deterministic refresh,
-// then the GATED token-spending work (seed synthesis and/or distill). agentCalls is shared across
+// then the GATED token-spending work (seed synthesis). agentCalls is shared across
 // ticks/members so --budget caps total token spend across the whole run.
 func Tick(ctx context.Context, out io.Writer, w Flags, cursorPath string, steps Steps, agentCalls *int) {
 	ctx = brainstore.BackgroundWrites(ctx)
@@ -327,7 +280,7 @@ func Tick(ctx context.Context, out io.Writer, w Flags, cursorPath string, steps 
 	// Reconcile every changed/failed delta even when the fingerprint or
 	// consolidation gate returns early, but launch its worker only after all
 	// of this tick's writers finish. Otherwise our own child can take the
-	// write lock before refresh, seed, or distill and make that step time out.
+	// write lock before refresh or seed synthesis and make that step time out.
 	defer func() {
 		if steps.Maintain != nil && ctx.Err() == nil {
 			if err := steps.Maintain(ctx); err != nil {
@@ -351,7 +304,7 @@ func Tick(ctx context.Context, out io.Writer, w Flags, cursorPath string, steps 
 	cursor := LoadCursor(cursorPath)
 	fp := steps.Fingerprint(ctx)
 	changed := fp != cursor.LastFingerprint || cursor.LastRefreshAt.IsZero() || cursor.PendingRefresh
-	if !changed && !(cursor.PendingSeed && w.SeedAgent != "none" || cursor.PendingDistill && w.Distill) {
+	if !changed && !(cursor.PendingSeed && w.agentWorkEnabled()) {
 		fmt.Fprintln(out, "[watch] no change; nothing to do")
 		return
 	}
@@ -447,60 +400,22 @@ func Tick(ctx context.Context, out io.Writer, w Flags, cursorPath string, steps 
 		fmt.Fprintf(out, "[watch] agent work skipped: %s\n", reason)
 		return
 	}
-	// Gated token-spending work: agent seed synthesis and/or distill, at most once per --distill-every,
-	// counted against --budget. A transient failure of one step is intentionally best-effort: we still
-	// advance the spend cursor + budget below so a failed step retries on the NEXT interval, not every
-	// tick (and a step that already burned tokens before failing can't be re-run for free).
 	pending := LoadCursor(cursorPath)
-	seedDone, distillDone := false, false
-	seedAttempted := false
-	if w.SeedAgent != "none" && pending.PendingSeed {
-		seedAttempted = true
-		if err := steps.Seed(ctx); err != nil {
-			fmt.Fprintf(out, "[watch] seed synthesis failed: %v\n", err)
-		} else {
-			seedDone = true
-			fmt.Fprintln(out, "[watch] synthesized seed (agent step; spent tokens)")
-		}
+	if !pending.PendingSeed {
+		return
 	}
-	if w.Distill && pending.PendingDistill {
-		switch err := steps.Distill(ctx); {
-		case errors.Is(err, ErrDistillPassBusy):
-			// When distill was the only agent step, nothing was spent, so nothing
-			// may be charged. Hand the window
-			// back instead of logging "spent tokens" and going quiet until the
-			// next one — otherwise a watcher installed beside `setup`'s
-			// hours-long backfill loses its first window (and, if the backfill
-			// outlives it, every window) to a pass that never ran.
-			// A seed step attempted immediately before this may already have spent
-			// tokens even when it returned an error, so its reservation must stay.
-			if seedAttempted {
-				fmt.Fprintln(out, "[watch] distill skipped: another pass holds this brain; the spend window remains consumed by seed synthesis")
-			} else {
-				releaseWatchAgentSpend(cursorPath, cursor.LastAgentSpendAt, agentCalls)
-				fmt.Fprintln(out, "[watch] distill skipped: another pass holds this brain; the spend window was NOT consumed")
-			}
-		case errors.Is(err, ErrDistillDeferred):
-			fmt.Fprintln(out, "[watch] distilled capped batch; remaining sessions pending for the next spend window")
-		case err != nil:
-			fmt.Fprintf(out, "[watch] distill failed: %v\n", err)
-		default:
-			distillDone = true
-			fmt.Fprintln(out, "[watch] distilled facts (agent step; spent tokens)")
-		}
+	if err := steps.Seed(ctx); err != nil {
+		fmt.Fprintf(out, "[watch] seed synthesis failed: %v\n", err)
+		return
 	}
+	fmt.Fprintln(out, "[watch] synthesized seed (agent step; spent tokens)")
 	if err := withWatchCursorLock(cursorPath, func() error {
 		current := LoadCursor(cursorPath)
 		// A newer refresh owns its own pending work.
 		if current.LastFingerprint != pending.LastFingerprint || !current.LastRefreshAt.Equal(pending.LastRefreshAt) {
 			return nil
 		}
-		if seedDone {
-			current.PendingSeed = false
-		}
-		if distillDone {
-			current.PendingDistill = false
-		}
+		current.PendingSeed = false
 		return SaveCursor(cursorPath, current)
 	}); err != nil {
 		fmt.Fprintf(out, "[watch] completion cursor update failed: %v\n", err)
@@ -527,30 +442,12 @@ func watchReconcileContext(ctx context.Context, grace time.Duration) (context.Co
 	}
 }
 
-// releaseWatchAgentSpend gives back a window reserved by reserveWatchAgentSpend
-// when the gated step turned out to do nothing at all. previous is the
-// LastAgentSpendAt read at the top of this tick, so the cursor lands exactly
-// where it was; the budget counter is decremented for the same reason. Failures
-// are deliberately silent: the worst case is the pre-existing behaviour (a
-// window charged for a no-op), and a watcher must never die on cursor
-// bookkeeping.
-func releaseWatchAgentSpend(cursorPath string, previous time.Time, agentCalls *int) {
-	_ = withWatchCursorLock(cursorPath, func() error {
-		cursor := LoadCursor(cursorPath)
-		cursor.LastAgentSpendAt = previous
-		if *agentCalls > 0 {
-			*agentCalls--
-		}
-		return SaveCursor(cursorPath, cursor)
-	})
-}
-
 // agentWorkEnabled reports whether any token-spending step is turned on.
 func (w Flags) agentWorkEnabled() bool {
-	return w.Distill || w.SeedAgent != "none"
+	return w.SeedAgent != "" && w.SeedAgent != "none"
 }
 
-// StepCommand hands the refresh/seed/distill steps the daemon's own
+// StepCommand hands the refresh/seed steps the daemon's own
 // attributed log sink. Those steps take a *cobra.Command only to find their
 // output (they write progress through cmd.OutOrStdout and warnings through
 // cmd.ErrOrStderr), and on the daemon path both belong in watch.log with the
@@ -570,10 +467,10 @@ func StepCommand(parent *cobra.Command, sink io.Writer) *cobra.Command {
 	return sub
 }
 
-// watchShouldSpend decides whether the token-spending agent work (seed and/or distill) runs this tick:
+// watchShouldSpend decides whether the token-spending agent work (seed synthesis) runs this tick:
 // only when at least one is enabled AND --distill-every has elapsed since the last agent spend
 // (cursor-tracked across restarts) AND the --budget cap is not yet reached. This is the structural
-// token-frugality guarantee — it bounds seed synthesis exactly like distill.
+// token-frugality guarantee — it bounds seed synthesis across restarts.
 func watchShouldSpend(w Flags, cursor Cursor, agentCalls int, now time.Time) (bool, string) {
 	if !w.agentWorkEnabled() {
 		return false, "no agent steps enabled"
@@ -632,8 +529,7 @@ func reserveWatchAgentSpend(cursorPath, fingerprint string, w Flags, agentCalls 
 		changed := fingerprint != cursor.LastFingerprint || cursor.LastRefreshAt.IsZero() && !cursor.PendingRefresh
 		refreshAttempted := refresh != refreshUnchanged
 		if refreshAttempted && changed {
-			cursor.PendingSeed = cursor.PendingSeed || w.SeedAgent != "none"
-			cursor.PendingDistill = cursor.PendingDistill || w.Distill
+			cursor.PendingSeed = cursor.PendingSeed || w.agentWorkEnabled()
 			cursor.LastFingerprint = fingerprint
 		}
 		if refreshAttempted {
@@ -650,7 +546,7 @@ func reserveWatchAgentSpend(cursorPath, fingerprint string, w Flags, agentCalls 
 		if refresh == refreshSucceeded {
 			cursor.LastRefreshAt = now
 		}
-		if !(cursor.PendingSeed && w.SeedAgent != "none" || cursor.PendingDistill && w.Distill) {
+		if !(cursor.PendingSeed && w.agentWorkEnabled()) {
 			reason = "no pending agent work"
 			if refreshAttempted {
 				return SaveCursor(cursorPath, cursor)
@@ -690,18 +586,6 @@ func withWatchCursorLock(cursorPath string, fn func() error) error {
 	defer func() { _ = lock.Close() }()
 	return fn()
 }
-
-// ErrDistillPassBusy reports that the gated distill did NOTHING because another
-// process already held the brain's distill pass lock. `distill` itself treats
-// that as success — someone else is doing the work — but the watcher must not:
-// it had already reserved the --distill-every window, so a silent success burned
-// a whole window (24h by default) on a no-op and logged "spent tokens". `setup`
-// creates that collision by design, spawning an hours-long detached backfill and
-// installing a watcher that ticks immediately after.
-var ErrDistillPassBusy = errors.New("another distill pass holds this brain")
-
-// ErrDistillDeferred retains pending work after a capped successful pass.
-var ErrDistillDeferred = errors.New("distill has budget-deferred sessions")
 
 func LoadCursor(path string) Cursor {
 	var c Cursor

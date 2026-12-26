@@ -56,19 +56,14 @@ cd /path/to/your/repo
 entire brain setup
 ```
 
-Operationally the thing to know is that a default `setup` does two things beyond
-the deterministic build, both of which spend tokens: it starts a detached fact
-backfill (capped at 25 sessions per pass, `--no-backfill` to skip), and it
-installs **one machine-wide watcher as a persistent service, by default, with no
-prompt** — a launchd agent with `RunAtLoad`/`KeepAlive`, or a systemd user unit
-with `Restart=always`. There is no prompt, but there is a pre-flight line: a run
-that will register a watcher opens with it, before any work, naming the unit
-label and the path it will write and giving both `--no-daemon` and
-`entire brain setup --uninstall-daemon`. `--no-daemon` skips it, `entire brain
-setup --uninstall-daemon` removes it, and `entire brain setup --no-backfill
---no-daemon` spends nothing and changes no service. See the reference's
-[step 3](reference.md#3-onboard-a-repository-entire-brain-setup) for the full
-phase table and the ordering against `entire enable`.
+The first setup offers a one-time historical import. This step uses agent tokens.
+The default budget is 25 sessions per pass. Decline with `--no-backfill`.
+Run `entire brain setup --backfill` to continue the original selection.
+
+Setup also installs one shared watcher for local refresh. It never distills sessions.
+Skip installation with `--no-daemon`. Remove the service with `entire brain setup --uninstall-daemon`.
+After an upgrade, run `entire brain setup` to refresh the installed service and agent instructions.
+See [Importing past sessions](reference.md#importing-past-sessions).
 
 ## Local Install (brain only)
 

@@ -1432,3 +1432,31 @@ func TestHostedRetirementAppliesWhenKeepFilterRejectsIt(t *testing.T) {
 		t.Fatal("an unreachable retirement must not adopt the record it retires")
 	}
 }
+
+func TestSetupPullsTeamMemoriesWithoutPublishing(t *testing.T) {
+	now := time.Now().UTC()
+	localFact := hostedSyncTestFact("local fact A", now)
+	remoteFact := hostedSyncTestFact("remote fact B", now)
+	fake := &hostedFake{}
+	fake.seed(remoteFact, "trail-1", "acct-teammate", "teammate")
+	opts, storage, repoDir, _ := hostedSyncHarness(t, fake, true)
+	if err := factstore.Write(storage.BrainDir, []factRecord{localFact}); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	if _, err := pullSetupFeed(t.Context(), &log, opts, repoDir, storage); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := factstore.Load(storage.BrainDir)
+	if err != nil || len(facts) != 2 || fake.upsertCount() != 0 || fake.has(localFact.ID) || strings.Contains(log.String(), "pushed") {
+		t.Errorf("setup: facts=%d uploads=%d err=%v log=%s", len(facts), fake.upsertCount(), err, &log)
+	}
+	for range 2 {
+		if _, err := hostedFactsSyncAndPull(t.Context(), &log, opts, repoDir, storage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !fake.has(localFact.ID) || fake.upsertCount() != 1 {
+		t.Fatalf("pushes=%d log=%s", fake.upsertCount(), &log)
+	}
+}

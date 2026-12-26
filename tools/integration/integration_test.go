@@ -172,6 +172,9 @@ func TestRealProductsPreserveSharedAgentInstructions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if name != ".entire/agent-guide.md" && bytes.Count(data, []byte("before you push")) != 1 {
+					t.Errorf("%s: expected one Brain reminder after both installations", name)
+				}
 				before[name] = data
 			}
 			if !bytes.Contains(before["AGENTS.md"], []byte("User instructions remain.")) || bytes.Count(before["AGENTS.md"], []byte("<!-- entire-agent:begin -->")) != 1 {

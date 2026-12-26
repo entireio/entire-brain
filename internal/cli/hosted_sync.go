@@ -66,7 +66,7 @@ type hostedSyncOutcome struct {
 // deferred to the async pipeline.
 //
 // It is a NEVER-FAILS step: every gated or soft failure is one stderr line and
-// a nil return, because its callers (commit hints, distillation completion, connect)
+// a nil return, because its callers (push, manual sync, connect and setup)
 // must not fail on hosted outages. The error return exists for programming
 // errors only.
 //
@@ -87,13 +87,29 @@ type hostedSyncOutcome struct {
 // keys off it). Callers that promise a sync to the user (connect) key their
 // report off PullSucceeded; background callers keep ignoring it.
 //
-// pushedTips is the pre-push ref list's local SHAs when the trigger was a git
-// push: commits the remote is about to have. Facts anchored to them upload in
-// this same beat, so memories ride the push that delivers their commits
-// (COR-2435); every other anchor commit must already be remote-tracked.
+// pushedTips lets the worker wait for Git to update origin's tracking
+// refs. The proposed tips alone never establish remote acceptance.
 func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, pushedTips ...string) (hostedSyncOutcome, error) {
+	return syncHostedFeed(ctx, errW, opts, repoDir, storage, true, pushedTips)
+}
+
+// Setup needs team coverage before it selects historical inputs. It must
+// never publish a local memory just because setup was repeated.
+func pullSetupFeed(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, _ ...string) (hostedSyncOutcome, error) {
+	return syncHostedFeed(ctx, errW, opts, repoDir, storage, false, nil)
+}
+
+func syncHostedFeed(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, publish bool, pushedTips []string) (hostedSyncOutcome, error) {
 	if base.BrainNoEgressMode() {
 		return hostedSyncOutcome{}, nil
+	}
+	// Read the binding after the wait so a disconnect during a slow push
+	// takes effect before we request credentials or send any data.
+	if len(pushedTips) != 0 {
+		waitForOriginTips(ctx, opts.Runner, repoDir, pushedTips)
+		if err := ctx.Err(); err != nil {
+			return hostedSyncOutcome{}, err
+		}
 	}
 	binding, present, err := brainstore.ReadHostedRepoBinding(storage.BrainDir)
 	if err != nil {
@@ -126,22 +142,25 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	}
 	srv := &factsync.HTTPServer{BaseURL: baseURL, Token: token, Version: opts.Version}
 
-	// Link before the push, but keep the pending count out of background and
-	// setup syncs: it can include teammates' memories this machine can never
-	// link, so only the interactive `memories sync` reports it.
-	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
-
-	containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
+	if publish {
+		prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+	}
 	rebound := false
 	for {
-		counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+		var counts factsync.UpsertCounts
+		var skipped, held int
+		var pushErr error
+		if publish {
+			containment := newAnchorContainment(opts.Runner, repoDir)
+			counts, skipped, held, pushErr = pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+		}
 		if skipped > 0 {
 			fmt.Fprintf(errW, "hosted sync: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
 		}
 		if held > 0 {
 			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
 		}
-		pushed := pushErr == nil
+		pushed := publish && pushErr == nil
 		if pushErr != nil {
 			// A push denial alone still degrades to pull-only: a read-only
 			// grant is a real state (push 403, pull 200 — the COR-2030 staging
@@ -193,8 +212,12 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 				fmt.Fprintf(errW, "hosted sync: clear expired no-access pause: %v\n", err)
 			}
 		}
-		fmt.Fprintf(errW, "hosted sync: pushed added=%d changed=%d unchanged=%d; feed facts=%d kept=%d\n",
-			counts.Added, counts.Changed, counts.Unchanged, total, kept)
+		if publish {
+			fmt.Fprintf(errW, "hosted sync: pushed added=%d changed=%d unchanged=%d; feed facts=%d kept=%d\n",
+				counts.Added, counts.Changed, counts.Unchanged, total, kept)
+		} else {
+			fmt.Fprintf(errW, "hosted sync: downloaded feed facts=%d kept=%d\n", total, kept)
+		}
 		return hostedSyncOutcome{
 			Attempted: true, PullSucceeded: true,
 			PushedAdded: counts.Added, PushedChanged: counts.Changed,
