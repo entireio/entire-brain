@@ -293,7 +293,10 @@ For an export without a checkpoint ID, the transcript must still match its origi
 Use `entire brain status` to check pending and unavailable sessions.
 
 During new work, save verified lessons with `entire brain remember` before pushing or replying.
-The Git pre-push hook starts an upload for connected repositories.
+In connected repositories, the Git pre-push hook starts a background check.
+The worker waits up to 30 seconds for Git to update the local tracking branches for `origin`.
+For each memory linked to commits, all linked commits must be reachable from those branches.
+After a rejected or slow push, unconfirmed memories stay local until the next push or manual sync.
 A memory saved later waits for the next push or an explicit `entire brain memories sync`.
 The manual `entire brain distill` command can also process newer sessions. Preview its inputs with `--dry-run`.
 

@@ -173,7 +173,8 @@ The watcher keeps the local indexes current without extracting memories.
 
 During work, use `entire brain remember` to save a verified lesson locally.
 Save it before you push or give your final answer.
-In a connected repository, the Git pre-push hook starts an upload of eligible memories.
+In a connected repository, the Git pre-push hook starts a background check.
+Brain uploads a memory linked to a commit only when Git tracks that commit on `origin`.
 A later save waits for the next push. Use `entire brain memories sync` to sync manually.
 Setup can download team memories. Checkpoints and completed imports do not start uploads.
 

@@ -42,10 +42,8 @@ const (
 // <remote-ref> <remote-sha> per line), runs the chained hook FIRST on the
 // unchanged list — a push it rejects never happened, so notify must not fire —
 // and only then notifies with the local SHAs (--pushed) and the remote URL
-// (--remote), so facts anchored to the commits this push delivers upload in
-// the same beat (COR-2435). A push the REMOTE later rejects (non-fast-forward)
-// can still upload early: pre-push cannot see the transfer result, so that
-// residue is accepted best-effort — the commits usually land on the next push.
+// (--remote). The detached worker waits for Git to update origin's tracking
+// refs. This hook cannot see whether the remote accepts the push.
 func pushHookContent(selfPath string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")

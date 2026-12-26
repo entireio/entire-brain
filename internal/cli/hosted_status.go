@@ -108,7 +108,7 @@ func countHeldMemories(ctx context.Context, runner CommandRunner, repoDir, brain
 		return 0
 	}
 	pending, _, _, _ := pendingEgressRecords(facts, receipts)
-	containment := newAnchorContainment(runner, repoDir, nil)
+	containment := newAnchorContainment(runner, repoDir)
 	held := 0
 	for _, rec := range pending {
 		if !containment.publishable(ctx, rec) {

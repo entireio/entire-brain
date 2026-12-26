@@ -87,10 +87,8 @@ type hostedSyncOutcome struct {
 // keys off it). Callers that promise a sync to the user (connect) key their
 // report off PullSucceeded; background callers keep ignoring it.
 //
-// pushedTips is the pre-push ref list's local SHAs when the trigger was a git
-// push: commits the remote is about to have. Facts anchored to them upload in
-// this same beat, so memories ride the push that delivers their commits
-// (COR-2435); every other anchor commit must already be remote-tracked.
+// pushedTips lets the worker wait for Git to update origin's tracking
+// refs. The proposed tips alone never establish remote acceptance.
 func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, pushedTips ...string) (hostedSyncOutcome, error) {
 	return syncHostedFeed(ctx, errW, opts, repoDir, storage, true, pushedTips)
 }
@@ -104,6 +102,14 @@ func pullSetupFeed(ctx context.Context, errW io.Writer, opts Options, repoDir st
 func syncHostedFeed(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, publish bool, pushedTips []string) (hostedSyncOutcome, error) {
 	if base.BrainNoEgressMode() {
 		return hostedSyncOutcome{}, nil
+	}
+	// Read the binding after the wait so a disconnect during a slow push
+	// takes effect before we request credentials or send any data.
+	if len(pushedTips) != 0 {
+		waitForOriginTips(ctx, opts.Runner, repoDir, pushedTips)
+		if err := ctx.Err(); err != nil {
+			return hostedSyncOutcome{}, err
+		}
 	}
 	binding, present, err := brainstore.ReadHostedRepoBinding(storage.BrainDir)
 	if err != nil {
@@ -145,7 +151,7 @@ func syncHostedFeed(ctx context.Context, errW io.Writer, opts Options, repoDir s
 		var skipped, held int
 		var pushErr error
 		if publish {
-			containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
+			containment := newAnchorContainment(opts.Runner, repoDir)
 			counts, skipped, held, pushErr = pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
 		}
 		if skipped > 0 {

@@ -170,7 +170,7 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 
 	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
-	containment := newAnchorContainment(opts.Runner, repoDir, nil)
+	containment := newAnchorContainment(opts.Runner, repoDir)
 	counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID, containment.publishable)
 	if skipped > 0 {
 		fmt.Fprintf(errW, "warning: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)

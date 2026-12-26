@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
@@ -63,42 +64,71 @@ func containmentFact(anchors ...factmerge.Anchor) factmerge.Record {
 	return factmerge.Record(rec)
 }
 
+func TestWaitForOriginTips(t *testing.T) {
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	key := fakeCommandKey("git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin")
+	t.Run("waits for all branches using local refs only", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			runner := &fakeCommandRunner{sequences: map[string][]fakeCommandResponse{
+				key: {{stdout: first}, {stdout: first + "\n" + second}},
+			}}
+			waitForOriginTips(t.Context(), runner, ".", []string{first, second, first, "--bad"})
+			if len(runner.calls) != 2 || runner.calls[0].env["GIT_NO_LAZY_FETCH"] != "1" {
+				t.Fatalf("expected two local checks, got %+v", runner.calls)
+			}
+		})
+	})
+	t.Run("rejection cannot leave a worker waiting forever", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{key: {stdout: first}}}
+			start := time.Now()
+			waitForOriginTips(t.Context(), runner, ".", []string{first, second})
+			if elapsed := time.Since(start); elapsed != 30*time.Second {
+				t.Fatalf("unconfirmed branch waited %v", elapsed)
+			}
+		})
+	})
+	t.Run("legacy hook has no tips", func(t *testing.T) {
+		runner := &fakeCommandRunner{}
+		waitForOriginTips(t.Context(), runner, ".", nil)
+		if len(runner.calls) != 0 {
+			t.Fatal("legacy push notification must not wait for unknown tips")
+		}
+	})
+}
+
 func TestAnchorContainment(t *testing.T) {
 	repoDir, c0, c1, c2 := containmentRepo(t)
 	ctx := context.Background()
 
 	t.Run("remote-tracked commit publishes", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		if !c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c0})) {
 			t.Fatal("a commit on refs/remotes must publish")
 		}
 	})
 	t.Run("local-only commit holds", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		if c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c2})) {
 			t.Fatal("a commit no remote ref contains must hold")
 		}
 	})
-	t.Run("commit in the pre-push ref list publishes", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, []string{c2})
-		if !c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c2})) {
-			t.Fatal("a commit being pushed right now must publish")
-		}
-	})
-	t.Run("ancestor of a pushed tip publishes", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, []string{c2})
-		if !c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c1})) {
-			t.Fatal("an ancestor of a pushed tip must publish")
+	t.Run("a local tip cannot qualify its ancestors", func(t *testing.T) {
+		c := newAnchorContainment(ExecRunner{}, repoDir)
+		for _, commit := range []string{c1, c2} {
+			if c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: commit})) {
+				t.Fatalf("unconfirmed commit %s must stay local", commit)
+			}
 		}
 	})
 	t.Run("no commit anchors publish", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		if !c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s"})) {
 			t.Fatal("a record without commit anchors must publish as before")
 		}
 	})
 	t.Run("one unpushed anchor holds the whole record", func(t *testing.T) {
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		rec := containmentFact(
 			factmerge.Anchor{SessionID: "s", Commit: c0},
 			factmerge.Anchor{SessionID: "s2", Commit: c2},
@@ -120,7 +150,7 @@ func TestAnchorContainment(t *testing.T) {
 		}
 		run("update-ref", "refs/remotes/fork/main", c1)
 		t.Cleanup(func() { run("update-ref", "-d", "refs/remotes/fork/main") })
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		if c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c1})) {
 			t.Fatal("a commit only a fork remote tracks must hold")
 		}
@@ -130,7 +160,7 @@ func TestAnchorContainment(t *testing.T) {
 		// leave the server and teammates serving the active version (trail 3106
 		// finding). Non-active records never feed reconciliation, so their
 		// anchors cannot cause new grace burns.
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		for _, status := range []string{factmerge.StatusRetracted, factmerge.StatusSuperseded} {
 			rec := containmentFact(factmerge.Anchor{SessionID: "s", Commit: c2})
 			rec.Status = status
@@ -143,7 +173,7 @@ func TestAnchorContainment(t *testing.T) {
 		// Legacy records can carry junk in the commit field. Containment is
 		// about commits the server could try to fetch; junk stays today's
 		// problem, not a new hold.
-		c := newAnchorContainment(ExecRunner{}, repoDir, nil)
+		c := newAnchorContainment(ExecRunner{}, repoDir)
 		if !c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: "not-a-sha"})) {
 			t.Fatal("a non-hex commit value must not hold the record")
 		}
@@ -152,7 +182,7 @@ func TestAnchorContainment(t *testing.T) {
 		// Fail closed: without a verdict the record may be an orphan, so it
 		// waits for a later event. Records without commit anchors are
 		// unaffected.
-		c := newAnchorContainment(gitlessRunner{}, repoDir, nil)
+		c := newAnchorContainment(gitlessRunner{}, repoDir)
 		if c.publishable(ctx, containmentFact(factmerge.Anchor{SessionID: "s", Commit: c0})) {
 			t.Fatal("an unverifiable commit anchor must hold")
 		}
@@ -331,42 +361,58 @@ func mustBindingURL(t *testing.T, brainDir string) string {
 	return binding.BaseURL
 }
 
-// With real git behind the runner, a fact anchored to a commit in the
-// pre-push ref list uploads during that same push event — the trail
-// invariant: memories ride the push that delivers their commits.
-func TestHostedSyncPushedTipsPublishSameBeat(t *testing.T) {
-	repoDir, _, _, c2 := containmentRepo(t)
+// A server can reject a push after the local hook has already run.
+func TestHostedSyncRequiresOriginConfirmation(t *testing.T) {
+	repoDir, _, c1, c2 := containmentRepo(t)
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	riding := hostedSyncAnchoredFact("fact on the commit being pushed", now,
+	tip := hostedSyncAnchoredFact("fact on the commit being pushed", now,
 		factmerge.Anchor{SessionID: "s", Commit: c2})
+	parent := hostedSyncAnchoredFact("fact on an earlier commit", now,
+		factmerge.Anchor{SessionID: "s", Commit: c1})
 	fake := &hostedFake{}
 	opts, storage, _, _ := hostedSyncHarness(t, fake, true)
-	if err := factstore.Write(storage.BrainDir, []factRecord{riding}); err != nil {
+	if err := factstore.Write(storage.BrainDir, []factRecord{tip, parent}); err != nil {
 		t.Fatal(err)
 	}
-	// Git runs for real in the containment repo; token minting stays fake.
-	opts.Runner = fakeTokenExecRunner{}
-
+	// Simulate a failed ref listing during the wait. Actual containment
+	// checks still use real Git, including the rejected local commits.
+	opts.Runner = originListingRunner{}
 	var errOut bytes.Buffer
-	t.Run("held without the tip", func(t *testing.T) {
-		outcome, err := hostedFactsSyncAndPull(context.Background(), &errOut, opts, repoDir, storage)
-		if err != nil {
-			t.Fatal(err)
+	outcome, err := hostedFactsSyncAndPull(t.Context(), &errOut, opts, repoDir, storage, c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.has(tip.ID) || fake.has(parent.ID) || outcome.Held != 2 {
+		t.Fatalf("pre-push alone must leave both records pending: %+v", outcome)
+	}
+	// On retry, advance origin only after the worker has started waiting.
+	// Skipping the wait would leave both records pending.
+	opts.Runner = originListingRunner{beforeList: func() {
+		cmd := exec.Command("git", "-C", repoDir, "update-ref", "refs/remotes/origin/main", c2)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("advance origin: %v %s", err, out)
 		}
-		if fake.has(riding.ID) || outcome.Held != 1 {
-			t.Fatalf("local-only commit must hold (held=%d)", outcome.Held)
+	}}
+	outcome, err = hostedFactsSyncAndPull(t.Context(), &errOut, opts, repoDir, storage, c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fake.has(tip.ID) || !fake.has(parent.ID) || outcome.Held != 0 {
+		t.Fatalf("confirmed push must deliver both records: %+v, %s", outcome, errOut.String())
+	}
+}
+
+type originListingRunner struct {
+	fakeTokenExecRunner
+	beforeList func()
+}
+
+func (r originListingRunner) RunWithEnv(ctx context.Context, dir string, env map[string]string, name string, args ...string) ([]byte, []byte, error) {
+	if name == "git" && len(args) > 1 && args[0] == "for-each-ref" && args[1] == "--format=%(objectname)" {
+		if r.beforeList == nil {
+			return nil, nil, stubExitError{code: 1}
 		}
-	})
-	t.Run("publishes with the tip", func(t *testing.T) {
-		outcome, err := hostedFactsSyncAndPull(context.Background(), &errOut, opts, repoDir, storage, c2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !fake.has(riding.ID) {
-			t.Fatalf("a fact anchored to a pushed tip must upload in the same beat; stderr: %q", errOut.String())
-		}
-		if outcome.Held != 0 {
-			t.Fatalf("nothing must be held, got %d", outcome.Held)
-		}
-	})
+		r.beforeList()
+	}
+	return r.ExecRunner.RunWithEnv(ctx, dir, env, name, args...)
 }
