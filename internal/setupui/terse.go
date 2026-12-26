@@ -296,7 +296,7 @@ func (rep TerseReport) distillLine(brainCmd string) (string, tui.Mark) {
 			plural(rep.Sessions, "session"), brainCmd), tui.MarkSkipped
 	case DistillAlreadyDone:
 		if rep.UnavailableHistory > 0 || rep.Covered > 0 {
-			return fmt.Sprintf("History import finished — %d distilled, %d covered by team memories, %d unavailable", rep.Distilled, rep.Covered, rep.UnavailableHistory), tui.MarkDone
+			return fmt.Sprintf("History import finished — %d distilled, %d covered by team memories, %d skipped (original exports changed or missing)", rep.Distilled, rep.Covered, rep.UnavailableHistory), tui.MarkDone
 		}
 		return fmt.Sprintf("%s already distilled", plural(rep.Distilled, "session")), tui.MarkDone
 	case DistillFailed:

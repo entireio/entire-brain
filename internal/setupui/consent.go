@@ -178,6 +178,7 @@ func writePrompt(out io.Writer, r *Renderer, req ConsentRequest) int {
 	if out == nil {
 		return 0
 	}
+	const selectionNote = "The import permanently skips changed or missing exports."
 	bullet := " " + r.Bullet() + " "
 	agent := "Agent: " + req.Agent
 	if req.Model != "" {
@@ -199,6 +200,7 @@ func writePrompt(out io.Writer, r *Renderer, req ConsentRequest) int {
 		for i, text := range []string{
 			fmt.Sprintf("%s %s. Distill up to %d now?", plural(pool, "session"), verb, req.Sessions),
 			agent + bullet + "uses agent tokens",
+			selectionNote,
 		} {
 			for _, line := range r.Wrap(text) {
 				if i > 0 {
@@ -229,6 +231,7 @@ func writePrompt(out io.Writer, r *Renderer, req ConsentRequest) int {
 	lines = append(lines,
 		Line{Text: agent, Accent: PhaseFacts.Accent()},
 		Line{Text: estimate, Accent: PhaseFacts.Accent()},
+		Line{Text: selectionNote, Accent: PhaseFacts.Accent()},
 		Line{Blank: true},
 	)
 	for _, line := range lines {

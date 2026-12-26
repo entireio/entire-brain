@@ -32,7 +32,6 @@ type Flags struct {
 	// forces consolidation regardless of the interval.
 	ConsolidateEvery time.Duration
 	DistillEvery     time.Duration // legacy flag name for the optional seed interval
-	DistillJobs      int           // validate the legacy --jobs argument for compatibility
 	SeedAgent        string
 	Model            string
 	Effort           string
@@ -45,7 +44,6 @@ type Flags struct {
 type Cursor struct {
 	ReportedFailures map[string]bool `json:"reported_failures,omitempty"`
 	PendingSeed      bool            `json:"pending_seed,omitempty"`
-
 	// LastFingerprint tracks the input already queued for agent work, even
 	// when the deterministic refresh is deferred. PendingRefresh keeps that
 	// unfinished refresh eligible without requeueing completed agent steps.
@@ -92,8 +90,7 @@ type Steps struct {
 	Maintain func(context.Context) error
 	Refresh  func(context.Context) error
 	Seed     func(context.Context) error
-
-	Paused func() bool
+	Paused   func() bool
 }
 
 // DefaultFlags are the shared defaults for `watch` and `workspace watch`.
@@ -102,7 +99,6 @@ func DefaultFlags() Flags {
 		Interval:         5 * time.Minute,
 		ConsolidateEvery: 30 * time.Minute,
 		DistillEvery:     24 * time.Hour,
-		DistillJobs:      1,
 		SeedAgent:        "none",
 	}
 }
@@ -118,7 +114,7 @@ func BindFlags(cmd *cobra.Command, w *Flags) {
 	_ = cmd.Flags().MarkDeprecated("distill", "ignored. Use setup for historical imports.")
 	cmd.Flags().DurationVar(&w.DistillEvery, "distill-every", w.DistillEvery, "Minimum interval between optional seed runs")
 	cmd.Flags().String("agent", "auto", "Legacy option. Ignored.")
-	cmd.Flags().IntVar(&w.DistillJobs, "jobs", w.DistillJobs, "Legacy option. Ignored.")
+	cmd.Flags().Int("jobs", 1, "Legacy option. Ignored.")
 	cmd.Flags().Int("max-sessions", 0, "Legacy option. Ignored.")
 	for _, name := range []string{"agent", "jobs", "max-sessions"} {
 		_ = cmd.Flags().MarkHidden(name)
@@ -154,9 +150,6 @@ func runWatch(ctx context.Context, cmd *cobra.Command, cfg Config, w Flags, targ
 	opts := cfg.Options
 	if w.Interval <= 0 {
 		w.Interval = 5 * time.Minute
-	}
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
 	}
 	now := opts.Now
 	if now == nil {
@@ -537,7 +530,6 @@ func reserveWatchAgentSpend(cursorPath, fingerprint string, w Flags, agentCalls 
 		refreshAttempted := refresh != refreshUnchanged
 		if refreshAttempted && changed {
 			cursor.PendingSeed = cursor.PendingSeed || w.agentWorkEnabled()
-
 			cursor.LastFingerprint = fingerprint
 		}
 		if refreshAttempted {

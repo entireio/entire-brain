@@ -168,7 +168,8 @@ Configured remote history sources and hosted memories sync also use the network;
 ### Background maintenance and memory sync
 
 At first setup, you can import past sessions once. Setup selects one export per session.
-Use `entire brain setup --backfill` to continue an unfinished import.
+If the selected export changes or disappears, the import permanently skips that session.
+Use `entire brain setup --backfill` to continue with the remaining original exports.
 The watcher keeps the local indexes current without extracting memories.
 
 During work, use `entire brain remember` to save a verified lesson locally.

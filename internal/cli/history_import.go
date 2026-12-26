@@ -42,6 +42,11 @@ func readHistoryImport(path string) (*historyImport, error) {
 	return &h, nil
 }
 
+func (h *historyImport) skip(id string) {
+	delete(h.Pending, id)
+	h.Skipped++
+}
+
 func (h *historyImport) status() factsBackfillStatus {
 	return factsBackfillStatus{Sessions: h.Total, Distilled: h.Total - len(h.Pending) - h.Covered - h.Skipped, Covered: h.Covered, Skipped: h.Skipped}
 }
@@ -170,8 +175,7 @@ func (h *historyImport) selectRows(ctx context.Context, dir string, rows []expor
 	for id := range h.Pending {
 		row, ok := matches[id]
 		if !ok {
-			delete(h.Pending, id)
-			h.Skipped++
+			h.skip(id)
 			continue
 		}
 		if covered[coveredSessionKey(id, row.LatestCheckpoint)] {

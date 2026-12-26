@@ -286,9 +286,6 @@ func newWorkspaceWatchCommand(opts Options) *cobra.Command {
 // state of a machine mid-onboarding is "nothing to watch yet", so it says that
 // once per pass and keeps waiting.
 func runSupervisedWatch(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Flags) error {
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -394,9 +391,6 @@ func supervisedWatchLoop(ctx context.Context, out io.Writer, env EntireEnv, w wa
 // runWorkspaceWatch fans the WS3 watch loop over every member repo, reusing the same per-repo
 // refresh and cursor. All members share one process budget for optional seed synthesis.
 func runWorkspaceWatch(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Flags, workspaceName string) error {
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now

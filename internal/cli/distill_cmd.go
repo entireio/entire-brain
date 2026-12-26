@@ -162,21 +162,21 @@ type agentCallResult struct {
 const distillSessionLookahead = 256
 
 // preparedSession is one session's distill work, prepared by the pipeline
-// ahead of the consumer. Exactly one of skip/readErr/cached/chunks describes
-// its disposition; chunk agent calls (when any) were dispatched into the
-// run's shared pool and are consumed strictly in order via result(i).
+// ahead of the consumer. The consumer reads chunk results in order via
+// result(i), even when the shared pool runs calls concurrently.
 type preparedSession struct {
-	session     exportSession
-	branch      string
-	skip        bool  // filtered out by --branch/--session: carry cache through
-	covered     bool  // fact provenance already cites it and no cache entry exists: no work, no cache write
-	deferred    bool  // --max-sessions budget spent: carry cache through, distill next run
-	readErr     error // canonical input refusal: abort without publication
-	cached      bool  // fingerprint matched: keep facts, no agent work
-	fingerprint string
-	rawBytes    int
-	preBytes    int
-	chunks      []transcriptChunk
+	session        exportSession
+	branch         string
+	skip           bool  // filtered out by --branch/--session: carry cache through
+	historyChanged bool  // the original setup export changed before prefetch
+	covered        bool  // fact provenance already cites it and no cache entry exists: no work, no cache write
+	deferred       bool  // --max-sessions budget spent: carry cache through, distill next run
+	readErr        error // canonical input refusal: abort without publication
+	cached         bool  // fingerprint matched: keep facts, no agent work
+	fingerprint    string
+	rawBytes       int
+	preBytes       int
+	chunks         []transcriptChunk
 	// chunkHashes covers the FULL current transcript (salted, in chunk order),
 	// including chunks the cache let this run skip; it becomes the session's
 	// cache record. chunks above holds only the chunks to dispatch.
@@ -330,7 +330,7 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 				content := string(data)
 				if expected != nil && ps.session.LatestCheckpoint == "" && distillSessionFingerprint(ps.session, ps.session.Branch, content, "") != expected[ps.session.SessionID] {
 					releaseWork()
-					ps.readErr = errors.New("transcript changed during historical import")
+					ps.historyChanged = true
 					f <- ps
 					return
 				}
@@ -407,7 +407,7 @@ func startSessionPrefetch(ctx context.Context, brainDir, repoDir string, args []
 			case <-ctx.Done():
 				return
 			}
-			if ps.skip || ps.covered || ps.readErr != nil || ps.cached {
+			if ps.skip || ps.covered || ps.historyChanged || ps.readErr != nil || ps.cached {
 				select {
 				case prepared <- ps:
 					continue
@@ -1379,10 +1379,12 @@ func runDistillForBrain(ctx context.Context, repoDir, brainDir string, distillOp
 	defer pipeCancel()
 	for ps := range startSessionPrefetch(pipeCtx, brainDir, repoDir, args, sessions, prevCache, distillOpts, resolveBranch) {
 		session, branch := ps.session, ps.branch
-		if ps.covered {
-			// Like a cache hit for progress (the counter must reach N/N), but
-			// writes no cache entry: the session stays covered, never cached,
-			// so a later --force is the only way to re-derive it here.
+		if ps.covered || ps.historyChanged {
+			// Only the consumer changes import state. Neither case consumes the
+			// extraction budget or creates a cache entry for unseen content.
+			if ps.historyChanged {
+				distillOpts.history.skip(session.SessionID)
+			}
 			sessionsDone++
 			if distillOpts.progress != nil {
 				distillOpts.progress(distillProgress{SessionsDone: sessionsDone, SessionsTotal: totalSessions, Branch: branch, Facts: factsFound})

@@ -415,7 +415,7 @@ func renderBrainOnboardingStatus(out io.Writer, onboarding *brainStatusOnboardin
 		line += fmt.Sprintf(" (%d pending, resume with %s setup --backfill)", onboarding.Facts.Pending(), brainCmd)
 	}
 	if onboarding.Facts.Skipped > 0 {
-		line += fmt.Sprintf(" (%d historical versions unavailable)", onboarding.Facts.Skipped)
+		line += fmt.Sprintf(" (%d skipped permanently because the original exports changed or went missing)", onboarding.Facts.Skipped)
 	}
 	fmt.Fprintln(out, line)
 	fmt.Fprintf(out, "  daemon: %s", describeDaemonState(onboarding.Daemon, brainCmd))

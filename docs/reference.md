@@ -288,9 +288,11 @@ Use `--no-backfill` to decline. After a decline, interruption, or budget stop, r
 An ordinary setup leaves the import alone. An upgrade also requires explicit consent to start an import.
 
 Setup selects one export per session ID. Older exports can contain details absent from the selected export.
-The search index still includes those exports. If a selected checkpoint disappears, the import skips that session.
-For an export without a checkpoint ID, the transcript must still match its original fingerprint.
-Use `entire brain status` to check pending and unavailable sessions.
+The search index still includes those exports. The import excludes later work, even when you resume it.
+If the selected checkpoint disappears, the import permanently skips that session.
+For exports without a checkpoint ID, the same rule applies if the transcript changes before the import reads it.
+The import does not substitute a newer version. No memories come from a skipped export.
+Use `entire brain status` to check pending and skipped sessions.
 
 During new work, save verified lessons with `entire brain remember` before pushing or replying.
 In connected repositories, the Git pre-push hook starts a background check.

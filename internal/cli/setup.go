@@ -684,7 +684,8 @@ that way. It runs three phases:
                repository context, docs, history). Blocking, seconds, spends NO
                agent tokens. The brain is queryable the moment this returns.
   2. backfill  offer a one-time import of the sessions present at setup.
-               With consent, process the newest export of each session first.
+               Setup selects one version per session. The import permanently
+               skips changed or missing versions. It excludes later work.
                Use --backfill to resume the original selection after a failure
                or budget stop. A normal setup never repeats the import.
   3. daemon    register the repo and install a shared background watcher for
@@ -1759,7 +1760,7 @@ func runSetupBackfill(ctx context.Context, phase *setupui.PhaseRun, ui *setupSin
 	}
 	if report.Facts.Sessions > 0 && report.Facts.Pending() == 0 {
 		if report.Facts.Skipped > 0 {
-			detail := fmt.Sprintf("historical import finished (%d distilled, %d covered, %d unavailable)", report.Facts.Distilled, report.Facts.Covered, report.Facts.Skipped)
+			detail := fmt.Sprintf("historical import finished (%d distilled, %d covered, %d skipped because the original exports changed or went missing)", report.Facts.Distilled, report.Facts.Covered, report.Facts.Skipped)
 			return setupBackfillSkippedBecause(phase, detail, detail, setupui.ConsentReasonAlreadyDistilled)
 		}
 		if report.Facts.Covered > 0 {

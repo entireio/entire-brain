@@ -18,7 +18,6 @@ import (
 
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/historystore"
-	"github.com/spf13/cobra"
 )
 
 func TestWatchShouldSpend(t *testing.T) {
@@ -139,24 +138,6 @@ func TestWatchTickQueuesDeltaWorkWhenFingerprintIsUnchanged(t *testing.T) {
 				t.Fatalf("unchanged fingerprint must not force seed/semantic refresh, got %d", refreshed)
 			}
 		})
-	}
-}
-
-func TestRunWatchRejectsInvalidJobsBeforeWork(t *testing.T) {
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	err := runWatch(context.Background(), cmd, Config{}, Flags{
-		Once: true,
-
-		DistillJobs: 0,
-		SeedAgent:   "none",
-	}, t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "--jobs must be greater than 0") {
-		t.Fatalf("expected invalid jobs error, got %v", err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("watch should fail before printing/running work, got %q", out.String())
 	}
 }
 

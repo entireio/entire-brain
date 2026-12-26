@@ -19,13 +19,13 @@ func TestConsentCompactPromptNamesPoolBudgetAndSpend(t *testing.T) {
 	if !got.Spend || !got.Prompted {
 		t.Fatalf("explicit yes should consent: %+v", got)
 	}
-	for _, want := range []string{"  3 sessions remain. Distill up to 2 now?\n", "Agent: claude-code", "effort: low", "uses agent tokens", "  Distill now? [y/N] "} {
+	for _, want := range []string{"  3 sessions remain. Distill up to 2 now?\n", "Agent: claude-code", "effort: low", "uses agent tokens", "permanently skips changed or missing exports", "  Distill now? [y/N] "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q: %q", want, out)
 		}
 	}
-	if !strings.HasSuffix(out, "\x1b[4A\x1b[J") {
-		t.Fatalf("compact prompt should erase exactly four rows (incl. its leading blank line): %q", out)
+	if !strings.HasSuffix(out, "\x1b[5A\x1b[J") {
+		t.Fatalf("compact prompt should erase exactly five rows (incl. its leading blank line): %q", out)
 	}
 }
 
@@ -320,13 +320,13 @@ func TestConsentPromptRendersInEveryMode(t *testing.T) {
 func TestConsentErasesTheBlockAfterTheAnswer(t *testing.T) {
 	t.Parallel()
 	_, out := ask(t, spendRequest(), strings.NewReader("y\n"))
-	// 4 block lines + 1 answered prompt line.
-	if !strings.Contains(out, "\x1b[5A\x1b[J") {
+	// 5 block lines + 1 answered prompt line.
+	if !strings.Contains(out, "\x1b[6A\x1b[J") {
 		t.Fatalf("answered prompt was not erased:\n%q", out)
 	}
 	// A re-asked prompt adds the hint line and a second prompt line.
 	_, out = ask(t, spendRequest(), strings.NewReader("maybe\nn\n"))
-	if !strings.Contains(out, "\x1b[7A\x1b[J") {
+	if !strings.Contains(out, "\x1b[8A\x1b[J") {
 		t.Fatalf("re-asked prompt was not erased in full:\n%q", out)
 	}
 }

@@ -195,6 +195,48 @@ func TestHistoryImportDeclinedThenChanged(t *testing.T) {
 	}
 }
 
+func TestHistoryImportSkipsChangedTranscriptDuringPrefetch(t *testing.T) {
+	f := newSetupTestFixture(t)
+	dir := f.storage.BrainDir
+	var rows []exportSession
+	for i, id := range []string{"first", "second", "growing", "last"} {
+		row := singleImportRow(t, dir, id, "", "marker "+id+"\n", setupTestNow.Add(-time.Duration(i)*time.Hour))
+		row.SessionID, row.LatestCheckpoint = id, ""
+		rows = append(rows, row)
+	}
+	publishSingleImportRows(t, dir, "compact", rows...)
+	if _, _, err := freezeHistory(t.Context(), f.storage, nil); err != nil {
+		t.Fatal(err)
+	}
+	var inputs []string
+	err := historyWorker(t, f, distillCommandOptions{maxSessions: 3}, func(input string) (string, error) {
+		// With one worker, prefetch holds only the first two transcripts.
+		// Update the third after selection but before it can be read.
+		if len(inputs) == 0 {
+			if err := os.WriteFile(filepath.Join(dir, rows[2].TranscriptPath), []byte("new work\n"), 0600); err != nil {
+				return "", err
+			}
+		}
+		inputs = append(inputs, input)
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 3 || !strings.Contains(inputs[2], "marker last") || strings.Contains(strings.Join(inputs, " "), "new work") {
+		t.Fatalf("changed input reached the agent or consumed the budget: %q", inputs)
+	}
+	h := importState(t, f)
+	if h.Skipped != 1 || h.status().Distilled != 3 || len(h.Pending) != 0 {
+		t.Fatalf("saved import state: %+v", h)
+	}
+	var status bytes.Buffer
+	renderBrainOnboardingStatus(&status, &brainStatusOnboarding{Facts: h.status()}, setupTestNow, "entire brain")
+	if !strings.Contains(status.String(), "1 skipped") || !strings.Contains(status.String(), "changed or went missing") {
+		t.Fatalf("status must explain the skipped version: %s", status.String())
+	}
+}
+
 func TestHistoryImportFailedExtractionCanRetry(t *testing.T) {
 	f := newSetupTestFixture(t, "before")
 	if _, _, err := freezeHistory(t.Context(), f.storage, nil); err != nil {
