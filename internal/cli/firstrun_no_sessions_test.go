@@ -47,7 +47,7 @@ func emptyCatalogRunner(t *testing.T) *fakeCommandRunner {
 	t.Helper()
 	return &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef): {},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix):    {},
+		fakeCommandKey("git", checkpointRefListingArgs()...):                                 {},
 	}}
 }
 
@@ -60,11 +60,11 @@ func TestCheckpointCatalogSeparatesEmptyFromUnreadable(t *testing.T) {
 
 	refsUnlistable := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef): {},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix):    {err: errors.New("fatal: not a git repository")},
+		fakeCommandKey("git", checkpointRefListingArgs()...):                                 {err: errors.New("fatal: not a git repository")},
 	}}
 	refPresentButBroken := &fakeCommandRunner{responses: map[string]fakeCommandResponse{
 		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef): {stdout: v1MainRef + "\n"},
-		fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix):    {},
+		fakeCommandKey("git", checkpointRefListingArgs()...):                                 {},
 		fakeCommandKey("git", "ls-tree", "-r", "--name-only", v1MainRef):                     {err: errors.New("fatal: bad object")},
 	}}
 
@@ -121,7 +121,7 @@ func TestRefreshStillFailsOnAnUnreadableCatalog(t *testing.T) {
 	t.Setenv("ENTIRE_BRAIN_LOCAL_ONLY", "1")
 	opts := noCapturedSessionsOptions(t)
 	runner := opts.Runner.(*fakeCommandRunner)
-	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{err: errors.New("fatal: unable to read refs")}
+	runner.responses[fakeCommandKey("git", checkpointRefListingArgs()...)] = fakeCommandResponse{err: errors.New("fatal: unable to read refs")}
 	first, err := execute(t, NewRootCommand(opts), "refresh", "--agent", "none", "--semantic=false", "--entire-binary", "entire-test")
 	if !strings.Contains(first, "session export degraded") {
 		t.Fatalf("the first refresh must still report the fault even while it degrades:\n%s", first)

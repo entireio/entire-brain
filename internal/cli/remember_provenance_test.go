@@ -56,7 +56,7 @@ func TestRememberResolvesOnlyCallerSession(t *testing.T) {
 // writeLocalCheckpoints: the snapshot discovery commands and the resolver's
 // checkpoint-to-commit mapping for checkpoint B on main.
 func scriptCheckpointLinking(f *entityIndexFixture) {
-	f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
+	f.runner.responses[fakeCommandKey("git", checkpointRefListingArgs()...)] = fakeCommandResponse{}
 	f.runner.responses[fakeCommandKey("git", "config", "--get-regexp", `^remote\..*\.promisor$`)] = fakeCommandResponse{err: stubExitError{code: 1}}
 	f.runner.responses[fakeCommandKey("git", "log", "--all", "--format=%H%x00%cI%x00%B%x1e", "--grep", "Entire-Checkpoint:")] = fakeCommandResponse{stdout: entityFixtureCommits[1].sha + gitLogFieldSeparator + entityFixtureCommits[1].at + gitLogFieldSeparator + entityFixtureMessage(1) + gitLogRecordSeparator}
 	f.runner.responses[fakeCommandKey("git", "rev-list", "main")] = fakeCommandResponse{stdout: entityFixtureCommitB + "\n"}
