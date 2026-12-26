@@ -129,9 +129,9 @@ func emptyResultBlindSpotWithIntegrity(brainDir, branch string, manifest *export
 	}
 	if !ok {
 		if manifest.Sources.Sessions != nil && len(manifest.Sources.Sessions.Sessions) > 0 {
-			return fmt.Sprintf("note: distillation coverage is unknown for %d captured session(s); run `"+base.BrainInvocation(os.LookupEnv, "distill")+"`", len(manifest.Sources.Sessions.Sessions)) + suffix
+			return fmt.Sprintf("note: distillation coverage is unknown for %d captured session(s). Check the historical import with `"+base.BrainInvocation(os.LookupEnv, "status")+"`", len(manifest.Sources.Sessions.Sessions)) + suffix
 		}
-		return "note: no distillation timestamp is recorded; run `" + base.BrainInvocation(os.LookupEnv, "refresh") + "`, then `distill`" + suffix
+		return "note: no distillation timestamp is recorded. Check the historical import with `" + base.BrainInvocation(os.LookupEnv, "status") + "`" + suffix
 	}
 	if undigested > 0 {
 		return fmt.Sprintf("note: last distillation %s; %d session(s) captured since; coverage of older sessions is unknown", last.Format("2006-01-02"), undigested) + suffix

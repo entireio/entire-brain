@@ -15,7 +15,7 @@ func TestEmptyResultBlindSpot(t *testing.T) {
 	// Sessions captured, never distilled.
 	brainDir := writeDistillFixture(t, now)
 	note := emptyResultBlindSpot(brainDir)
-	if !strings.Contains(note, "coverage is unknown") || !strings.Contains(note, "2") {
+	if !strings.Contains(note, "coverage is unknown") || !strings.Contains(note, "2") || !strings.Contains(note, "status`") {
 		t.Fatalf("undistilled brain should say so with the session count, got %q", note)
 	}
 

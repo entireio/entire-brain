@@ -534,9 +534,8 @@ type setupCommandOptions struct {
 	hosted       bool
 	localOnly    bool
 	hostedChoice string
-	// yes answers the Facts phase's consent prompt without a human. It is the
-	// ONLY way to spend tokens non-interactively: a run with no terminal and no
-	// --yes distills nothing, because silence is not consent to spend.
+	// yes accepts the initial offer without a prompt.
+	// An explicit --backfill also authorizes a later pass.
 	yes            bool
 	agent          string
 	model          string
@@ -727,7 +726,7 @@ and the previous settings unless you override them.`, base.SetupCommandPrefix(os
 	cmd.Flags().BoolVar(&setupOpts.strict, "strict", false, "Save strict (mandatory tool-use) guidance into the agent guide")
 	cmd.Flags().BoolVar(&setupOpts.normal, "normal", false, "Reset the agent guide to normal guidance")
 	cmd.Flags().BoolVar(&setupOpts.verbose, "verbose", false, "Report every phase, component and path instead of the short summary")
-	cmd.Flags().BoolVar(&setupOpts.yes, "yes", false, "Answer the fact-backfill consent prompt with yes. Without it, a run with no terminal spends nothing")
+	cmd.Flags().BoolVar(&setupOpts.yes, "yes", false, "Accept the initial historical import without a prompt. Use --backfill to resume it")
 	cmd.Flags().StringVar(&setupOpts.agent, "agent", setupOpts.agent, "Agent for the background backfill: auto, none, codex, claude-code")
 	cmd.Flags().StringVar(&setupOpts.model, "model", "", "Cheap/fast model for the background backfill (recommended)")
 	cmd.Flags().StringVar(&setupOpts.effort, "effort", setupOpts.effort, "Reasoning effort for the background backfill")

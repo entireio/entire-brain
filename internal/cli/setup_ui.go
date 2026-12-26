@@ -693,8 +693,8 @@ func setupNextSteps(brainCmd string, daemonInstalled bool, pendingSessions int, 
 	}...)
 	if pendingSessions > 0 {
 		next = append(next, setupui.NextStep{
-			Command: cmd + " distill",
-			Why:     "turn " + strconv.Itoa(pendingSessions) + " pending session(s) into facts (spends tokens)",
+			Command: cmd + " setup --backfill",
+			Why:     "continue the historical import (" + strconv.Itoa(pendingSessions) + " pending sessions, spends tokens)",
 		})
 	}
 	if offerConnect {
@@ -712,9 +712,7 @@ func setupNextSteps(brainCmd string, daemonInstalled bool, pendingSessions int, 
 	return next
 }
 
-// setupConsentOverride maps the flags onto the consent gate. --no-backfill and
-// --yes both suppress the prompt; they are the only two ways to answer it
-// without a terminal, and --yes is the only one that can answer it YES.
+// --yes accepts the first offer. Only --backfill can resume a prior selection.
 func setupConsentOverride(setupOpts setupCommandOptions) setupui.Override {
 	switch {
 	case setupOpts.noBackfill:

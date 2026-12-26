@@ -342,3 +342,13 @@ func TestHistoryImportInterruptedAfterCacheWrite(t *testing.T) {
 		t.Fatalf("calls=%d state=%+v", calls, importState(t, f))
 	}
 }
+
+func TestSetupResumeNeverSuggestsUnrestrictedDistillation(t *testing.T) {
+	f := newSetupTestFixture(t, "original")
+	opts := defaultSetupOptions()
+	opts.noBackfill, opts.noDaemon = true, true
+	out := runSetupForTest(t, f, opts, &recordedSetup{agent: "codex"})
+	if !strings.Contains(out, "setup --backfill") || strings.Contains(out, "entire-brain distill") || strings.Contains(out, "entire brain distill") {
+		t.Fatalf("resume must stay within the historical selection:\n%s", out)
+	}
+}

@@ -106,7 +106,7 @@ func runConnect(cmd *cobra.Command, cfg Config, connectOpts connectOptions) erro
 		headline = "Already connected: " + result.StorageKey + " — memories are syncing"
 	}
 	cmdutil.RenderHostedBanner(cmd.OutOrStdout(), headline,
-		"Memories sync periodically, at session end, and on git push. Teammates' memories merge into this repo's local brain.")
+		"Eligible memories upload on Git push. Save new lessons before you push.")
 	return nil
 }
 
