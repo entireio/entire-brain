@@ -21,6 +21,13 @@ import (
 const Path = ".entire/agent-guide.md"
 const Pointer = "<!-- entire-agent:begin -->\nRead .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.\n@.entire/agent-guide.md\n<!-- entire-agent:end -->\n"
 
+const rememberBeforePush = `When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
+Save each new lesson and its reason before you push or give your final answer.
+Skip known facts, routine checks, temporary failures, and inconclusive measurements.
+Use entire brain remember "<lesson and reason>" --path project.development.lesson --json
+Choose a specific three-part path when possible, for example constraints.testing.fixtures.
+`
+
 func pathLandsInGitDir(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		if strings.EqualFold(part, ".git") {
@@ -80,8 +87,6 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 	guideDirName := ".entire"
 	guideName := filepath.Join(guideDirName, "agent-guide.md")
 	guidePath := filepath.Join(root, guideName)
-	pointer := Pointer
-
 	agentsName, claudeName := "AGENTS.md", "CLAUDE.md"
 	agentsPath := filepath.Join(root, agentsName)
 	claudePath := filepath.Join(root, claudeName)
@@ -142,6 +147,15 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 		}
 	}
 
+	guide, err := render()
+	if err != nil {
+		return err
+	}
+	pointer := Pointer
+	if state, ok, parseErr := parseActivation(guide); parseErr == nil && ok && state.products["brain"] {
+		pointer = strings.Replace(pointer, agentPointerEnd, rememberBeforePush+agentPointerEnd, 1)
+	}
+
 	// Compute every byte that depends on instruction-file reads before creating or
 	// modifying anything. In particular, Claude import detection must see the same
 	// validated snapshot that is rendered below.
@@ -172,10 +186,6 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 		}
 	}
 
-	guide, err := render()
-	if err != nil {
-		return err
-	}
 	legacy, err := preflightLegacy(repoRoot, root)
 	if err != nil {
 		return err

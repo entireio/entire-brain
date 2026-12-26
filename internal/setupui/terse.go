@@ -92,8 +92,10 @@ type TerseReport struct {
 	// unlabelled failures reads as a clean one.
 	UnnamedFailures int
 
-	Sessions  int
-	Distilled int
+	Sessions           int
+	Distilled          int
+	Covered            int
+	UnavailableHistory int
 	// Queued is how many sessions the just-started backfill will actually
 	// distill (the pending pool capped by the spend budget). Zero means
 	// uncapped or unknown; when it is smaller than the pending pool
@@ -278,23 +280,24 @@ func (rep TerseReport) distillLine(brainCmd string) (string, tui.Mark) {
 	case DistillNoSessions:
 		return "No past sessions to distill — memories accrue as you work", tui.MarkDone
 	case DistillStarted:
-		pending := max(0, rep.Sessions-rep.Distilled)
+		pending := max(0, rep.Sessions-rep.Distilled-rep.Covered-rep.UnavailableHistory)
 		count := plural(pending, "session")
 		if rep.Queued > 0 && rep.Queued < pending {
 			count = fmt.Sprintf("%d of %d sessions", rep.Queued, pending)
 		}
 		return fmt.Sprintf("Distilling %s in the background (watch: %s status)",
 			count, brainCmd), tui.MarkDone
-	case DistillDeclined:
-		return fmt.Sprintf("Distillation skipped — run `%s setup` again anytime", brainCmd), tui.MarkSkipped
-	case DistillSkippedFlag:
-		return fmt.Sprintf("Distillation skipped — run `%s setup` again anytime", brainCmd), tui.MarkSkipped
+	case DistillDeclined, DistillSkippedFlag:
+		return fmt.Sprintf("Distillation skipped — run `%s setup --backfill` to import history", brainCmd), tui.MarkSkipped
 	case DistillNoAgent:
 		// Named as a missing TOOL, not a failure of the repo: the sessions are
 		// fine and nothing is lost by fixing this later.
-		return fmt.Sprintf("%s found, but no agent CLI to distill them — install claude or codex, then re-run `%s setup`",
+		return fmt.Sprintf("%s found, but no agent CLI to distill them — install claude or codex, then run `%s setup --backfill`",
 			plural(rep.Sessions, "session"), brainCmd), tui.MarkSkipped
 	case DistillAlreadyDone:
+		if rep.UnavailableHistory > 0 || rep.Covered > 0 {
+			return fmt.Sprintf("History import finished — %d distilled, %d covered by team memories, %d unavailable", rep.Distilled, rep.Covered, rep.UnavailableHistory), tui.MarkDone
+		}
 		return fmt.Sprintf("%s already distilled", plural(rep.Distilled, "session")), tui.MarkDone
 	case DistillFailed:
 		line := "Distillation did not start"
@@ -304,7 +307,7 @@ func (rep TerseReport) distillLine(brainCmd string) (string, tui.Mark) {
 		return line, tui.MarkFailed
 	case DistillPaused:
 		// The remedy is `start`, not `setup`. A re-run skips identically.
-		return fmt.Sprintf("Background work is paused — run `%s start`, then `%s setup`", brainCmd, brainCmd), tui.MarkSkipped
+		return fmt.Sprintf("Background work is paused — run `%s start`, then `%s setup --backfill`", brainCmd, brainCmd), tui.MarkSkipped
 	case DistillInFlight:
 		return fmt.Sprintf("Distillation already running from an earlier run (watch: %s status)", brainCmd), tui.MarkDone
 	case DistillNoExecutable:

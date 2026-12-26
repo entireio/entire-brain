@@ -107,6 +107,10 @@ func TestRememberCheckpointUploadRoundTrip(t *testing.T) {
 			var syncOut string
 			if mode == "checkpoint" {
 				f.run(t, "memory", "notify", "--event", "checkpoint", "--session", "upload-trigger-session", "--branch", "main")
+				if fake.upsertCount() != 1 {
+					t.Fatal("checkpoint uploaded a memory before push")
+				}
+				f.run(t, "memory", "notify", "--event", "push", "--branch", "main")
 			} else {
 				syncOut, _ = f.run(t, "memories", "sync")
 			}
@@ -375,5 +379,45 @@ func TestRememberCallerLookupUnavailableKeepsMemory(t *testing.T) {
 	}
 	if records[0].Provenance[0].SessionID != "" {
 		t.Fatal("invented session")
+	}
+}
+
+// A later correction must survive even when the session, topic and path
+// are identical. Saving twice and pushing twice must not duplicate it.
+func TestRememberCorrectionWaitsForNextPush(t *testing.T) {
+	f := newEntityIndexFixture(t)
+	fake := &hostedFake{}
+	server := newHostedFakeServer(t, fake)
+	if err := brainstore.WriteHostedRepoBinding(f.storage.BrainDir, brainstore.HostedRepoBinding{RepoID: "repo1", BaseURL: server.URL}); err != nil {
+		t.Fatal(err)
+	}
+	f.runner.responses[fakeCommandKey("entire", "auth", "token")] = fakeCommandResponse{stdout: fakeJWT}
+	scriptCheckpointLinking(f)
+	old := memoryPushWorkLaunch
+	t.Cleanup(func() { memoryPushWorkLaunch = old })
+	memoryPushWorkLaunch = func(_, branch, _, _ string) error {
+		_, err := execute(t, newMemoryPushWorkCommand(f.opts), "--branch", branch)
+		return err
+	}
+	push := func() { f.run(t, "memory", "notify", "--event", "push", "--branch", "main") }
+	for i, code := range []string{"404", "403"} {
+		text := "A peer cell returns " + code + " for a missing run."
+		for range 2 {
+			f.run(t, "remember", "--session", entityFixtureSession, "--path", "project.testing.cells", text)
+		}
+		stored, err := factstore.Load(f.storage.BrainDir)
+		if err != nil || len(stored) != i+1 || fake.upsertCount() != i {
+			t.Fatalf("code=%s local=%d uploads=%d err=%v", code, len(stored), fake.upsertCount(), err)
+		}
+		push()
+		push()
+		if fake.upsertCount() != i+1 {
+			t.Fatalf("code=%s uploads=%d", code, fake.upsertCount())
+		}
+		for _, record := range stored {
+			if !fake.has(record.ID) {
+				t.Errorf("missing %q", record.Text)
+			}
+		}
 	}
 }

@@ -181,7 +181,7 @@ func TestWatchLoopStampsTickLinesAndStepOutput(t *testing.T) {
 	dir := t.TempDir()
 	cursor := filepath.Join(dir, "watch.json")
 	at := time.Date(2026, 10, 24, 9, 30, 15, 0, time.UTC)
-	var refreshed, seeded, distilled int
+	var refreshed, seeded int
 	w := DefaultFlags()
 	w.Once = true
 
@@ -189,7 +189,7 @@ func TestWatchLoopStampsTickLinesAndStepOutput(t *testing.T) {
 	var sawSink bool
 	stepsFor := func(sink io.Writer) Steps {
 		sawSink = true
-		steps := fakeWatchSteps("ck1:head1", &refreshed, &seeded, &distilled)
+		steps := fakeWatchSteps("ck1:head1", &refreshed, &seeded)
 		inner := steps.Refresh
 		steps.Refresh = func(c context.Context) error {
 			// Stand in for watchDeterministicRefresh's progress reporter,

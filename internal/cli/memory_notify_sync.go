@@ -42,7 +42,7 @@ func newMemoryPushWorkCommand(opts Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "push-work",
 		Hidden: true,
-		Short:  "Sync pending memories for a commit or push event (internal)",
+		Short:  "Sync pending memories for a push event (internal)",
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// One repo resolution: resolveSessionsBrain would run the same

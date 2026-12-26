@@ -210,6 +210,19 @@ const graphWorkflow = `Use Graph for code discovery, structural understanding, a
 ` + graphObligation + `Use Graph diff, commit, and checkpoint for semantic comparisons of code revisions.
 `
 
+const rememberGuidance = `When you confirm why an approach failed, record the cause and any verified fix.
+For a decision, record why you chose or rejected the approach.
+Include what would change the decision if you know it.
+For a new constraint, state when it applies and what breaks if you ignore it.
+Before you push or reply, check for a missed lesson that would change how another
+agent works in this repository.
+
+Use the memories you already retrieved. If a memory covers the same lesson,
+skip it. Skip progress reports, guesses, temporary errors, and details
+obvious from the code. If you learned nothing new and durable, save nothing.
+Use the following command for each distinct lesson.
+`
+
 const brainWorkflow = brainBriefIntro + brainRetrieval
 
 // brainBriefIntro carries no self-assessed exit. "Skip this when equivalent task
@@ -246,11 +259,9 @@ escalation when memories and their anchors miss:
 
     entire brain query --source history "<question>" --json
 
-Reuse useful code locations from the brief. Use Brain retrieval for previous
-decisions, attempts, documentation, and durable memories - Brain's episodic record
-of what was decided, what went wrong before, and what must stay true. Record one
-when you learn something durable that the code does not already state:
+Reuse useful code locations from the brief.
 
+` + rememberGuidance + `
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
 Categories are architecture, constraints, preferences, project and workflow.

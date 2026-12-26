@@ -288,12 +288,12 @@ func TestWatchPlanEntryCarriesTheBudgetSetupReported(t *testing.T) {
 
 func TestApplyWatchPlanEntryOverlaysOnlyWhatThePlanCarries(t *testing.T) {
 	base := watch.DefaultFlags()
-	base.DistillAgent = "codex"
-	got := applyWatchPlanEntry(base, setupWatchPlanEntry{Workspace: "ws", Interval: "7m", MaxSessions: 4})
-	if got.Interval != 7*time.Minute || got.DistillMaxSessions != 4 {
+	base.SeedAgent = "none"
+	got := applyWatchPlanEntry(base, setupWatchPlanEntry{Workspace: "ws", Interval: "7m", Agent: "codex", MaxSessions: 4})
+	if got.Interval != 7*time.Minute {
 		t.Fatalf("the plan's own values must bind: %+v", got)
 	}
-	if got.DistillAgent != "codex" || got.DistillEvery != base.DistillEvery {
+	if got.SeedAgent != "none" || got.DistillEvery != base.DistillEvery {
 		t.Fatalf("a field the plan does not carry must keep the daemon default, so an older plan still runs: %+v", got)
 	}
 }
@@ -436,26 +436,26 @@ func TestSupervisedWatchVisitsEveryWorkspaceWithItsOwnTuning(t *testing.T) {
 	}
 
 	type visit struct {
-		workspace   string
-		interval    time.Duration
-		model       string
-		maxSessions int
-		once        bool
+		workspace string
+		interval  time.Duration
+		model     string
+		seedAgent string
+		once      bool
 	}
 	var visits []visit
 	base := watch.DefaultFlags()
 	base.Once = true // one outer pass, then return
 	err := supervisedWatchLoop(context.Background(), &bytes.Buffer{}, f.env, base,
 		func(workspace string, pass watch.Flags, _ *int) error {
-			visits = append(visits, visit{workspace, pass.Interval, pass.Model, pass.DistillMaxSessions, pass.Once})
+			visits = append(visits, visit{workspace, pass.Interval, pass.Model, pass.SeedAgent, pass.Once})
 			return nil
 		}, nil, nil)
 	if err != nil {
 		t.Fatalf("supervised loop: %v", err)
 	}
 	want := []visit{
-		{"alpha", 3 * time.Minute, "model-a", 5, true},
-		{"beta", 90 * time.Minute, "model-b", 9, true},
+		{"alpha", 3 * time.Minute, "model-a", "none", true},
+		{"beta", 90 * time.Minute, "model-b", "none", true},
 	}
 	if len(visits) != len(want) {
 		t.Fatalf("the supervised watcher must visit every registered workspace; got %+v", visits)

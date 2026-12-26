@@ -247,5 +247,5 @@ func unsyncedHostedFactsBlindSpot(brainDir, branch string) string {
 	// The remedy must be a command that PULLS: `facts sync` only publishes
 	// (and would write the marker that silences this note without fetching
 	// anything); connect runs the full sync-and-pull.
-	return "note: this repository is connected to a hosted brain but has not synced with it; run '" + base.BrainInvocation(os.LookupEnv, "connect") + "' or wait for the next daemon tick"
+	return "note: this repository is connected to a hosted brain but has not synced with it; run '" + base.BrainInvocation(os.LookupEnv, "connect") + "' or push to sync"
 }

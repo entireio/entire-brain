@@ -310,13 +310,13 @@ func TestSetupBoundSyncReportsPullCountsInTheConnectedLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := &recordedSetup{agent: "codex", hostedSyncOutcome: hostedSyncOutcome{
-		Attempted: true, PullSucceeded: true, Kept: 3544, FeedTotal: 4412, PushedAdded: 1296,
+		Attempted: true, PullSucceeded: true, Kept: 3544, FeedTotal: 4412,
 	}}
 	opts := defaultSetupOptions()
 	opts.noDaemon, opts.noBackfill = true, true
 	out := runSetupTerseForTest(t, f, opts, rec)
 
-	if !strings.Contains(out, "pulled 3,544 team memories") || !strings.Contains(out, "pushed 1,296") {
+	if !strings.Contains(out, "pulled 3,544 team memories") || strings.Contains(out, "pushed ") {
 		t.Fatalf("the Connected line must carry the sync counts:\n%s", out)
 	}
 }

@@ -93,7 +93,7 @@ func TestConsentDefaultsToNo(t *testing.T) {
 			if got.Reason == "" {
 				t.Error("a skip with no reason is a dead end")
 			}
-			if !strings.Contains(got.Reason, "entire brain distill") {
+			if !strings.Contains(got.Reason, "entire brain setup --backfill") {
 				t.Errorf("skip reason %q does not name the command that starts it later", got.Reason)
 			}
 			if !strings.Contains(out, "Distill now? [y/N]") {

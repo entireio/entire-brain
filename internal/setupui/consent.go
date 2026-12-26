@@ -130,7 +130,7 @@ type ConsentOutcome struct {
 }
 
 // DefaultResumeCommand is the command printed when a distill is skipped.
-const DefaultResumeCommand = "entire brain distill"
+const DefaultResumeCommand = "entire brain setup --backfill"
 
 // Consent decides whether phase 4 may spend.
 //

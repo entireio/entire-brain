@@ -183,9 +183,9 @@ func Establish(ctx context.Context, cfg Config, stderr io.Writer, argRepoID, arg
 	// (chained beside whatever hook owns the slot). Best-effort — a hook
 	// problem must not fail the connect.
 	if sharedHooksDir, hookPath, hookErr := cfg.Deps.InstallPushHook(ctx, opts, repoDir); hookErr != nil {
-		fmt.Fprintf(stderr, "connect: push hook not installed (uploads ride the daemon tick): %v\n", hookErr)
+		fmt.Fprintf(stderr, "connect: push hook not installed (use memories sync for manual uploads): %v\n", hookErr)
 	} else if sharedHooksDir {
-		fmt.Fprintf(stderr, "connect: core.hooksPath (%s) is shared across repos; push hook not managed — uploads ride the daemon tick\n", hookPath)
+		fmt.Fprintf(stderr, "connect: core.hooksPath (%s) is shared across repos; push hook not managed — use memories sync for manual uploads\n", hookPath)
 	}
 	// The kill switch: the binding still gets recorded (the environment only
 	// subtracts, and unsetting it resumes syncing), but no sync runs.

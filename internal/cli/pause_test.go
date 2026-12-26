@@ -139,7 +139,6 @@ func TestWatchTickDoesNothingWhilePaused(t *testing.T) {
 	steps.Reconcile = func(context.Context) error { ran = append(ran, "reconcile"); return nil }
 	steps.Refresh = func(context.Context) error { ran = append(ran, "refresh"); return nil }
 	steps.Seed = func(context.Context) error { ran = append(ran, "seed"); return nil }
-	steps.Distill = func(context.Context) error { ran = append(ran, "distill"); return nil }
 	out := &bytes.Buffer{}
 	agentCalls := 0
 	watch.Tick(context.Background(), out, watch.DefaultFlags(), filepath.Join(t.TempDir(), "watch.json"), steps, &agentCalls)
@@ -165,7 +164,7 @@ func TestSetupSkipsBackfillWhilePaused(t *testing.T) {
 	if rec.spawnCalls != 0 {
 		t.Fatalf("paused, but setup spawned %d backfill(s)", rec.spawnCalls)
 	}
-	if !strings.Contains(out, "paused") || !strings.Contains(out, "re-run setup") {
+	if !strings.Contains(out, "paused") || !strings.Contains(out, "setup --backfill") {
 		t.Fatalf("the skip must say why and how to get the backfill back:\n%s", out)
 	}
 }

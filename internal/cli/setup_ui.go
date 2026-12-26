@@ -591,7 +591,7 @@ func detectSetupFacts(ctx context.Context, opts Options, setupOpts setupCommandO
 	detected.Agent = setupui.AgentFacts{
 		Model:  strings.TrimSpace(setupOpts.model),
 		Effort: strings.TrimSpace(setupOpts.effort),
-		Remedy: "install codex or claude, then re-run `" + clibase.SetupBrainCommand(brainCmd) + " setup`",
+		Remedy: "install codex or claude, then run `" + clibase.SetupBrainCommand(brainCmd) + " setup --backfill`",
 	}
 	if agent := strings.TrimSpace(setupOpts.agent); agent != "" && agent != "none" && agent != "auto" {
 		detected.Agent.Name = agent
@@ -614,7 +614,7 @@ func detectSetupFacts(ctx context.Context, opts Options, setupOpts setupCommandO
 // setupHookSummary retains the legacy reporting seam without treating a host
 // session-end hook as evidence that Brain maintenance is configured.
 func setupHookSummary(_ setupHookState, _ string) (string, bool) {
-	return "Memory sync runs after commits and distillation", false
+	return "Eligible memories upload on push", false
 }
 
 // setupPreflightRows wraps the daemon pre-flight warning to the terminal.

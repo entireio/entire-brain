@@ -47,9 +47,8 @@ import (
 //     cache so a re-run never re-spends. It is detached, so the prompt comes
 //     back immediately.
 //  3. DAEMON (installed once, machine-wide): the repo joins a workspace and a
-//     single `workspace watch` service keeps every member fresh. Deterministic
-//     refresh is free; the agent step stays gated by --distill-every and the
-//     per-repo watch cursor.
+//     single `workspace watch` service keeps every member fresh. The service
+//     refreshes indexes without extracting memories.
 //
 // Every phase is idempotent. Running setup twice must produce the same machine,
 // not two daemons and two workspace entries.
@@ -513,6 +512,7 @@ type setupCommandOptions struct {
 	verbose         bool
 	uninstallDaemon bool
 	noBackfill      bool
+	historyOffered  bool // a previous setup established the historical selection
 	noAgentHooks    bool
 	// daemon/backfill/agentHooks are the AFFIRMATIVE overrides. A decline is
 	// remembered (see setupRecord), so without an affirmative spelling the only
@@ -684,28 +684,17 @@ that way. It runs three phases:
   1. instant   build the deterministic core (code index, sessions,
                repository context, docs, history). Blocking, seconds, spends NO
                agent tokens. The brain is queryable the moment this returns.
-  2. backfill  distill past sessions into durable facts, NEWEST FIRST, detached
-               in the background on a cheap model. Spends tokens; bounded by
-               --backfill-budget and the persisted distill cache, and skipped
-               entirely when no agent CLI is available.
-  3. daemon    register the repo into a workspace and install ONE machine-wide
-               watcher service (launchd on macOS, a systemd user unit on Linux)
-               so freshness never depends on remembering to run anything.
-               ONE means one: the installed unit is identical for every repo and
-               every workspace, and each workspace's interval, distill cadence,
-               agent, model, effort and session cap live in a machine-level watch
-               plan the running watcher re-reads. Setting up a second repo adds a
-               row to that plan; it does not rewrite, restart or steal the
-               watcher the first repo is relying on.
+  2. backfill  offer a one-time import of the sessions present at setup.
+               With consent, process the newest export of each session first.
+               Use --backfill to resume the original selection after a failure
+               or budget stop. A normal setup never repeats the import.
+  3. daemon    register the repo and install a shared background watcher for
+               local index refresh. The watcher never distills sessions.
 
-TOKEN SPEND: phases 2 and 3 call an agent. Background distillation has a
-recurring cost, bounded by five gates: the fact phase ASKS before it spends
-(default no, and a run with no terminal never spends unless --yes is passed), --backfill-budget sessions per
-background pass, one gated agent run per --distill-every per repo, the
-persisted distill cache (a session is never distilled twice), and the cheap
---model/--effort. Passing --no-backfill with --no-daemon spends nothing at all,
-and "%[1]s status" reports what the backfill has done so far and whether the
-watcher is alive.
+TOKEN SPEND: the history import requires consent. Use --backfill-budget to
+limit the sessions per authorized pass. The default is 25. An explicit 0
+allows all remaining sessions. New memories come from "%[1]s remember".
+Eligible memories upload on push. Check progress with "%[1]s status".
 
 EXIT CODE: setup exits 0 whenever the brain is QUERYABLE, and queryable means
 it can answer: at least one of the code index, the repository context or the
@@ -720,10 +709,8 @@ the reason. setup exits non-zero when nothing usable exists: the brain
 directory cannot be built, every component failed, the worktree is too dirty to
 index, or the repository has no commits yet.
 
-Re-running setup is safe: it detects the existing workspace membership and
-daemon instead of duplicating them, resumes rather than restarts a backfill
-that is still running, and keeps whatever --interval/--distill-every/--model/
---effort the previous run was given unless you pass the flag again.`, base.SetupCommandPrefix(os.LookupEnv)),
+Repeat setup preserves the workspace registration, any running import,
+and the previous settings unless you override them.`, base.SetupCommandPrefix(os.LookupEnv)),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSetup(cmd.Context(), cmd, opts, setupOpts, agentSurfaceTarget(opts, args), setupSteps{})
@@ -734,7 +721,7 @@ that is still running, and keeps whatever --interval/--distill-every/--model/
 	cmd.Flags().BoolVar(&setupOpts.daemon, "daemon", false, "Install the background watcher even if a previous run declined it")
 	cmd.Flags().BoolVar(&setupOpts.uninstallDaemon, "uninstall-daemon", false, "Stop and remove the background watcher, then exit")
 	cmd.Flags().BoolVar(&setupOpts.noBackfill, "no-backfill", false, "Do not start the background fact backfill, which SPENDS TOKENS (remembered: later bare re-runs keep declining)")
-	cmd.Flags().BoolVar(&setupOpts.backfill, "backfill", false, "Start the background fact backfill even if a previous run declined it (SPENDS TOKENS)")
+	cmd.Flags().BoolVar(&setupOpts.backfill, "backfill", false, "Start or resume the initial history import (SPENDS TOKENS)")
 	cmd.Flags().BoolVar(&setupOpts.noAgentHooks, "no-agent-hooks", false, "Write the agent guide but do not merge the Claude Code PreToolUse entry (remembered)")
 	cmd.Flags().BoolVar(&setupOpts.agentHooks, "agent-hooks", false, "Merge the Claude Code PreToolUse entry even if a previous run declined it")
 	cmd.Flags().BoolVar(&setupOpts.strict, "strict", false, "Save strict (mandatory tool-use) guidance into the agent guide")
@@ -746,7 +733,7 @@ that is still running, and keeps whatever --interval/--distill-every/--model/
 	cmd.Flags().StringVar(&setupOpts.effort, "effort", setupOpts.effort, "Reasoning effort for the background backfill")
 	cmd.Flags().IntVar(&setupOpts.backfillBudget, "backfill-budget", setupOpts.backfillBudget, "Cap sessions the background backfill distills in one pass, newest first (0 = explicitly unlimited: the WHOLE corpus in one spend)")
 	cmd.Flags().DurationVar(&setupOpts.interval, "interval", setupOpts.interval, "Daemon poll interval")
-	cmd.Flags().DurationVar(&setupOpts.distillEvery, "distill-every", setupOpts.distillEvery, "Minimum interval between the daemon's gated agent runs")
+	cmd.Flags().DurationVar(&setupOpts.distillEvery, "distill-every", setupOpts.distillEvery, "Legacy setting for optional seed synthesis")
 	cmd.Flags().StringVar(&setupOpts.daemonName, "daemon-name", setupOpts.daemonName, "RENAME the machine's single watcher (launchd label / systemd unit stem). It moves the watcher, it does not add a second one: the previous unit is retired first")
 	cmd.Flags().BoolVar(&setupOpts.hosted, setupFlagHosted, false, "Connect to the hosted memory store without asking (remembered)")
 	cmd.Flags().BoolVar(&setupOpts.localOnly, setupFlagLocalOnly, false, "Keep memories local to this machine for this run; never prompts and never syncs")
@@ -878,12 +865,7 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 
 	configuredAgent := setupOpts.agent
 
-	// Resolve the agent ONCE, here, before the daemon plan is built. The plan
-	// embeds the argv the watcher runs forever, so an agent resolved later (in
-	// the backfill phase) reached the detached child but never the daemon, which
-	// then fell back to watch's "codex" default no matter what setup detected,
-	// reported, and paid the backfill with. Skipped for --uninstall-daemon,
-	// which needs only the label and must not probe for CLIs it will not use.
+	// Use the same agent in the cost estimate and detached import.
 	if !setupOpts.uninstallDaemon {
 		if agent := strings.TrimSpace(setupOpts.agent); agent == "" || agent == "auto" {
 			setupOpts.agent = steps.detectAgent(ctx)
@@ -1139,9 +1121,31 @@ func runSetup(ctx context.Context, cmd *cobra.Command, opts Options, setupOpts s
 	factsPhase := run.Begin(setupui.PhaseFacts)
 	ui.StartTask("Checking remaining sessions…")
 	feedDir, _ := hostedFeedDirForKey(perRepo.Env, storage.Key)
-	report.Facts = factsBackfillStatusForBrain(storage.BrainDir, coveredSessionIDs(storage.BrainDir, feedDir))
-	report.Backfill = runSetupBackfill(ctx, factsPhase, ui, cmd.InOrStdin(), setupPromptWriter(promptOut),
-		perRepo, setupOpts, steps, storage, repoDir, &report, brainCmd)
+	covered := coveredSessionIDs(storage.BrainDir, feedDir)
+	var history *historyImport
+	var fresh bool
+	var historyErr error
+	for _, component := range components {
+		if component.Name == brainComponentSessions && component.failed() {
+			historyErr = errors.New("session inventory unavailable")
+			break
+		}
+	}
+	if historyErr == nil {
+		history, fresh, historyErr = freezeHistory(ctx, storage, covered)
+	}
+	if history != nil {
+		report.Facts = history.status()
+	}
+	if historyErr != nil {
+		factsPhase.Fail("historical import skipped", historyErr)
+		report.Warnings = append(report.Warnings, historyErr.Error())
+		report.Backfill = setupPhase{State: "failed", Detail: historyErr.Error()}
+	} else {
+		setupOpts.historyOffered = !fresh || setUpBefore
+		report.Backfill = runSetupBackfill(ctx, factsPhase, ui, cmd.InOrStdin(), setupPromptWriter(promptOut),
+			perRepo, setupOpts, steps, storage, repoDir, &report, brainCmd)
+	}
 	timings.record("backfill", time.Since(backfillStarted))
 	if shortOutput {
 		setupui.RenderTerseDistill(cmd.OutOrStdout(), rend,
@@ -1535,7 +1539,7 @@ func (w *setupNoteWriter) Write(p []byte) (int, error) {
 		}
 		line := strings.TrimRight(string(w.buf[:i]), "\r")
 		w.buf = w.buf[i+1:]
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "hosted sync: pushed ") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "hosted sync: pushed ") || strings.HasPrefix(line, "hosted sync: downloaded ") {
 			continue
 		}
 		w.note(line)
@@ -1545,7 +1549,7 @@ func (w *setupNoteWriter) Write(p []byte) (int, error) {
 // The hosted step's two task labels and its two settled rows.
 const (
 	hostedConnectLabel = "Connecting to hosted memory store…"
-	hostedSyncLabel    = "Syncing hosted memory store…"
+	hostedSyncLabel    = "Downloading team memories…"
 	hostedConnectedRow = "Connected to hosted memory store"
 )
 
@@ -1557,10 +1561,7 @@ func setupSyncedRow(outcome hostedSyncOutcome) string {
 	if outcome.Kept > 0 {
 		detail = "pulled " + formatCount(outcome.Kept) + " team memories"
 	}
-	if pushed := outcome.PushedAdded + outcome.PushedChanged; pushed > 0 {
-		detail += ", pushed " + formatCount(pushed)
-	}
-	return "Hosted memory store synced: " + detail + "; new facts sync automatically"
+	return "Hosted memory store synced: " + detail + ". Eligible memories upload on push."
 }
 
 // formatCount groups thousands ("3544" reads worse than "3,544" in a sentence
@@ -1746,7 +1747,7 @@ func setupEstablishHosted(ctx context.Context, ui *setupSink, errW io.Writer, op
 func runSetupBackfill(ctx context.Context, phase *setupui.PhaseRun, ui *setupSink, in io.Reader, promptOut io.Writer, opts Options, setupOpts setupCommandOptions, steps setupSteps, storage repoStorage, repoDir string, report *setupReport, brainCmd string) setupPhase {
 	rend := ui.Renderer()
 	dash := rend.Dash()
-	resume := base.SetupBrainCommand(brainCmd) + " distill"
+	resume := base.SetupBrainCommand(brainCmd) + " setup --backfill"
 	counter := setupFactsCounter(rend, report.Facts)
 	phase.Step("counting distillable sessions")
 
@@ -1754,10 +1755,14 @@ func runSetupBackfill(ctx context.Context, phase *setupui.PhaseRun, ui *setupSin
 	// --yes in a paused brain reports the truth instead of claiming it spent.
 	if base.BackgroundPaused(opts.Env) {
 		return setupBackfillSkippedBecause(phase, "background work paused",
-			"not distilled: background work is paused "+dash+" run `"+base.SetupBrainCommand(brainCmd)+" start`, then re-run setup"+counter,
+			"not distilled: background work is paused "+dash+" run `"+base.SetupBrainCommand(brainCmd)+" start`, then run `"+resume+"`"+counter,
 			setupui.ConsentReasonPaused)
 	}
 	if report.Facts.Sessions > 0 && report.Facts.Pending() == 0 {
+		if report.Facts.Skipped > 0 {
+			detail := fmt.Sprintf("historical import finished (%d distilled, %d covered, %d unavailable)", report.Facts.Distilled, report.Facts.Covered, report.Facts.Skipped)
+			return setupBackfillSkippedBecause(phase, detail, detail, setupui.ConsentReasonAlreadyDistilled)
+		}
 		if report.Facts.Covered > 0 {
 			return setupBackfillSkippedBecause(phase, "all sessions covered by team memories",
 				fmt.Sprintf("already complete (%d/%d sessions distilled here, %d covered by team memories)",
@@ -1783,6 +1788,10 @@ func runSetupBackfill(ctx context.Context, phase *setupui.PhaseRun, ui *setupSin
 			line += "; log: " + previous.LogPath
 		}
 		return setupBackfillSkippedBecause(phase, detail, line, setupui.ConsentReasonAlreadyRunning)
+	}
+	if setupOpts.historyOffered && !setupOpts.backfill && !setupOpts.noBackfill && report.Facts.Pending() > 0 {
+		detail := "historical import already offered. Use " + resume + " to continue"
+		return setupBackfillSkippedBecause(phase, detail, detail, setupui.ConsentReasonDeclined)
 	}
 	agent := strings.TrimSpace(setupOpts.agent)
 	if agent == "" || agent == "auto" {
@@ -1870,7 +1879,7 @@ func runSetupBackfill(ctx context.Context, phase *setupui.PhaseRun, ui *setupSin
 	var details []string
 	if budget > 0 && state.Sessions > budget {
 		details = append(details, fmt.Sprintf(
-			"capped at %d of %d pending session(s) this pass (--backfill-budget); re-run `%s setup` for the next batch, or `--backfill-budget 0` to distill the whole corpus in one spend",
+			"capped at %d of %d pending session(s) this pass (--backfill-budget); re-run `%s setup --backfill` for the next batch, or add `--backfill-budget 0` to distill the whole corpus in one spend",
 			budget, state.Sessions, base.SetupBrainCommand(brainCmd)))
 	}
 	phase.OK(fmt.Sprintf("fact backfill started in the background: %d session(s), newest first, %s (pid %d)%s",
@@ -1959,11 +1968,7 @@ func setupBackfillOfLabel(queued, pending int) string {
 	return fmt.Sprintf(" (capped at %d of %d pending; --backfill-budget 0 for all)", queued, pending)
 }
 
-// setupResolvedBackfillBudget normalizes --backfill-budget into the number the
-// distill passes actually receive, so the detached backfill and the daemon it
-// installs are capped by the SAME value. Only an EXPLICIT 0 means unlimited; a
-// negative value is a typo, not a request to distill the whole corpus, and
-// silently reading it as one is the most expensive way to misread a flag.
+// Only explicit zero authorizes an unlimited historical import.
 func setupResolvedBackfillBudget(setupOpts setupCommandOptions) int {
 	if setupOpts.backfillBudget < 0 {
 		return setupDefaultBackfillBudget
@@ -1979,7 +1984,7 @@ func setupBackfillPlanFor(opts Options, setupOpts setupCommandOptions, agent, re
 	if err != nil {
 		return setupBackfillPlan{}
 	}
-	args := []string{"distill", repoDir, "--newest-first", "--agent", agent}
+	args := []string{"distill", repoDir, "--setup-history", "--newest-first", "--agent", agent}
 	if model := strings.TrimSpace(setupOpts.model); model != "" {
 		args = append(args, "--model", model)
 	}
@@ -2073,41 +2078,10 @@ func brainWatchDaemonPlanFor(goos string, opts Options, setupOpts setupCommandOp
 	return plan, nil
 }
 
-// brainWatchDaemonArgs are the argv of the ONE machine-wide watcher, and they
-// are deliberately CONSTANT: `workspace watch --distill`, with no positional
-// workspace and no tuning flags. Nothing about which repo ran `setup` reaches
-// the unit file.
-//
-// That is the whole point. The launchd label and systemd unit name derive from
-// the daemon NAME alone, so they are machine-wide — but the args used to be
-// per-repo (`workspace watch <ws> --interval ... --model ...`). Two repos that
-// asked for two different workspaces resolved to the SAME unit path and rendered
-// DIFFERENT bytes: the second `setup` overwrote the first repo's watcher, the
-// first repo was never watched again, and its `status` still said "running"
-// because the drift was computed and then dropped. Even two repos on the SAME
-// workspace clobbered each other's interval, model and effort.
-//
-// With a constant unit, everything that varies per workspace — interval,
-// distill cadence, agent, model, effort, session cap — lives in the machine-level
-// watch plan (setup_watchplan.go) that the running daemon re-reads on every
-// outer pass. A second repo's `setup` adds a row to that plan; the unit's bytes
-// do not change, so inspectDaemon sees no drift and the service is never
-// unloaded and reloaded under an in-flight refresh.
-//
-// --distill stays here rather than in the plan because it is not tuning: it is
-// the statement that this service is allowed to spend at all, and `setup` always
-// installs a watcher that is. How MUCH and how OFTEN it may spend are both in
-// the plan (--max-sessions, --distill-every) and both bind, per workspace.
-//
-// --budget is deliberately NOT passed. It counts gated agent runs for the life
-// of the PROCESS and never resets, and this daemon is a KeepAlive service that
-// is meant to run for months — so `--budget 1` did not mean "one run per window",
-// it meant one run EVER, machine-wide, across every repo in the workspace. The
-// durable, self-resetting guard is the pair watch.go documents: --distill-every
-// plus each repo's persisted cursor, which survives restarts and bounds spend
-// per repo per window without ever latching off.
+// The service refreshes local indexes only. Historical extraction is a
+// separate, explicitly authorized setup phase.
 func brainWatchDaemonArgs(setupCommandOptions) []string {
-	return []string{"workspace", "watch", "--distill"}
+	return []string{"workspace", "watch"}
 }
 
 func daemonEnv(env EntireEnv) map[string]string {
@@ -2317,7 +2291,7 @@ func resolveSetupSteps(cmd *cobra.Command, opts Options, setupOpts setupCommandO
 				if onConnected != nil {
 					onConnected()
 				}
-				outcome, err := hostedFactsSyncAndPull(ctx, errW, opts, repoDir, storage)
+				outcome, err := pullSetupFeed(ctx, errW, opts, repoDir, storage)
 				captured = outcome
 				return outcome.Attempted, outcome.PullSucceeded, err
 			}
@@ -2326,7 +2300,7 @@ func resolveSetupSteps(cmd *cobra.Command, opts Options, setupOpts setupCommandO
 		}
 	}
 	if steps.hostedSync == nil {
-		steps.hostedSync = hostedFactsSyncAndPull
+		steps.hostedSync = pullSetupFeed
 	}
 	return steps
 }
@@ -2834,11 +2808,11 @@ func describeDaemonState(state daemonState, brainCmd string) string {
 func refreshSetupPushHook(ctx context.Context, opts Options, repoDir, brainCmd string) []string {
 	state, path, err := refreshPushHook(ctx, opts, repoDir)
 	if err != nil {
-		return []string{"push hook not refreshed (uploads ride the daemon tick): " + setupui.FlattenText(err.Error())}
+		return []string{"push hook not refreshed (use memories sync for manual uploads): " + setupui.FlattenText(err.Error())}
 	}
 	switch state {
 	case pushHookSharedDir:
-		return []string{"push hook: core.hooksPath is shared across repos (" + path + "); not managed - uploads ride the daemon tick"}
+		return []string{"push hook: core.hooksPath is shared across repos (" + path + "); not managed - use memories sync for manual uploads"}
 	case pushHookAbsent:
 		return []string{"push hook not installed (run `" + base.SetupBrainCommand(brainCmd) + " connect` to upload memories on push)"}
 	case pushHookUnchanged:

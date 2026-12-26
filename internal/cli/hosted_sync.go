@@ -66,7 +66,7 @@ type hostedSyncOutcome struct {
 // deferred to the async pipeline.
 //
 // It is a NEVER-FAILS step: every gated or soft failure is one stderr line and
-// a nil return, because its callers (commit hints, distillation completion, connect)
+// a nil return, because its callers (push, manual sync, connect and setup)
 // must not fail on hosted outages. The error return exists for programming
 // errors only.
 //
@@ -92,6 +92,16 @@ type hostedSyncOutcome struct {
 // this same beat, so memories ride the push that delivers their commits
 // (COR-2435); every other anchor commit must already be remote-tracked.
 func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, pushedTips ...string) (hostedSyncOutcome, error) {
+	return syncHostedFeed(ctx, errW, opts, repoDir, storage, true, pushedTips)
+}
+
+// Setup needs team coverage before it selects historical inputs. It must
+// never publish a local memory just because setup was repeated.
+func pullSetupFeed(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, _ ...string) (hostedSyncOutcome, error) {
+	return syncHostedFeed(ctx, errW, opts, repoDir, storage, false, nil)
+}
+
+func syncHostedFeed(ctx context.Context, errW io.Writer, opts Options, repoDir string, storage repoStorage, publish bool, pushedTips []string) (hostedSyncOutcome, error) {
 	if base.BrainNoEgressMode() {
 		return hostedSyncOutcome{}, nil
 	}
@@ -126,22 +136,25 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 	}
 	srv := &factsync.HTTPServer{BaseURL: baseURL, Token: token, Version: opts.Version}
 
-	// Link before the push, but keep the pending count out of background and
-	// setup syncs: it can include teammates' memories this machine can never
-	// link, so only the interactive `memories sync` reports it.
-	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
-
-	containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
+	if publish {
+		prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
+	}
 	rebound := false
 	for {
-		counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+		var counts factsync.UpsertCounts
+		var skipped, held int
+		var pushErr error
+		if publish {
+			containment := newAnchorContainment(opts.Runner, repoDir, pushedTips)
+			counts, skipped, held, pushErr = pushHostedFacts(ctx, storage, srv, binding.RepoID, containment.publishable)
+		}
 		if skipped > 0 {
 			fmt.Fprintf(errW, "hosted sync: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
 		}
 		if held > 0 {
 			fmt.Fprintf(errW, "hosted sync: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
 		}
-		pushed := pushErr == nil
+		pushed := publish && pushErr == nil
 		if pushErr != nil {
 			// A push denial alone still degrades to pull-only: a read-only
 			// grant is a real state (push 403, pull 200 — the COR-2030 staging
@@ -193,8 +206,12 @@ func hostedFactsSyncAndPull(ctx context.Context, errW io.Writer, opts Options, r
 				fmt.Fprintf(errW, "hosted sync: clear expired no-access pause: %v\n", err)
 			}
 		}
-		fmt.Fprintf(errW, "hosted sync: pushed added=%d changed=%d unchanged=%d; feed facts=%d kept=%d\n",
-			counts.Added, counts.Changed, counts.Unchanged, total, kept)
+		if publish {
+			fmt.Fprintf(errW, "hosted sync: pushed added=%d changed=%d unchanged=%d; feed facts=%d kept=%d\n",
+				counts.Added, counts.Changed, counts.Unchanged, total, kept)
+		} else {
+			fmt.Fprintf(errW, "hosted sync: downloaded feed facts=%d kept=%d\n", total, kept)
+		}
 		return hostedSyncOutcome{
 			Attempted: true, PullSucceeded: true,
 			PushedAdded: counts.Added, PushedChanged: counts.Changed,

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/entireio/entire-brain/internal/cli/command/watch"
@@ -31,7 +30,7 @@ func (a *availabilityRunner) Run(ctx context.Context, dir, name string, args ...
 // "auto -> ollama" did not keep transcripts local -- it returned
 // "distill: --agent ollama requires --model" and nobody got distillation at
 // all. Installing ollama was enough to break distill, refresh,
-// watch --distill, remember without --path and recall --expand.
+// remember without --path and recall --expand.
 //
 // Auto therefore selects an agent that can actually run, and the concern
 // behind #328 -- sessions going to a cloud provider SILENTLY -- is covered by
@@ -70,23 +69,9 @@ func TestLocalModelIsPreferredOverACloudAgent(t *testing.T) {
 	}
 }
 
-// The watcher runs unattended on a timer, so a hardcoded cloud agent there
-// sends transcripts off the machine without the user ever choosing it. The
-// sentinel must be the one runDistill actually resolves: "auto", not "".
-func TestWatchDefaultsToDetectionNotAHardcodedCloudAgent(t *testing.T) {
+func TestWatchDefaultsToNoAgent(t *testing.T) {
 	t.Parallel()
-
-	got := watch.DefaultFlags().DistillAgent
-	if got == "codex" || got == "claude-code" {
-		t.Fatalf("the watcher hardcodes the cloud agent %q (#328)", got)
-	}
-	if got != "auto" {
-		t.Fatalf("watch distill agent is %q; only \"auto\" is resolved through defaultRefreshAgent, "+
-			"anything else is passed through as an agent name", got)
-	}
-	// Non-vacuity: prove "auto" is really the sentinel the distill path reads.
-	src := readSourceForTest(t, "distill_cmd.go")
-	if !strings.Contains(src, `distillOpts.agent == "auto"`) {
-		t.Fatal("distill no longer resolves the \"auto\" sentinel; the watcher default would pass through unresolved")
+	if got := watch.DefaultFlags().SeedAgent; got != "none" {
+		t.Fatalf("watch default agent=%q", got)
 	}
 }

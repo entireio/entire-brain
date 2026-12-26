@@ -137,7 +137,7 @@ func TestNotifyCommandDispatchesPushWorkDetached(t *testing.T) {
 	if _, err := execute(t, newMemoryNotifyCommand(opts), "--event", "checkpoint", "--session", "s1", "--branch", "feat-x"); err != nil {
 		t.Fatal(err)
 	}
-	if len(launches) != 1 || launches[0] != "feat-x" {
+	if len(launches) != 0 {
 		t.Fatalf("checkpoint launches=%v", launches)
 	}
 	launches = nil

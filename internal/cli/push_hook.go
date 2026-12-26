@@ -118,7 +118,7 @@ func installPushHook(ctx context.Context, opts Options, repoDir string) (pushHoo
 		// repository at once: a hook written there fires for repos that never
 		// connected, and a later uninstall on one repo would strip it for all
 		// of them. Managing per-repo state in a shared directory is wrong in
-		// both directions, so refuse; uploads ride the daemon tick instead.
+		// both directions, so refuse; use memories sync for manual uploads instead.
 		return pushHookSharedDir, hooksDir, nil
 	}
 	selfPath, err := os.Executable()

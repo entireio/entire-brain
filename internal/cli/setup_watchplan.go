@@ -28,14 +28,8 @@ import (
 // overwrote the other's watcher, and the first repo was never watched again
 // while its `status` still said "running".
 //
-// The fix is to make the unit workspace-independent. The rendered unit is now
-// byte-identical on every machine and for every repo — `workspace watch
-// --distill` with no positional argument — and everything that varies per
-// workspace (interval, distill cadence, agent, model, effort, session cap) moves
-// here, into a file the running daemon re-reads on every outer tick. A second
-// repo's `setup` therefore ADDS a row to a shared plan instead of rewriting a
-// shared unit, which is what setup.go's "not two daemons and two workspace
-// entries" invariant always claimed.
+// Each repository uses the same service command, `workspace watch`.
+// The service reads each workspace's settings on every outer pass.
 //
 // The plan also records the daemon NAME that is currently installed. That is
 // what makes `--daemon-name` a rename rather than a fork: the per-repo setup
@@ -208,18 +202,12 @@ func mergeSetupWatchPlanEntry(existing, incoming setupWatchPlanEntry) setupWatch
 	if strings.TrimSpace(merged.Effort) == "" {
 		merged.Effort = existing.Effort
 	}
-	// MaxSessions is deliberately NOT merged. It is always concrete
-	// (setupResolvedBackfillBudget never returns zero), and it carries the budget
-	// THIS run showed the user and paid the foreground backfill with. Falling
-	// back to a previous repo's cap would let the daemon keep spending against a
-	// number nobody was shown.
+	// Preserve the current setup budget for older binaries reading this plan.
 	return merged
 }
 
 // setupWatchPlanEntryFor turns this run's options into the row the daemon reads.
-// It carries the SAME budget setup reported and paid the foreground backfill
-// with — the cap a user was shown has to bind on the process that keeps
-// spending after setup exits.
+// Keep the legacy agent and budget fields for older binaries reading this file.
 func setupWatchPlanEntryFor(setupOpts setupCommandOptions, now time.Time) setupWatchPlanEntry {
 	entry := setupWatchPlanEntry{
 		Workspace:   setupOpts.workspace,
@@ -234,13 +222,7 @@ func setupWatchPlanEntryFor(setupOpts setupCommandOptions, now time.Time) setupW
 	if setupOpts.distillEvery > 0 {
 		entry.DistillEvery = setupOpts.distillEvery.String()
 	}
-	// setup resolves the agent ONCE, before this is called (setup.go, just above
-	// the daemon plan), so by here setupOpts.agent is a concrete name and the
-	// plan always carries it. The literal "auto" is still refused rather than
-	// written: writing it would hand the daemon back its own codex-first
-	// resolution under an env that has no CLAUDECODE in it, which is the thing
-	// the single resolution exists to prevent. Skipping instead lets
-	// mergeSetupWatchPlanEntry keep whatever concrete agent was recorded before.
+	// Keep concrete values for older versions. New watchers ignore the agent.
 	if agent := strings.TrimSpace(setupOpts.agent); agent != "" && agent != "auto" {
 		entry.Agent = agent
 	}
@@ -258,20 +240,12 @@ func applyWatchPlanEntry(base watch.Flags, entry setupWatchPlanEntry) watch.Flag
 	if d, err := time.ParseDuration(strings.TrimSpace(entry.DistillEvery)); err == nil && d > 0 {
 		w.DistillEvery = d
 	}
-	if agent := strings.TrimSpace(entry.Agent); agent != "" {
-		w.DistillAgent = agent
-		if agent == "none" {
-			w.Distill = false
-		}
-	}
+	// Old plans include Agent and MaxSessions. Neither enables extraction.
 	if model := strings.TrimSpace(entry.Model); model != "" {
 		w.Model = model
 	}
 	if effort := strings.TrimSpace(entry.Effort); effort != "" {
 		w.Effort = effort
-	}
-	if entry.MaxSessions > 0 {
-		w.DistillMaxSessions = entry.MaxSessions
 	}
 	return w
 }

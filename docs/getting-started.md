@@ -263,21 +263,14 @@ One command, three phases:
 | phase | blocking? | spends tokens? | installed by default? |
 | --- | --- | --- | --- |
 | 1. **instant core** — sessions, semantic index, seed, docs, history, entities | yes, seconds | **no**, deterministic | — |
-| 2. **fact backfill** — distill past sessions into durable facts, newest first, detached | no | **yes** | yes, unless `--no-backfill` |
-| 3. **watcher daemon** — one machine-wide launchd agent / systemd user unit | no | **yes**, per window | **yes, with no prompt**, unless `--no-daemon` |
+| 2. **historical import** — newest export of each past session | no, detached | yes | only with consent |
+| 3. **watcher** — one shared local service | no | no | yes, unless you use `--no-daemon` |
 
-Three things are worth being explicit about before you run it:
-
-- **Phase 2 spends tokens.** It distills your past sessions with an agent CLI,
-  capped at 25 sessions per pass (`--backfill-budget`). `--no-backfill` skips it.
-- **Phase 3 installs a persistent background service, by default, without
-  asking.** launchd with `RunAtLoad`/`KeepAlive` on macOS, a systemd user unit
-  with `Restart=always` on Linux. It survives logout and reboot, and its gated
-  distill step calls an agent, so it is a recurring spend. `--no-daemon` skips
-  it; `entire brain setup --uninstall-daemon` removes one you already have.
-
-  You are told before it happens rather than after. A run that will register a
-  watcher opens with the pre-flight line, ahead of any work:
+- Setup offers one historical import. Use `--no-backfill` to skip it.
+  The default budget is 25 sessions per pass.
+  Use `entire brain setup --backfill` to continue the original selection.
+- The watcher updates local indexes without distilling sessions.
+  Setup shows the service details before installation.
 
   ```
   setup: background watcher: this run will install io.entire.brain-watch.<id> at
@@ -305,11 +298,7 @@ workspace, writes state, or installs anything.
 
 It does **not** require, and will not do for you:
 
-- **`entire enable` in the repository.** Hook registration belongs to the Entire
-  CLI's repository enablement, which owns the whole lifecycle hook set;
-  duplicating it in `setup` would leave two hooks racing to distill the same
-  session. `setup` reports the session-end hook as an advisory line, never a
-  failure.
+- **`entire enable` in the repository.** Use this command to enable session capture.
 - **Captured Entire sessions.** A repository Entire has never captured a
   session in still builds, and the `sessions` component is green: the export
   returns an empty inventory, which is a true answer. You get a brain from
@@ -497,15 +486,8 @@ installed and keeping this repository fresh; the commands below are the manual
 equivalents, for a brain built with `refresh` or a repository set up with
 `--no-daemon`.
 
-The default watcher performs deterministic refreshes only. Token-spending work,
-such as fact distillation or seed synthesis, is opt-in and separately gated.
-
-To keep the durable-facts layer fresh as new sessions land, enable distillation
-explicitly:
-
-```sh
-entire brain watch --distill --distill-every 24h --model gpt-5.4-mini --effort low --budget 1
-```
+Use `entire brain watch` for local refresh. During work, save new lessons with `entire brain remember`.
+Save them before you push or give your final answer. The watcher does not distill sessions.
 
 If you also want generated seed summaries, run refresh with an agent instead of
 the deterministic seed path:
@@ -611,22 +593,9 @@ reads the host's `PreToolUse` event from stdin and replies with the
 to the agent's context (plain lines are discarded). Pass
 `setup --no-agent-hooks` to decline it; the decline is remembered on re-runs.
 
-The remaining hooks — `post-failure`, `session-end` — are still harness-wired by
-hand, and have no effect until something calls them. None of them are intended
-as human-facing commands, although they can be hand-tested when debugging
-harness wiring. They are designed to surface a small, high-confidence fact
-exactly when it matters:
-
-- before editing a file, facts anchored to that file
-- after a failed command, gotchas and known dead ends that match the failure
-- after a session ends, optional one-session refresh and distillation
-
-The contract is intentionally quiet: if there is no relevant fact, no local
-brain, or an environment problem, the hook exits successfully with no output on
-stdout. Diagnostic one-liners may still go to stderr. That keeps hooks from
-breaking the agent workflow or flooding the transcript. Session-end distillation
-is still an explicit token-spending path: it skips when no agent is available
-and must respect no-egress/local-only policy.
+The optional `post-failure` hook can provide facts about a failed command.
+The legacy Brain `session-end` hook does nothing.
+Neither session capture nor a checkpoint starts distillation.
 
 ## Usage Scenarios
 
@@ -817,8 +786,7 @@ entire brain workspace watch platform --once
 Durable facts are short, provenance-anchored statements about decisions,
 constraints, preferences, pitfalls, and standing rules. Humans can write them
 directly when they know the rule. Agents can distill candidate facts from
-captured sessions when explicitly asked or when a session-end integration is
-configured to do so.
+captured sessions during the initial import or on explicit request.
 
 ```sh
 entire brain remember "Prefer table-driven tests for parser edge cases" --path preferences.testing.style
@@ -954,10 +922,10 @@ model or by fetching over the network:
   Global memories and the complete Brain directory are not uploaded by this command.
   A connected repository supplies the default target. An unconnected repository
   requires `--memories-backend=http` and explicit `--repo-id`/`--api-url`/`--token`.
-- Connected repositories also sync automatically after distillation and commit
-  or push notifications, and through background maintenance. A manual sync command
-  is not required after connection. `entire brain disconnect` disables automatic
-  hosted sync for the repository.
+- For connected repositories, the Git pre-push hook starts an upload of eligible memories.
+  Setup downloads team memories without publishing local changes.
+  A memory saved after a push waits for the next push or a manual sync.
+  Use `entire brain disconnect` to disable automatic hosted sync.
 
 Set `ENTIRE_BRAIN_NO_EGRESS=1` to block Brain-controlled network operations.
 Selecting `--agent none` or a local model does not disable hosted memory sync.

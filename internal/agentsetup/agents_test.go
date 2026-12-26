@@ -3295,3 +3295,27 @@ func TestInitAgentsRefusesHardLinkWhoseCountASymlinkAliasInflates(t *testing.T) 
 		t.Fatalf(".git/config was written through a hard link:\n%s", after)
 	}
 }
+
+func TestInlineRememberBeforePush(t *testing.T) {
+	for _, brain := range []bool{true, false} {
+		root := t.TempDir()
+		render := func() (string, error) {
+			return renderActivation(map[string]bool{"graph": true, "brain": brain}, ModeNormal), nil
+		}
+		for i := 0; i < 2; i++ {
+			if err := Install(root, render, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			body, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := strings.Count(string(body), "entire brain remember")
+			if brain && (n != 1 || !strings.Contains(string(body), "before you push")) || !brain && n != 0 {
+				t.Fatalf("%s brain=%t: %s", name, brain, body)
+			}
+		}
+	}
+}

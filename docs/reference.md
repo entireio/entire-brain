@@ -257,29 +257,15 @@ entire brain setup --uninstall-daemon          # stop and remove the watcher
 | phase | blocking? | spends tokens? | installed by default? |
 |---|---|---|---|
 | 1. **instant core** — sessions, semantic index, seed, docs, history, entities | yes, seconds | **no**, deterministic | — |
-| 2. **fact backfill** — distill past sessions into durable facts, newest first | no, detached | **yes** | yes, unless `--no-backfill` |
-| 3. **watcher daemon** — a launchd agent / systemd user unit that keeps every set-up repo fresh | no | **yes**, per window | **yes, with no prompt**, unless `--no-daemon` |
+| 2. **historical import** — newest export of each past session | no, detached | yes | only with consent |
+| 3. **watcher** — one shared service for local refresh | no | no | yes, unless you use `--no-daemon` |
 
-Read the three rows as three separate consents, because `setup` asks for none of
-them:
-
-- **The instant core is free and deterministic.** No hosted-model call, no
-  token. When it returns — seconds on a small repo, about a minute on a large
-  one — the brain is queryable.
-- **The backfill SPENDS TOKENS.** It distills your past sessions with an agent
-  CLI, detached, newest first, capped at **25 sessions per pass**
-  (`--backfill-budget`; `--backfill-budget 0` explicitly means the whole corpus
-  in one spend). `--no-backfill` skips it entirely. It is also skipped on its
-  own when no agent CLI is available.
-- **The watcher is installed as a persistent background service, by default,
-  without asking.** On macOS that is a launchd agent with `RunAtLoad` and
-  `KeepAlive` registered through `launchctl bootstrap`; on Linux a systemd user unit
-  with `Restart=always`, enabled with `systemctl --user enable --now`. It
-  survives logout and reboot, and its gated distill step calls an agent, so it
-  is a **recurring** spend, not a one-off. There is no confirmation prompt
-  anywhere in `setup`. What there is, is a pre-flight line — the FIRST thing a
-  run that will register a watcher prints, before any work, naming the label,
-  the unit path, and both ways out:
+- The initial build makes the local indexes available without a model call.
+- The first complete inventory defines the historical sessions for this local repository.
+  An empty inventory finishes the import. A failed inventory does not.
+  Setup checks local results and downloaded team memories before it asks for consent.
+- The watcher uses launchd on macOS and a systemd user unit on Linux.
+  Before installation, setup shows the service name, location, and removal command.
 
   ```
   setup: background watcher: this run will install io.entire.brain-watch.<id> at
@@ -294,23 +280,22 @@ them:
   `entire brain setup --uninstall-daemon` to stop and remove one you already
   have.
 
-**So a default `setup` spends money, and then keeps spending.** It is not a
-one-off build: it installs a background service whose gated step calls an agent.
-Four gates bound it, and none of them is a quota you have to remember:
+### Importing past sessions
 
-- `--backfill-budget` caps the background pass. It defaults to **25 sessions**,
-  newest first — the newest sessions carry the facts you actually want. Setup
-  prints what the cap did.
-- `--distill-every` (default 24h) plus each repo's persisted watch cursor allow
-  **one** gated agent run per repo per window, and survive restarts. That bounds
-  how *often* the daemon spends; `--backfill-budget` bounds how *much* each
-  spend costs — setup installs the watcher with the same per-pass session cap it
-  gave the backfill, so a window can never quietly distill the whole remaining
-  corpus.
-- The distill cache reuses unchanged sessions unless forced, across every entry
-  point.
-- `--model` / `--effort` keep each call cheap; the daemon uses whatever the
-  setup for *that workspace* was given.
+The import starts with the newest sessions. The default budget is 25 sessions per authorized pass.
+Use `--backfill-budget 0` for all remaining historical sessions in one pass.
+Use `--no-backfill` to decline. After a decline, interruption, or budget stop, run `entire brain setup --backfill` to continue.
+An ordinary setup leaves the import alone. An upgrade also requires explicit consent to start an import.
+
+Setup selects one export per session ID. Older exports can contain details absent from the selected export.
+The search index still includes those exports. If a selected checkpoint disappears, the import skips that session.
+For an export without a checkpoint ID, the transcript must still match its original fingerprint.
+Use `entire brain status` to check pending and unavailable sessions.
+
+During new work, save verified lessons with `entire brain remember` before pushing or replying.
+The Git pre-push hook starts an upload for connected repositories.
+A memory saved later waits for the next push or an explicit `entire brain memories sync`.
+The manual `entire brain distill` command can also process newer sessions. Preview its inputs with `--dry-run`.
 
 **`setup` exits 0 whenever the brain is queryable** — that is, whenever at least
 one instant-phase component built. A component that fails is reported as one
@@ -343,11 +328,8 @@ is a git repository**. Everything else it either handles or degrades around.
 
 **Not required — `setup` does not need these and will not do them for you:**
 
-- **`entire enable` in the repository.** `setup` deliberately does *not* wire
-  the session-end hook: hook registration belongs to the Entire CLI's repository
-  enablement, which owns the whole lifecycle hook set, and duplicating it here
-  would leave two hooks racing to distill the same session. `setup` **reports**
-  the hook as one advisory line and carries on — it is never a failure.
+- **`entire enable` in the repository.** Use this command to enable session capture.
+  Capturing a session does not start distillation.
 - **Captured Entire sessions.** With none (a repository Entire has never been
   enabled in), the export returns an empty inventory and the `sessions`
   component is green — an empty answer is a true one. You get a brain from code,
@@ -421,22 +403,9 @@ mismatch that still appears means the snapshot really does name another
 repository — in practice one cached by the provider before this repo's origin
 changed — and the hint says to rebuild the index.
 
-Re-running `setup` is safe and non-duplicating: it finds the existing workspace
-membership and daemon instead of creating second ones, resumes a backfill that
-is still running rather than starting a rival pass, and keeps the
-`--interval`/`--distill-every`/`--model`/`--effort` a previous run was given
-unless you pass the flag again. One machine gets exactly one watcher, shared by
-every repo you set up.
-
-That last sentence is enforced rather than hoped for. The installed unit is
-byte-identical for every repo and every workspace — it runs `workspace watch
---distill` and nothing else — and everything that varies per workspace lives in
-a machine-level watch plan (`<state>/watch-plan.json`) that the running watcher
-re-reads on every pass. So setting up a second repo, even into a different
-workspace with a different interval and model, adds a row to that plan; it does
-not rewrite the unit, does not restart the running service, and cannot leave the
-first repo unwatched. `entire brain status` names the workspaces the watcher
-covers, so you can see you are still in there.
+Repeat setup preserves the workspace registration and any running import.
+The shared service runs `workspace watch`. It reads `<state>/watch-plan.json` on each pass.
+Use `entire brain status` to see which workspaces it monitors.
 
 ### 3b. The manual path: `entire brain refresh`
 
@@ -689,17 +658,14 @@ entire brain setup                         # safe to re-run; resumes, never dupl
 | 1. `install.sh` | no | no |
 | 2. `entire enable` | no | no — git hooks and agent settings in the repo only |
 | 3. the commit | no | no |
-| 4. `entire brain setup` | **yes**, phase 2 backfill unless `--no-backfill` | **yes**, unless `--no-daemon` |
-| 5. the session-end hook | **yes**, once per session, once `entire enable` has wired it | no |
+| 4. `entire brain setup` | historical import only, with consent | yes, unless you use `--no-daemon` |
+| 5. session capture | no | no |
 | 6. `overview` / `brief` | no | no |
-| 7. the watcher | **yes**, one gated run per `--distill-every` window | already installed by step 4 |
+| 7. the watcher | no | already installed by step 4 |
 
-Two of those spends are recurring and neither prompts: the watcher installed in
-step 4, and the session-end hook wired in step 2, which distills each session as
-it ends. `entire brain stop` pauses both machine-wide, along with new `setup`
-backfills, until `entire brain start`; passes already running finish first. To
-remove them instead, `entire brain setup --uninstall-daemon` removes the first
-and `entire disable` in the repository removes the second.
+Use `entire brain stop` to pause background work. An active import can finish.
+Use `entire brain start` to resume background work.
+Use `entire brain setup --uninstall-daemon` to remove the watcher.
 
 Cloning a repository you don't have locally yet? `entire brain add <repo-url>`
 clones it, fetches its Entire checkpoint history, and runs this same build in
@@ -775,21 +741,8 @@ use a local loopback agent such as Ollama. It is incremental and cached:
 unchanged sessions are skipped. Extracted facts enter the repository-level
 memory store. There is no memory proposal or review queue.
 
-For active repos, keep the brain current with the watcher — deterministic
-refreshes are free; token-spending work is opt-in and separately gated:
-
-```sh
-entire brain watch                                                                    # deterministic refresh only (NO tokens)
-entire brain watch --distill --distill-every 24h --model gpt-5.4-mini --effort low
-```
-
-`--distill-every` plus the persisted watch cursor are the durable spend guard:
-one gated agent run per repo per window, across restarts. `--max-sessions` caps
-how many not-yet-distilled sessions ONE gated pass processes (0 = no cap), so
-the frequency guard and the volume guard are separate knobs. `--budget` is a
-different, weaker thing — it counts gated runs for the life of the **process**
-and never resets, so on a long-lived daemon `--budget 1` means one run *ever*,
-not one per window. Use it only for a bounded foreground run.
+Run `entire brain watch` for local refresh. The watcher accepts the deprecated `--distill` flag for old service files and ignores it.
+The interval and process budget for optional seed synthesis still apply.
 
 The watcher keeps memory fresh in two tiers, like a brain: on every tick it
 runs the cheap **short-term** path (`entire brain refresh delta`; incremental
@@ -1132,7 +1085,7 @@ entire brain inspect changes --json                      # diff-hunk-scoped symb
 `entities` answers "which checkpoints and sessions changed this function" from a
 persisted, git-native index instead of re-reading history. The index is built
 once per repository and then kept current by the deterministic (token-free)
-refresh that the watch loop and the `session-end` hook already run.
+refresh that the watch loop runs.
 
 Each indexed commit stores its semantic delta document (`schema_version` `1.0`,
 produced by `entire graph diff`) as a git-meta record on the commit, plus a

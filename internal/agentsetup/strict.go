@@ -168,10 +168,7 @@ Cite the retrieved evidence for historical claims. Distinguish recorded rational
 from inference. An empty result means no evidence was found; it does not establish
 that a decision or previous attempt never existed.
 
-Durable memories are Brain's episodic record. When you establish something durable
-that the code does not already state - a decision and its rationale, an
-invariant, a gotcha that cost you time - RECORD it before finishing:
-
+` + rememberGuidance + `
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
 Categories are architecture, constraints, preferences, project and workflow.

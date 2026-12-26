@@ -50,6 +50,7 @@ type factsBackfillStatus struct {
 	// store — so no run needs to spend on them. json:"-": the status JSON is a
 	// published contract; this feeds the text renderer only.
 	Covered   int       `json:"-"`
+	Skipped   int       `json:"-"`
 	Running   bool      `json:"running"`
 	PID       int       `json:"pid,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
@@ -58,7 +59,7 @@ type factsBackfillStatus struct {
 }
 
 func (f factsBackfillStatus) Pending() int {
-	if pending := f.Sessions - f.Distilled - f.Covered; pending > 0 {
+	if pending := f.Sessions - f.Distilled - f.Covered - f.Skipped; pending > 0 {
 		return pending
 	}
 	return 0
@@ -124,21 +125,11 @@ func factsBackfillStatusForBrain(brainDir string, covered map[string]bool) facts
 	}
 	sessions := manifest.Sources.Sessions.Sessions
 	cache := loadDistillCache(brainDir)
-	for _, session := range sessions {
+	for _, session := range latestHistoryRows(sessions) {
 		status.Sessions++
-		branch := resolveDistillBranch(manifest, session)
-		if _, ok := cachedDistillSessionFingerprint(cache, branch, session.SessionID); ok {
+		if historyCached(cache, manifest, session) {
 			status.Distilled++
 			continue
-		}
-		// A pre-upgrade entry still means the session was distilled; matching
-		// its legacy fingerprint would need the transcript, so presence of the
-		// legacy key is enough for a progress counter.
-		if cache.Sessions != nil {
-			if _, ok := cache.Sessions[session.SessionID]; ok {
-				status.Distilled++
-				continue
-			}
 		}
 		if covered[coveredSessionKey(session.SessionID, session.LatestCheckpoint)] {
 			status.Covered++
@@ -166,12 +157,14 @@ func readSetupBackfillState(stateDir string) (setupBackfillState, bool) {
 // or a report built without a command runner); the daemon then reports
 // installed-or-not without a liveness probe.
 func buildBrainOnboardingStatus(ctx context.Context, opts Options, storage repoStorage, manifest *exportManifest, setupOpts setupCommandOptions) brainStatusOnboarding {
-	feedDir, _ := hostedFeedDirForKey(opts.Env, storage.Key)
-	onboarding := brainStatusOnboarding{
-		Facts:          factsBackfillStatusForBrain(storage.BrainDir, coveredSessionIDs(storage.BrainDir, feedDir)),
-		HostCLIMissing: !hostCLIOnPath(),
-	}
+	onboarding := brainStatusOnboarding{HostCLIMissing: !hostCLIOnPath()}
 	stateDir := filepath.Dir(storage.HeadPath)
+	if history, err := readHistoryImport(historyImportPath(storage)); err == nil {
+		onboarding.Facts = history.status()
+	} else {
+		feedDir, _ := hostedFeedDirForKey(opts.Env, storage.Key)
+		onboarding.Facts = factsBackfillStatusForBrain(storage.BrainDir, coveredSessionIDs(storage.BrainDir, feedDir))
+	}
 	if state, ok := readSetupBackfillState(stateDir); ok {
 		onboarding.Facts.PID = state.PID
 		onboarding.Facts.StartedAt = state.StartedAt
@@ -419,7 +412,10 @@ func renderBrainOnboardingStatus(out io.Writer, onboarding *brainStatusOnboardin
 	case onboarding.Facts.Sessions == 0:
 		line += " (no captured sessions yet)"
 	case onboarding.Facts.Pending() > 0:
-		line += fmt.Sprintf(" (%d pending)", onboarding.Facts.Pending())
+		line += fmt.Sprintf(" (%d pending, resume with %s setup --backfill)", onboarding.Facts.Pending(), brainCmd)
+	}
+	if onboarding.Facts.Skipped > 0 {
+		line += fmt.Sprintf(" (%d historical versions unavailable)", onboarding.Facts.Skipped)
 	}
 	fmt.Fprintln(out, line)
 	fmt.Fprintf(out, "  daemon: %s", describeDaemonState(onboarding.Daemon, brainCmd))

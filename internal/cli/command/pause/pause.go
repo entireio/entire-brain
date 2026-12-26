@@ -17,8 +17,8 @@ func NewStop(opts base.Options) *cobra.Command {
 			"workers exit without working, and `setup` skips its backfill.\n" +
 			"A pass already running, such as a\n" +
 			"`setup` backfill (capped at --backfill-budget sessions), finishes first.\n\n" +
-			"Nothing is lost: captured sessions stay canonical and are picked up by the\n" +
-			"watcher, the next hook, or a re-run `setup` once `start` lifts the pause.",
+			"After `start`, the watcher resumes local refresh.\n" +
+			"Use `setup --backfill` to resume the historical import.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := base.SetBackgroundPaused(opts.Env, true); err != nil {

@@ -31,15 +31,13 @@ func TestWatchShouldSpend(t *testing.T) {
 		spent   int
 		wantRun bool
 	}{
-		{"all disabled", Flags{Distill: false, SeedAgent: "none", DistillEvery: time.Hour}, Cursor{}, 0, false},
-		{"distill first run", Flags{Distill: true, SeedAgent: "none", DistillEvery: time.Hour}, Cursor{}, 0, true},
-		// --seed-agent alone is gated identically to --distill (the invariant the fix protects).
-		{"seed-agent enabled, first run", Flags{Distill: false, SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{}, 0, true},
-		{"seed-agent enabled, interval not elapsed", Flags{Distill: false, SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: now.Add(-30 * time.Minute)}, 0, false},
-		{"interval not elapsed", Flags{Distill: true, DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: now.Add(-30 * time.Minute)}, 0, false},
-		{"interval elapsed", Flags{Distill: true, DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: hourAgo}, 0, true},
+		{"all disabled", Flags{SeedAgent: "none", DistillEvery: time.Hour}, Cursor{}, 0, false},
+		{"seed-agent enabled, first run", Flags{SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{}, 0, true},
+		{"seed-agent enabled, interval not elapsed", Flags{SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: now.Add(-30 * time.Minute)}, 0, false},
+		{"interval not elapsed", Flags{SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: now.Add(-30 * time.Minute)}, 0, false},
+		{"interval elapsed", Flags{SeedAgent: "codex", DistillEvery: time.Hour}, Cursor{LastAgentSpendAt: hourAgo}, 0, true},
 		{"budget reached (seed)", Flags{SeedAgent: "codex", DistillEvery: 0, Budget: 1}, Cursor{}, 1, false},
-		{"budget not reached", Flags{Distill: true, DistillEvery: 0, Budget: 2}, Cursor{}, 1, true},
+		{"budget not reached", Flags{SeedAgent: "codex", DistillEvery: 0, Budget: 2}, Cursor{}, 1, true},
 	}
 	for _, tc := range cases {
 		if got, _ := watchShouldSpend(tc.w, tc.cursor, tc.spent, now); got != tc.wantRun {
@@ -48,15 +46,14 @@ func TestWatchShouldSpend(t *testing.T) {
 	}
 }
 
-// fakeWatchSteps records calls so the loop's behaviour can be asserted without a real refresh/seed/distill.
-func fakeWatchSteps(fp string, refreshed, seeded, distilled *int) Steps {
+// fakeWatchSteps records calls so the loop's behaviour can be asserted without a real refresh or seed operation.
+func fakeWatchSteps(fp string, refreshed, seeded *int) Steps {
 	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
 	return Steps{
 		Now:         func() time.Time { return now },
 		Fingerprint: func(context.Context) string { return fp },
 		Refresh:     func(context.Context) error { *refreshed++; return nil },
 		Seed:        func(context.Context) error { *seeded++; return nil },
-		Distill:     func(context.Context) error { *distilled++; return nil },
 	}
 }
 
@@ -75,16 +72,16 @@ func readWatchCursor(t *testing.T, path string) Cursor {
 
 func TestWatchLoopOnceRefreshesNoDistillByDefault(t *testing.T) {
 	cursor := filepath.Join(t.TempDir(), "watch.json")
-	var refreshed, seeded, distilled int
-	w := Flags{Once: true, Distill: false, SeedAgent: "none"} // default: no agent work
-	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck1:head1", &refreshed, &seeded, &distilled) }); err != nil {
+	var refreshed, seeded int
+	w := Flags{Once: true, SeedAgent: "none"} // default: no agent work
+	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck1:head1", &refreshed, &seeded) }); err != nil {
 		t.Fatalf("watchLoop: %v", err)
 	}
 	if refreshed != 1 {
 		t.Fatalf("deterministic refresh should run once, got %d", refreshed)
 	}
-	if distilled != 0 || seeded != 0 {
-		t.Fatalf("DEFAULT must spend ZERO agent tokens (no distill, no seed), got distill=%d seed=%d", distilled, seeded)
+	if seeded != 0 {
+		t.Fatalf("DEFAULT must spend ZERO agent tokens (no distill, no seed), got seed=%d", seeded)
 	}
 	got := readWatchCursor(t, cursor)
 	if got.LastFingerprint != "ck1:head1" || got.LastRefreshAt.IsZero() {
@@ -98,13 +95,13 @@ func TestWatchLoopNoChangeIsNoop(t *testing.T) {
 	if err := SaveCursor(cursor, Cursor{LastFingerprint: "ck1:head1", LastRefreshAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	var refreshed, seeded, distilled int
-	w := Flags{Once: true, Distill: true, DistillEvery: 0}
-	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck1:head1", &refreshed, &seeded, &distilled) }); err != nil {
+	var refreshed, seeded int
+	w := Flags{Once: true, SeedAgent: "codex", DistillEvery: 0}
+	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck1:head1", &refreshed, &seeded) }); err != nil {
 		t.Fatalf("watchLoop: %v", err)
 	}
-	if refreshed != 0 || distilled != 0 || seeded != 0 {
-		t.Fatalf("unchanged fingerprint must be a no-op, got refresh=%d distill=%d seed=%d", refreshed, distilled, seeded)
+	if refreshed != 0 || seeded != 0 {
+		t.Fatalf("unchanged fingerprint must be a no-op, got refresh=%d seed=%d", refreshed, seeded)
 	}
 }
 
@@ -145,31 +142,13 @@ func TestWatchTickQueuesDeltaWorkWhenFingerprintIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestWatchLoopDistillWhenEnabledAndElapsed(t *testing.T) {
-	cursor := filepath.Join(t.TempDir(), "watch.json")
-	var refreshed, seeded, distilled int
-	w := Flags{Once: true, Distill: true, SeedAgent: "none", DistillEvery: 0} // elapsed always true
-	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck2:head2", &refreshed, &seeded, &distilled) }); err != nil {
-		t.Fatalf("watchLoop: %v", err)
-	}
-	if refreshed != 1 || distilled != 1 {
-		t.Fatalf("expected one refresh + one distill, got refresh=%d distill=%d", refreshed, distilled)
-	}
-	if seeded != 0 {
-		t.Fatalf("seed should not run when --seed-agent is none, got %d", seeded)
-	}
-	if got := readWatchCursor(t, cursor); got.LastAgentSpendAt.IsZero() {
-		t.Fatalf("agent-spend timestamp must advance so a restart does not re-spend: %+v", got)
-	}
-}
-
 func TestRunWatchRejectsInvalidJobsBeforeWork(t *testing.T) {
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	err := runWatch(context.Background(), cmd, Config{}, Flags{
-		Once:        true,
-		Distill:     true,
+		Once: true,
+
 		DistillJobs: 0,
 		SeedAgent:   "none",
 	}, t.TempDir())
@@ -185,15 +164,14 @@ func TestWatchTickConcurrentAgentSpendReservedOnce(t *testing.T) {
 	cursorPath := filepath.Join(t.TempDir(), "watch.json")
 	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
 	var refreshed atomic.Int32
-	var distilled atomic.Int32
+	var seeded atomic.Int32
 	steps := Steps{
 		Now:         func() time.Time { return now },
 		Fingerprint: func(context.Context) string { return "ck:orig:head" },
 		Refresh:     func(context.Context) error { refreshed.Add(1); return nil },
-		Seed:        func(context.Context) error { return nil },
-		Distill:     func(context.Context) error { distilled.Add(1); return nil },
+		Seed:        func(context.Context) error { seeded.Add(1); return nil },
 	}
-	w := Flags{Distill: true, SeedAgent: "none", DistillEvery: time.Hour}
+	w := Flags{SeedAgent: "codex", DistillEvery: time.Hour}
 	const workers = 16
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -209,7 +187,7 @@ func TestWatchTickConcurrentAgentSpendReservedOnce(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	if got := distilled.Load(); got != 1 {
+	if got := seeded.Load(); got != 1 {
 		t.Fatalf("concurrent ticks reserved %d agent spends, want 1", got)
 	}
 	if got := readWatchCursor(t, cursorPath); got.LastAgentSpendAt.IsZero() || got.LastFingerprint != "ck:orig:head" {
@@ -220,17 +198,17 @@ func TestWatchTickConcurrentAgentSpendReservedOnce(t *testing.T) {
 	}
 }
 
-func TestWatchSeedAgentIsGatedLikeDistill(t *testing.T) {
+func TestWatchSeedAgentRespectsIntervalAndBudget(t *testing.T) {
 	cursor := filepath.Join(t.TempDir(), "watch.json")
 	// --seed-agent set, --distill OFF. Seed synthesis must be GATED (interval/budget/cursor), not run on
 	// every change — the invariant the review caught.
-	var refreshed, seeded, distilled int
-	w := Flags{Once: true, Distill: false, SeedAgent: "codex", DistillEvery: 0}
-	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck:orig:head", &refreshed, &seeded, &distilled) }); err != nil {
+	var refreshed, seeded int
+	w := Flags{Once: true, SeedAgent: "codex", DistillEvery: 0}
+	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck:orig:head", &refreshed, &seeded) }); err != nil {
 		t.Fatalf("watchLoop: %v", err)
 	}
-	if refreshed != 1 || seeded != 1 || distilled != 0 {
-		t.Fatalf("expected free refresh + one gated seed + no distill, got refresh=%d seed=%d distill=%d", refreshed, seeded, distilled)
+	if refreshed != 1 || seeded != 1 {
+		t.Fatalf("expected free refresh + one gated seed + no distill, got refresh=%d seed=%d", refreshed, seeded)
 	}
 	// The spend cursor advanced, so a second tick with the SAME fingerprint does NOT re-seed.
 	got := readWatchCursor(t, cursor)
@@ -238,8 +216,8 @@ func TestWatchSeedAgentIsGatedLikeDistill(t *testing.T) {
 		t.Fatalf("seed spend must advance LastAgentSpendAt: %+v", got)
 	}
 	// Second pass, unchanged fingerprint -> no-op (proves seed isn't per-change).
-	refreshed, seeded, distilled = 0, 0, 0
-	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck:orig:head", &refreshed, &seeded, &distilled) }); err != nil {
+	refreshed, seeded = 0, 0
+	if err := watchLoop(context.Background(), &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursor, func(io.Writer) Steps { return fakeWatchSteps("ck:orig:head", &refreshed, &seeded) }); err != nil {
 		t.Fatalf("watchLoop 2: %v", err)
 	}
 	if refreshed != 0 || seeded != 0 {
@@ -250,22 +228,21 @@ func TestWatchSeedAgentIsGatedLikeDistill(t *testing.T) {
 func TestWatchTickSkipsAgentWorkWhenRefreshFails(t *testing.T) {
 	cursorPath := filepath.Join(t.TempDir(), "watch.json")
 	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
-	var refreshed, seeded, distilled int
+	var refreshed, seeded int
 	steps := Steps{
 		Now:         func() time.Time { return now },
 		Fingerprint: func(context.Context) string { return "ck:orig:head" },
 		Refresh:     func(context.Context) error { refreshed++; return errors.New("export failed") },
 		Seed:        func(context.Context) error { seeded++; return nil },
-		Distill:     func(context.Context) error { distilled++; return nil },
 	}
-	w := Flags{Distill: true, SeedAgent: "codex", DistillEvery: 0} // both WOULD fire if reached
+	w := Flags{SeedAgent: "codex", DistillEvery: 0} // both WOULD fire if reached
 	calls := 0
 	Tick(context.Background(), &bytes.Buffer{}, w, cursorPath, steps, &calls)
 	if refreshed != 1 {
 		t.Fatalf("refresh should be attempted once, got %d", refreshed)
 	}
-	if distilled != 0 || seeded != 0 {
-		t.Fatalf("NO agent work after a failed refresh (no token spend on an unrefreshed brain), got distill=%d seed=%d", distilled, seeded)
+	if seeded != 0 {
+		t.Fatalf("NO agent work after a failed refresh (no token spend on an unrefreshed brain), got seed=%d", seeded)
 	}
 	if calls != 0 {
 		t.Fatalf("budget counter must not advance on failed refresh, got %d", calls)
@@ -286,17 +263,17 @@ func TestWatchTickOnlyContinuesForDirtyWorktreeRefusal(t *testing.T) {
 	} {
 		t.Run(tc.detail, func(t *testing.T) {
 			cursorPath := filepath.Join(t.TempDir(), "watch.json")
-			var refreshed, seeded, distilled, calls int
-			steps := fakeWatchSteps("ck:orig:head", &refreshed, &seeded, &distilled)
+			var refreshed, seeded, calls int
+			steps := fakeWatchSteps("ck:orig:head", &refreshed, &seeded)
 			steps.Refresh = func(context.Context) error { refreshed++; return errors.New(tc.detail) }
-			w := Flags{Distill: true, SeedAgent: "codex", DistillEvery: 0}
+			w := Flags{SeedAgent: "codex", DistillEvery: 0}
 			Tick(context.Background(), &bytes.Buffer{}, w, cursorPath, steps, &calls)
 			want := 0
 			if tc.continueTick {
 				want = 1
 			}
-			if refreshed != 1 || seeded != want || distilled != want {
-				t.Fatalf("refresh=%d seed=%d distill=%d; want 1,%d,%d", refreshed, seeded, distilled, want, want)
+			if refreshed != 1 || seeded != want {
+				t.Fatalf("refresh=%d seed=%d; want 1,%d", refreshed, seeded, want)
 			}
 			if !tc.continueTick && (calls != 0 || LoadCursor(cursorPath).LastFingerprint != "") {
 				t.Fatal("an unrelated failure spent budget or advanced the cursor")
@@ -309,9 +286,9 @@ func TestWatchLoopStopsOnContextCancel(t *testing.T) {
 	cursorPath := filepath.Join(t.TempDir(), "watch.json")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already cancelled — the daemon loop must exit cleanly without ticking
-	var refreshed, seeded, distilled int
+	var refreshed, seeded int
 	w := Flags{Interval: time.Hour} // not --once: would loop forever if cancel weren't honored
-	if err := watchLoop(ctx, &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursorPath, func(io.Writer) Steps { return fakeWatchSteps("ck", &refreshed, &seeded, &distilled) }); err != nil {
+	if err := watchLoop(ctx, &bytes.Buffer{}, LogFields{Repo: "gh/acme/app"}, time.Now, w, cursorPath, func(io.Writer) Steps { return fakeWatchSteps("ck", &refreshed, &seeded) }); err != nil {
 		t.Fatalf("graceful shutdown must return nil, got %v", err)
 	}
 	if refreshed != 0 {
@@ -361,8 +338,8 @@ func TestWatchTickMaintainsUnchangedStoreBeforeWorker(t *testing.T) {
 }
 
 func TestWatchLogsSettledFailureOncePerIdentity(t *testing.T) {
-	var refreshed, seeded, distilled, reconciled int
-	steps := fakeWatchSteps("changed", &refreshed, &seeded, &distilled)
+	var refreshed, seeded, reconciled int
+	steps := fakeWatchSteps("changed", &refreshed, &seeded)
 	steps.Reconcile = func(context.Context) error { reconciled++; return nil }
 	steps.Delta = func(context.Context) (historystore.ShortTermStats, error) {
 		return historystore.ShortTermStats{SettledFailures: map[string]string{"digest-v1": "sessions/bad.jsonl: parse failed"}}, nil

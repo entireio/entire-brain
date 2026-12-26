@@ -30,3 +30,25 @@ func TestBrainGuidesSpellOutTheRememberPathRule(t *testing.T) {
 		}
 	}
 }
+
+func TestRememberGuidanceAcrossModes(t *testing.T) {
+	for name, guide := range AllGuides() {
+		if !strings.Contains(name, "brain") {
+			if strings.Contains(guide, "entire brain remember") {
+				t.Errorf("%s includes Brain instructions", name)
+			}
+			continue
+		}
+		for _, phrase := range []string{
+			"Before you push or reply",
+			"why an approach failed",
+			"what would change the decision",
+			"same lesson",
+			"save nothing",
+		} {
+			if !strings.Contains(guide, phrase) {
+				t.Errorf("%s lacks remember guidance %q", name, phrase)
+			}
+		}
+	}
+}

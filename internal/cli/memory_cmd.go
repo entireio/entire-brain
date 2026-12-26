@@ -364,13 +364,6 @@ func newMemoryNotifyCommand(opts Options) *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "dispatched push upload")
 				return nil
 			}
-			if event == "checkpoint" {
-				// A checkpoint carries no pre-push ref list; anchors must
-				// already be remote-tracked to upload.
-				if err := memoryPushWorkLaunch(repoDir, strings.TrimSpace(branch), "", ""); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint upload launch failed (pending until the next sync): %v\n", err)
-				}
-			}
 			hint, warning, err := recordMemoryLifecycleAndLaunch(storage.BrainDir, repoDir, storage.Key, session, branch, event, opts.Now().UTC())
 			if err != nil {
 				return err
