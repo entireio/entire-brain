@@ -205,8 +205,8 @@ func TestSeedAgentCommandArgsCodexUsesStructuredReadOnlyExec(t *testing.T) {
 	if strings.Contains(joined, "--output-schema") {
 		t.Fatalf("codex args should rely on prompt plus local validation, not --output-schema: %#v", args)
 	}
-	if !strings.Contains(args[len(args)-1], "return only raw JSON") {
-		t.Fatalf("codex prompt missing structured-output instruction:\n%s", args[len(args)-1])
+	if args[len(args)-2] != base.DistillAgentPromptMarker || !strings.Contains(args[len(args)-1], "return only raw JSON") {
+		t.Fatalf("codex prompt must sit behind the off-argv marker (issue #322):\n%#v", args)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestSeedAgentCommandArgsClaudeCodeDisablesToolsAndSessions(t *testing.T) {
 		t.Fatalf("claude-code args: %v", err)
 	}
 	joined := strings.Join(args, "\x00")
-	for _, want := range []string{"claude", "--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "\x00\x00", "--system-prompt"} {
+	for _, want := range []string{"claude", "--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "\x00\x00" + base.DistillAgentPromptMarker} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("claude-code args missing %q: %#v", want, args)
 		}
@@ -227,8 +227,11 @@ func TestSeedAgentCommandArgsClaudeCodeDisablesToolsAndSessions(t *testing.T) {
 	if strings.Contains(joined, "--safe-mode") {
 		t.Fatalf("claude-code args should not use --safe-mode because Claude Code before 2.1.169 rejects it: %#v", args)
 	}
-	if !strings.Contains(args[len(args)-1], "return only raw JSON") {
-		t.Fatalf("claude-code prompt missing structured-output instruction:\n%s", args[len(args)-1])
+	if strings.Contains(joined, "--system-prompt\x00") {
+		t.Fatalf("claude-code prompt must not be an argument (issue #322): %#v", args)
+	}
+	if args[len(args)-2] != base.DistillAgentPromptMarker || !strings.Contains(args[len(args)-1], "return only raw JSON") {
+		t.Fatalf("claude-code prompt must sit behind the off-argv marker (issue #322):\n%#v", args)
 	}
 }
 
@@ -308,7 +311,7 @@ func TestSeedAgentClaudePhaseUsesPATHStdinAndWritesArtifacts(t *testing.T) {
 		}
 		assertSeedAgentArtifact(t, outputDir, name, want)
 	}
-	assertFakeSeedAgentLog(t, logDir, "claude", "deep", input, []string{"--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", "--system-prompt"})
+	assertFakeSeedAgentLog(t, logDir, "claude", "deep", input, []string{"--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", "--system-prompt-file"})
 	if got := fakeSeedAgentSafeMode(t, logDir, "claude", "deep"); got != "1" {
 		t.Fatalf("claude CLAUDE_CODE_SAFE_MODE = %q, want 1", got)
 	}
@@ -715,22 +718,30 @@ func assertFakeSeedAgentLog(t *testing.T, logDir, agent, phase string, input []b
 		t.Fatalf("read fake agent log: %v", err)
 	}
 	var log struct {
-		Args  []string `json:"args"`
-		Stdin string   `json:"stdin"`
+		Args   []string `json:"args"`
+		Stdin  string   `json:"stdin"`
+		Prompt string   `json:"prompt"`
 	}
 	if err := json.Unmarshal(data, &log); err != nil {
 		t.Fatalf("parse fake agent log: %v\n%s", err, data)
 	}
 	if log.Stdin != string(input) {
-		t.Fatalf("stdin = %q, want %q", log.Stdin, input)
+		t.Fatalf("seed packet = %q, want %q", log.Stdin, input)
 	}
 	for i, want := range wantArgs {
 		if i >= len(log.Args) || log.Args[i] != want {
 			t.Fatalf("args = %#v, want prefix %#v", log.Args, wantArgs)
 		}
 	}
-	if len(log.Args) <= len(wantArgs) || !strings.Contains(log.Args[len(log.Args)-1], "return only raw JSON") {
-		t.Fatalf("prompt arg missing structured-output instruction: %#v", log.Args)
+	// The whole prompt arrives, out of band, and no argument carries a
+	// newline: cmd.exe ends a command line at the first one (issue #322).
+	if log.Prompt != seedAgentPrompt(phase) {
+		t.Fatalf("%s got prompt %q, want the whole %s prompt", agent, log.Prompt, phase)
+	}
+	for i, arg := range log.Args {
+		if strings.ContainsAny(arg, "\r\n") {
+			t.Fatalf("%s arg %d carries a newline: %q", agent, i, arg)
+		}
 	}
 }
 
@@ -768,10 +779,16 @@ import (
 )
 
 func main() {
-	stdin, err := io.ReadAll(os.Stdin)
+	raw, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fail("read stdin: %v", err)
 	}
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
+	if base != "codex" && base != "claude" {
+		fail("unexpected binary name %q", base)
+	}
+	args := os.Args[1:]
+	prompt, stdin := splitPrompt(base, args, raw)
 	var packet map[string]any
 	if err := json.Unmarshal(stdin, &packet); err != nil {
 		fail("parse stdin: %v", err)
@@ -780,12 +797,7 @@ func main() {
 	if phase == "" {
 		fail("missing phase")
 	}
-	base := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
-	if base != "codex" && base != "claude" {
-		fail("unexpected binary name %q", base)
-	}
-	args := os.Args[1:]
-	validateArgs(base, phase, args)
+	validateArgs(base, phase, args, prompt)
 	logDir := os.Getenv("FAKE_SEED_AGENT_LOG_DIR")
 	if logDir == "" {
 		fail("missing FAKE_SEED_AGENT_LOG_DIR")
@@ -794,7 +806,7 @@ func main() {
 	if !safeModeSet {
 		safeMode = "<unset>"
 	}
-	log := map[string]any{"args": args, "stdin": string(stdin), "safe_mode": safeMode, "pwd": os.Getenv("PWD")}
+	log := map[string]any{"args": args, "stdin": string(stdin), "prompt": prompt, "safe_mode": safeMode, "pwd": os.Getenv("PWD")}
 	logData, err := json.Marshal(log)
 	if err != nil {
 		fail("marshal log: %v", err)
@@ -823,16 +835,40 @@ func main() {
 	}
 }
 
-func validateArgs(base, phase string, args []string) {
+// splitPrompt reads the prompt from the channel the real agent would use:
+// codex "exec ... -" reads its instructions from stdin, with the piped seed
+// packet in a <stdin> block, and claude reads --system-prompt-file.
+func splitPrompt(base string, args []string, raw []byte) (string, []byte) {
+	if base == "codex" {
+		if len(args) == 0 || args[len(args)-1] != "-" {
+			fail("codex args must end with -: %#v", args)
+		}
+		prompt, rest, ok := strings.Cut(string(raw), "\n\n<stdin>\n")
+		if !ok || !strings.HasSuffix(rest, "\n</stdin>\n") {
+			fail("codex stdin is not prompt plus a <stdin> block: %q", raw)
+		}
+		return prompt, []byte(strings.TrimSuffix(rest, "\n</stdin>\n"))
+	}
+	if len(args) < 2 || args[len(args)-2] != "--system-prompt-file" {
+		fail("claude args must end with --system-prompt-file <path>: %#v", args)
+	}
+	data, err := os.ReadFile(args[len(args)-1])
+	if err != nil {
+		fail("read system prompt file: %v", err)
+	}
+	return string(data), raw
+}
+
+func validateArgs(base, phase string, args []string, prompt string) {
 	if base == "codex" {
 		want := []string{"exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"}
 		requirePrefix(base, args, want)
 	} else {
-		want := []string{"--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", "--system-prompt"}
+		want := []string{"--print", "--no-session-persistence", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", "", "--system-prompt-file"}
 		requirePrefix(base, args, want)
 	}
-	if len(args) == 0 || !strings.Contains(args[len(args)-1], "For phase \""+phase+"\"") || !strings.Contains(args[len(args)-1], "return only raw JSON") {
-		fail("%s prompt missing phase or JSON instruction: %#v", base, args)
+	if !strings.Contains(prompt, "For phase \""+phase+"\"") || !strings.Contains(prompt, "return only raw JSON") {
+		fail("%s prompt missing phase or JSON instruction: %q", base, prompt)
 	}
 }
 

@@ -6,7 +6,8 @@ import (
 )
 
 // DistillAgentPromptMarker separates the agent's real argv from its system
-// prompt inside the slice DistillAgentCommandArgs returns. The prompt is
+// prompt inside the slice DistillAgentCommandArgs returns (seed's argv
+// builder uses it too). The prompt is
 // deliberately NOT a process argument: on Windows `claude`/`codex` installed
 // from npm resolve to `.cmd` shims, which Go runs through cmd.exe, and
 // cmd.exe caps the whole command line at 8191 characters.
