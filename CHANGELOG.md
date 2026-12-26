@@ -5,6 +5,14 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A long-running `watch` or `workspace watch` daemon no longer keeps an idle
+  `git cat-file --batch` child per repository for its whole life. A child that
+  serves no read for a minute now exits, and the next read on that repository
+  starts a fresh one, so a daemon sleeping between passes releases them a
+  minute after its last read (#683).
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

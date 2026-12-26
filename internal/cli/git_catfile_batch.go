@@ -28,8 +28,11 @@ import (
 // only speed; a failing key cools down rather than respawning per read.
 //
 // Children exit on stdin EOF, which the OS delivers when this process exits.
-// A long-lived parent (a watch loop) keeps at most one idle child per key,
-// bounded by the handful of repositories it serves.
+// A long-lived parent cannot wait for that: a workspace watch daemon reads
+// every member repository once per pass, so a child kept per key for the
+// daemon's life is a git process held per repository for weeks (#683). A
+// child that answers no request for catFileBatchIdleTimeout is therefore
+// reaped, and the next read on its key spawns a fresh one.
 
 // catFileBatchMaxBlobBytes bounds one blob read so a corrupt size header
 // cannot drive the process out of memory. The per-exec fallback buffers whole
@@ -41,6 +44,26 @@ const catFileBatchMaxBlobBytes = 1 << 30
 // path) before a fresh child is attempted. Without it a persistently broken
 // child would respawn per read — a spawn storm costlier than no batching.
 const catFileBatchRetryInterval = time.Minute
+
+// catFileBatchIdleTimeout is how long a child may go without a request before
+// the idle reaper shuts it down. Batching pays off inside one burst of reads
+// (one export or distill over one repository), and a respawn costs one spawn
+// plus its filter probe, so the timeout only has to outlast the gaps inside a
+// burst. It is well under watch's default 5-minute interval, so a daemon
+// sleeping between passes releases its children early in the sleep.
+const catFileBatchIdleTimeout = time.Minute
+
+// errCatFileBatchRetired is what a request gets from a child the idle reaper
+// shut down between the caller's registry lookup and its request. Nothing
+// failed, so catFileBatchRequest asks again on a fresh child instead of
+// sending the caller to the per-exec path.
+var errCatFileBatchRetired = errors.New("git cat-file batch: child was reaped while idle")
+
+// catFileBatchRetiredAttempts bounds how many children one request tries when
+// each turns out to have been reaped. Every retirement needs a full idle
+// timeout, so a second one in a row is already unlikely; the bound only keeps
+// the loop visibly finite.
+const catFileBatchRetiredAttempts = 3
 
 // errGitObjectMissing is git's definitive "object not found" answer. It is
 // a real result, not an infrastructure failure: callers must NOT retry it on
@@ -97,6 +120,10 @@ type catFileBatchEntry struct {
 // one spec line written, one full record read, so the stream cannot desync
 // across goroutines. Any read/parse irregularity kills the child and
 // tombstones its registry entry for catFileBatchRetryInterval.
+//
+// idle is the reaper's timer: every request pushes it back by idleTimeout,
+// and when it fires on a child with no request since, the child is shut down
+// and its registry slot freed. A zero idleTimeout means no reaper.
 type catFileBatchProc struct {
 	key    catFileBatchKey
 	mu     sync.Mutex
@@ -105,6 +132,12 @@ type catFileBatchProc struct {
 	out    *bufio.Reader
 	stderr *cappedBuffer
 	broken bool
+	// retired marks a child the idle reaper shut down. It is broken too, but
+	// it did not fail: its key respawns at once, with no cooldown.
+	retired     bool
+	idleTimeout time.Duration
+	lastUsed    time.Time
+	idle        *time.Timer
 }
 
 var (
@@ -117,8 +150,10 @@ func runnerAllowsCatFileBatch(runner CommandRunner) bool {
 	// CWD and mmap'd pack handles, and Windows refuses to delete directories
 	// and files a live process holds — observed as TempDir cleanup failures in
 	// CI, and a real hazard for any caller that removes a repo after reading
-	// it. The per-exec path stays correct, just slower. Upgrade path: an idle
-	// reaper plus a spawn that keeps the child's CWD outside the repository.
+	// it. The per-exec path stays correct, just slower. The idle reaper now
+	// bounds how long a child holds them, but a caller can still remove a repo
+	// inside that window; the rest of the upgrade path is a spawn that keeps
+	// the child's CWD outside the repository.
 	if runtime.GOOS == "windows" {
 		return false
 	}
@@ -144,13 +179,19 @@ func closeCatFileBatches() {
 			continue
 		}
 		p.mu.Lock()
-		p.broken = true
-		_ = p.in.Close()
-		if p.cmd.Process != nil {
-			_ = p.cmd.Process.Kill()
-		}
-		_ = p.cmd.Wait()
+		p.shutdown()
 		p.mu.Unlock()
+	}
+}
+
+// forgetCatFileBatchProc frees p's registry slot if p still holds it, so the
+// next caller on the key spawns a fresh child. A slot that has moved on (a
+// cooldown tombstone, or a newer child) is left alone.
+func forgetCatFileBatchProc(p *catFileBatchProc) {
+	catFileBatchMu.Lock()
+	defer catFileBatchMu.Unlock()
+	if e, ok := catFileBatchEntries[p.key]; ok && e.proc == p {
+		delete(catFileBatchEntries, p.key)
 	}
 }
 
@@ -182,7 +223,7 @@ func catFileBatchProcFor(ctx context.Context, key catFileBatchKey) (*catFileBatc
 		// not fail the spawn and tombstone the key for everyone else. The
 		// filter probe inside the spawn carries its own timeout, so a genuine
 		// probe failure still cools the key down.
-		proc, err := spawnCatFileBatch(context.Background(), key)
+		proc, err := spawnCatFileBatch(context.Background(), key, catFileBatchIdleTimeout)
 		// Published under the registry lock: catFileBatchEntryFor reads these
 		// fields under the same lock while this spawn may still be in flight.
 		catFileBatchMu.Lock()
@@ -195,7 +236,10 @@ func catFileBatchProcFor(ctx context.Context, key catFileBatchKey) (*catFileBatc
 	return e.proc, e.err
 }
 
-func spawnCatFileBatch(ctx context.Context, key catFileBatchKey) (*catFileBatchProc, error) {
+// spawnCatFileBatch starts one child and arms its idle reaper, so a child
+// that never serves a request is reaped too. idleTimeout <= 0 disables the
+// reaper.
+func spawnCatFileBatch(ctx context.Context, key catFileBatchKey, idleTimeout time.Duration) (*catFileBatchProc, error) {
 	mode := "--batch"
 	if key.check {
 		mode = "--batch-check"
@@ -227,21 +271,77 @@ func spawnCatFileBatch(ctx context.Context, key catFileBatchKey) (*catFileBatchP
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &catFileBatchProc{key: key, cmd: cmd, in: in, out: bufio.NewReader(out), stderr: stderr}, nil
+	p := &catFileBatchProc{key: key, cmd: cmd, in: in, out: bufio.NewReader(out), stderr: stderr, idleTimeout: idleTimeout}
+	p.mu.Lock()
+	p.touch()
+	p.mu.Unlock()
+	return p, nil
+}
+
+// touch records use and pushes the idle reaper back by idleTimeout. Called
+// under p.mu.
+func (p *catFileBatchProc) touch() {
+	if p.broken || p.idleTimeout <= 0 {
+		return
+	}
+	p.lastUsed = time.Now()
+	if p.idle == nil {
+		p.idle = time.AfterFunc(p.idleTimeout, p.reapIfIdle)
+		return
+	}
+	p.idle.Reset(p.idleTimeout)
+}
+
+// reapIfIdle is the idle timer's callback. A request that finished while the
+// callback waited for p.mu has already pushed the timer back, so a child used
+// within idleTimeout is left running. An idle one is shut down and its
+// registry slot freed rather than tombstoned: nothing failed, so the next read
+// on the key spawns at once.
+//
+// The slot is freed only after the child is reaped. Freeing it first would
+// let closeCatFileBatches snapshot a registry that no longer lists a child
+// still being waited for, and return before that child is gone. A caller
+// that arrives meanwhile queues on p.mu for the kill and reap, then gets
+// errCatFileBatchRetired and moves to a fresh child.
+func (p *catFileBatchProc) reapIfIdle() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.broken || p.idleTimeout <= 0 || p.idle == nil {
+		return
+	}
+	if idle := time.Since(p.lastUsed); idle < p.idleTimeout {
+		p.idle.Reset(p.idleTimeout - idle)
+		return
+	}
+	p.retired = true
+	p.shutdown()
+	forgetCatFileBatchProc(p)
+}
+
+// shutdown marks the child broken, stops its idle timer, and kills and reaps
+// it. Called under p.mu; a second call is a no-op. The reap is synchronous:
+// the child is already killed, so Wait is bounded by WaitDelay, and on
+// Windows the repo directory stays undeletable until the child's handles are
+// released.
+func (p *catFileBatchProc) shutdown() {
+	if p.broken {
+		return
+	}
+	p.broken = true
+	if p.idle != nil {
+		p.idle.Stop()
+	}
+	_ = p.in.Close()
+	if p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	_ = p.cmd.Wait()
 }
 
 // fail kills the child and tombstones its registry entry so the key answers
 // errors for a cooldown instead of respawning per read. Called under p.mu.
 func (p *catFileBatchProc) fail(cause error) {
-	p.broken = true
-	_ = p.in.Close()
-	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-	}
-	// Reap synchronously: the child is already killed, so Wait is bounded by
-	// WaitDelay, and on Windows the repo directory stays undeletable until the
-	// child's handles are released.
-	_ = p.cmd.Wait()
+	p.shutdown()
 	tombstone := &catFileBatchEntry{
 		err:        fmt.Errorf("git cat-file batch: cooling down after: %w (stderr: %s)", cause, strings.TrimSpace(string(p.stderr.Bytes()))),
 		retryAfter: time.Now().Add(catFileBatchRetryInterval),
@@ -266,8 +366,14 @@ func (p *catFileBatchProc) request(ctx context.Context, spec string, withBody bo
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.broken {
+		if p.retired {
+			return nil, "", errCatFileBatchRetired
+		}
 		return nil, "", errors.New("git cat-file batch: process is broken")
 	}
+	// Runs before the unlock above, and only if the child is still healthy:
+	// a request that fails has already shut it down.
+	defer p.touch()
 	// A read blocked on a stalled child — a lazy fetch on the non-local-only
 	// key in a partial clone, or a wedged git — must not outlive its caller:
 	// everyone else on this key queues behind p.mu. Killing the child
@@ -329,11 +435,20 @@ func (p *catFileBatchProc) request(ctx context.Context, spec string, withBody bo
 
 func catFileBatchRequest(ctx context.Context, gitDir, spec string, localOnly, check bool) ([]byte, string, error) {
 	key := catFileBatchKey{gitDir: gitDir, localOnly: localOnly, check: check}
-	p, err := catFileBatchProcFor(ctx, key)
-	if err != nil {
-		return nil, "", err
+	for attempt := 1; ; attempt++ {
+		p, err := catFileBatchProcFor(ctx, key)
+		if err != nil {
+			return nil, "", err
+		}
+		body, objType, err := p.request(ctx, spec, !check)
+		if !errors.Is(err, errCatFileBatchRetired) || attempt == catFileBatchRetiredAttempts {
+			return body, objType, err
+		}
+		// The reaper shut this child down between the lookup and the request.
+		// Free its slot in case the reaper could not (it fired before the
+		// spawn was published), then ask again on a fresh child.
+		forgetCatFileBatchProc(p)
 	}
-	return p.request(ctx, spec, !check)
 }
 
 // catFileBatchRead reads one object's content: `git cat-file -p <spec>`, batched.
