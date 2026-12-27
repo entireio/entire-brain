@@ -38,7 +38,7 @@ func newSourceBacking(brainDir string) *sourceBacking {
 
 func (s *sourceBacking) publishable(rec factmerge.Record) bool {
 	// Retractions and supersessions must reach peers even after source loss.
-	if rec.Status != factmerge.StatusActive || rec.Origin != factstore.OriginDistilled {
+	if rec.Status != factmerge.StatusActive || rec.Origin != factstore.OriginDistilled || factstore.HasExplicitAnchor(rec) {
 		return true
 	}
 	for _, anchor := range rec.Provenance {

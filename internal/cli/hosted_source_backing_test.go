@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/entireio/entire-brain/factmerge"
+	"github.com/entireio/entire-brain/internal/cli/command/facts"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
@@ -175,5 +176,39 @@ func TestMemoriesSyncRetriesUnavailableSource(t *testing.T) {
 	}
 	if _, err := execute(t, NewRootCommand(f.opts), "memories", "sync"); err != nil || fake.upsertCount() != 1 {
 		t.Fatalf("expected exactly one upload: %v, calls %d", err, fake.upsertCount())
+	}
+}
+
+func TestSourceBackingAllowsExplicitRememberAfterDistillation(t *testing.T) {
+	for _, session := range []string{"", "new-session"} {
+		t.Run("session="+session, func(t *testing.T) {
+			fake := &hostedFake{}
+			f, _ := newHostedSyncCmdFixture(t, fake)
+			f.writeSessions(t, []exportSession{{SessionID: "other", Branch: "main", TranscriptPath: "sessions/main/other.jsonl", CreatedAt: f.now}})
+			rec := hostedSyncAnchoredFact("Keep the local source for each upload.", f.now, factAnchor{SessionID: "gone", Transcript: "sessions/main/gone.jsonl"})
+			rec.Origin = factstore.OriginDistilled
+			f.writeFacts(t, "main", []factRecord{rec})
+			t.Setenv(facts.RememberSessionEnv, session)
+			f.runner.responses[fakeCommandKey("git", "rev-parse", "--verify", "main^{commit}")] = fakeCommandResponse{stdout: entityFixtureCommitA + "\n"}
+			if out, err := execute(t, NewRootCommand(f.opts), "remember", "--branch", "main", "--path", rec.Paths[0], rec.Text); err != nil {
+				t.Fatalf("remember: %v, %s", err, out)
+			}
+			stored, err := factstore.Load(f.brainDir)
+			if err != nil || len(stored) != 1 || stored[0].Origin != factstore.OriginDistilled || len(stored[0].Provenance) != 2 {
+				t.Fatalf("expected one re-remembered distilled record, got %+v, %v", stored, err)
+			}
+			commit := stored[0].Provenance[1].Commit
+			if commit != entityFixtureCommitA || stored[0].Provenance[1].SessionID != session {
+				t.Fatalf("unexpected remember anchor: %+v", stored[0].Provenance[1])
+			}
+			if out, err := execute(t, NewRootCommand(f.opts), "memories", "sync"); err != nil || fake.has(rec.ID) || !strings.Contains(out, "anchor commit") {
+				t.Errorf("unconfirmed commit must still hold the record: %v, %s", err, out)
+			}
+			f.runner.responses[fakeCommandKey("git", "cat-file", "-e", commit+"^{commit}")] = fakeCommandResponse{}
+			f.runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin")] = fakeCommandResponse{stdout: "refs/remotes/origin/main\n"}
+			if out, err := execute(t, NewRootCommand(f.opts), "memories", "sync"); err != nil || !fake.has(rec.ID) {
+				t.Fatalf("explicit assertion did not upload after origin confirmation: %v, %s", err, out)
+			}
+		})
 	}
 }

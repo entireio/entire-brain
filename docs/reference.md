@@ -312,6 +312,7 @@ A push or manual sync also checks the source sessions of active memories distill
 If a complete checkpoint catalog omits a local session or lists it as unavailable, the memory stays local.
 The next push or manual sync checks again. A missing, unreadable, or partial catalog disables only this source check.
 Teammate sessions, imported memories, and memories from `remember` are exempt from the source check.
+This exemption also applies when you use `remember` to save a previously distilled memory.
 A missing session does not retract a previous upload. Explicit retractions and supersessions still sync.
 
 **`setup` exits 0 whenever the brain is queryable** — that is, whenever at least
