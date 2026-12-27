@@ -98,9 +98,9 @@ func priority(r factmerge.Record) int {
 	return weight
 }
 
-// An explicit remember can add a source to a previously distilled ID.
-// Its original origin survives Upsert. Do not demote the explicit assertion.
-func hasExplicitAnchor(r factmerge.Record) bool {
+// HasExplicitAnchor reports an explicit remember, including one added to
+// an existing distilled record. Upsert preserves the original origin.
+func HasExplicitAnchor(r factmerge.Record) bool {
 	for _, a := range r.Provenance {
 		if a.Transcript == "" && a.Line == 0 && (a.SessionID == "" || !a.AddedAt.IsZero()) {
 			return true
@@ -131,7 +131,7 @@ func Collect(records []factmerge.Record, budget int) ([]factmerge.Record, Collec
 		}
 		stats.Active++
 		switch {
-		case r.Origin != OriginDistilled || hasExplicitAnchor(r):
+		case r.Origin != OriginDistilled || HasExplicitAnchor(r):
 			keep[i] = true
 			stats.Pinned++
 		case ActivityOnly(r.Text):
