@@ -308,9 +308,16 @@ After a rejected or slow push, unconfirmed memories stay local until the next pu
 A memory saved later waits for the next push or an explicit `entire brain memories sync`.
 The manual `entire brain distill` command can also process newer sessions. Preview its inputs with `--dry-run`.
 
-A push or manual sync also checks the source sessions of active memories distilled on this machine.
-If a complete checkpoint catalog omits a local session or lists it as unavailable, the memory stays local.
-The next push or manual sync checks again. A missing, unreadable, or partial catalog disables only this source check.
+Brain checks the source sessions of memories distilled on this machine.
+If a full export omits a local source session or lists it as unavailable, Brain keeps the memory on disk.
+Brain excludes it from local search, recall, the memory graph, uploads, and memory bundles.
+This also applies to bundles that include sessions.
+If all memories are hidden, the bundle omits the memory store.
+When any checkpoint makes that session available again, the memory returns to local results.
+The next push or manual sync can upload it.
+A branch or limited export cannot establish that a session is missing by omission alone.
+It preserves known failures and previously missing sources until the session is available again.
+If a refresh fails, Brain checks recorded failures even when the previous catalog still lists the session.
 Teammate sessions, imported memories, and memories from `remember` are exempt from the source check.
 This exemption also applies when you use `remember` to save a previously distilled memory.
 A missing session does not retract a previous upload. Explicit retractions and supersessions still sync.
@@ -1552,21 +1559,26 @@ custom `--agent command` runner is a trusted local command and is not enforceabl
 loopback-only; no-egress mode cannot stop that runner from making its own network
 calls.
 
-The brain is a derived index that mirrors the repository's checkpoint refs.
-Deletion therefore happens at the capture layer: `entire checkpoint delete`
-removes a checkpoint from the `entire/checkpoints/v1` tip (locally and on
-checkpoint remotes), and the next `entire brain refresh` drops everything the
-brain derived from it — the session's transcript, its history records and
-conversation exchanges, pattern episodes, FTS and cache entries, and the
-provenance anchors of its distilled facts (a distilled fact loses the deleted
-session's anchors and is removed once no provenance remains; authored
-memories from `remember` are never touched). To stop serving a session now,
-run `entire checkpoint delete <checkpoint> && entire brain refresh`; the
-watch daemon also converges projections on its next tick (legacy cached
-transcript files are swept by a full refresh, which the daemon's tick skips). Skill-memory (your
-accept/decline curation) is never touched. The full prompt-injection and
-secret-retention threat model lives in
-[docs/recall_threat_model.md](recall_threat_model.md).
+To remove a checkpoint and update local results, run
+`entire checkpoint delete <checkpoint> && entire brain refresh`.
+A full refresh also removes obsolete cached transcripts.
+The background worker skips that file cleanup.
+
+A missing session alone does not prove deletion.
+To remove a local source reference from an active distilled memory, Brain must complete checkpoint discovery during a full refresh.
+A fallback list of local checkpoints is insufficient.
+All three conditions must also apply.
+
+- The CLI recorded the checkpoint ID in `entire-deleted-checkpoints.json` in the shared Git directory of this clone.
+- The checkpoint is no longer marked unreadable.
+- No remaining checkpoint lists the session as available or unavailable.
+
+Brain deletes the memory when it has no remaining source references.
+Memories saved with `remember` and contributions from teammates remain.
+[Entire CLI v0.11.5](https://github.com/entireio/cli/releases/tag/v0.11.5) was the first stable release with the [local deletion record](https://github.com/entireio/cli/pull/2696).
+Earlier versions and deletions in other clones can leave no local deletion record.
+In that case, the hidden memory stays on disk without a time limit.
+See the [recall threat model](recall_threat_model.md) for limits on data removal.
 
 Remember that base Entire session capture stores transcripts and metadata on the
 repository's Entire-managed per-checkpoint refs (or the legacy

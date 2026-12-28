@@ -210,7 +210,7 @@ func ForAgent(brainDir string, records []factmerge.Record) ([]factmerge.Record, 
 }
 
 func LoadForAgent(brainDir string, branch string) ([]factmerge.Record, error) {
-	records, err := Load(brainDir)
+	records, err := LoadVisible(brainDir)
 	if err != nil {
 		return nil, err
 	}

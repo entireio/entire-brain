@@ -236,7 +236,7 @@ func parseProposedConventions(out string) ([]proposedConvention, error) {
 // more episodes rank first. Branch-scoped facts never cross branches because each
 // fact carries its own branch and is sampled as-is.
 func sampleCapabilityFacts(db *sql.DB, brainDir string) ([]map[string]string, map[string]string, []string) {
-	stored, err := factstore.Load(brainDir)
+	stored, err := factstore.LoadVisible(brainDir)
 	if err != nil {
 		return nil, nil, nil
 	}

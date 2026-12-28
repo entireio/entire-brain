@@ -85,13 +85,13 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 		{
 			ID: "fact:secret-only", Kind: factKindDecision, Text: "rotated the leaked key " + privacyCanary,
 			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
-			Provenance: []factAnchor{{SessionID: "session-secret", Transcript: rels["session-secret"]}},
+			Provenance: []factAnchor{{SessionID: "session-secret", CheckpointID: "bbb222bbb222", Transcript: rels["session-secret"]}},
 		},
 		{
 			ID: "fact:corroborated", Kind: factKindConvention, Text: "the cursor reuses unchanged transcripts",
 			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
 			Provenance: []factAnchor{
-				{SessionID: "session-secret", Transcript: rels["session-secret"]},
+				{SessionID: "session-secret", CheckpointID: "bbb222bbb222", Transcript: rels["session-secret"]},
 				{SessionID: "session-clean", Transcript: rels["session-clean"]},
 			},
 		},
@@ -108,7 +108,7 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 			ID: "fact:secret-compact", Kind: factKindDecision, Text: "compact anchors of the deleted session also drop " + privacyCanary,
 			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
 			Provenance: []factAnchor{
-				{SessionID: "session-secret", Transcript: rels["session-secret"]},
+				{SessionID: "session-secret", CheckpointID: "bbb222bbb222", Transcript: rels["session-secret"]},
 				{SessionID: "session-secret"},
 			},
 		},
@@ -116,7 +116,7 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 			ID: "fact:mixed-foreign", Kind: factKindConvention, Text: "a foreign anchor keeps this fact alive",
 			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
 			Provenance: []factAnchor{
-				{SessionID: "session-secret", Transcript: rels["session-secret"]},
+				{SessionID: "session-secret", CheckpointID: "bbb222bbb222", Transcript: rels["session-secret"]},
 				{SessionID: "teammate-session-not-in-catalog"},
 			},
 		},
@@ -145,12 +145,14 @@ func TestRefreshMirrorsCheckpointDeletion(t *testing.T) {
 
 	// Delete the secret checkpoint from the v1 tip, as `entire checkpoint
 	// delete` does, and refresh the brain's mirror.
+	if err := os.WriteFile(filepath.Join(repo, ".git", "entire-deleted-checkpoints.json"), []byte(`{"checkpoint_ids":["bbb222bbb222"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	git("rm", "-r", "-q", secretRoot)
 	git("-c", "commit.gpgsign=false", "commit", "-qm", "delete secret checkpoint")
 	git("update-ref", v1MainRef, "HEAD")
-	runFilelessExport(t, opts, "", true)
-	if _, err := mirrorBrainToCheckpointCatalog(brain, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if out, err := execute(t, NewRootCommand(opts), "refresh", "--semantic=false", "--agent", "none", "--raw"); err != nil {
+		t.Fatalf("refresh after deletion: %v, %s", err, out)
 	}
 
 	// The secret is gone from every artifact...
@@ -242,7 +244,7 @@ func TestMirrorKeepsFactsForUnavailableCatalogSessions(t *testing.T) {
 	facts := []factRecord{{
 		ID: "fact:from-vanishing", Kind: factKindDecision, Text: "distilled from the session whose bytes vanish",
 		Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
-		Provenance: []factAnchor{{SessionID: "session-gone", Transcript: rels["session-gone"]}},
+		Provenance: []factAnchor{{SessionID: "session-gone", CheckpointID: "bbb222bbb222", Transcript: rels["session-gone"]}},
 	}}
 	if err := factstore.Write(brain, facts); err != nil {
 		t.Fatal(err)
@@ -269,7 +271,7 @@ func TestMirrorKeepsFactsForUnavailableCatalogSessions(t *testing.T) {
 	if !foundUnavailable {
 		t.Fatalf("manifest did not record the unavailable catalog member: %+v", after.Sources.Sessions.UnavailableSessions)
 	}
-	if _, err := mirrorBrainToCheckpointCatalog(brain, now.Add(time.Minute)); err != nil {
+	if _, err := mirrorBrainToCheckpointCatalog(t.Context(), brain, map[string]bool{"bbb222bbb222": true}, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	remaining, err := factstore.Load(brain)
@@ -306,12 +308,12 @@ func TestMirrorSkipsPartialCatalogs(t *testing.T) {
 			facts := []factRecord{{
 				ID: "fact:outside-window", Kind: factKindDecision, Text: "distilled from a session outside the partial catalog",
 				Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
-				Provenance: []factAnchor{{SessionID: "session-not-in-this-window", Transcript: "sessions/other/older.jsonl"}},
+				Provenance: []factAnchor{{SessionID: "session-not-in-this-window", CheckpointID: "bbb222bbb222", Transcript: "sessions/other/older.jsonl"}},
 			}}
 			if err := factstore.Write(brainDir, facts); err != nil {
 				t.Fatal(err)
 			}
-			counts, err := mirrorBrainToCheckpointCatalog(brainDir, now)
+			counts, err := mirrorBrainToCheckpointCatalog(t.Context(), brainDir, map[string]bool{"bbb222bbb222": true}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +333,7 @@ func TestMirrorSkipsPartialCatalogs(t *testing.T) {
 // baseline read was removed deliberately, and the flush must not union it
 // back from distill's in-memory copy. Anchors added by either side survive.
 func TestDistillRebaseDoesNotResurrectMirrorStrippedAnchors(t *testing.T) {
-	gone := factAnchor{SessionID: "session-secret", Transcript: "sessions/main/secret.jsonl"}
+	gone := factAnchor{SessionID: "session-secret", CheckpointID: "bbb222bbb222", Transcript: "sessions/main/secret.jsonl"}
 	kept := factAnchor{SessionID: "session-clean", Transcript: "sessions/main/clean.jsonl"}
 	added := factAnchor{SessionID: "session-new", Transcript: "sessions/main/new.jsonl"}
 

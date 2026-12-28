@@ -40,7 +40,7 @@ func newMemoriesCurateCommand(opts Options) *cobra.Command {
 					report.Action = "reset"
 					return brainstore.RemoveBrainRelativeFile(dir, factstore.CurationPath)
 				}
-				rows, err := factstore.Load(dir)
+				rows, err := factstore.LoadVisible(dir)
 				if err != nil {
 					return err
 				}

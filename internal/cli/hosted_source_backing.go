@@ -4,56 +4,27 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
-	"sync"
 
 	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
-	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
 
-// Each sync or status check uses one catalog snapshot. Most syncs have no
-// pending distilled records, so defer loading the manifest until needed.
 type sourceBacking struct {
-	served func() map[string]bool
-	held   int
+	available func(factmerge.Record) bool
+	held      int
 }
 
 func newSourceBacking(brainDir string) *sourceBacking {
-	return &sourceBacking{served: sync.OnceValue(func() map[string]bool {
-		manifest, err := bmanifest.Load(brainDir)
-		if err != nil || !hasFullSessionCatalog(manifest) {
-			return nil // An incomplete catalog cannot establish absence.
-		}
-		// A later checkpoint may still serve the same session. Unavailable
-		// sessions count for the deletion mirror, but cannot back an upload.
-		sessions := manifest.Sources.Sessions.Sessions
-		served := make(map[string]bool, len(sessions))
-		for _, session := range sessions {
-			served[strings.TrimSpace(session.SessionID)] = true
-		}
-		return served
-	})}
+	return &sourceBacking{available: factstore.SourceFilter(brainDir)}
 }
 
 func (s *sourceBacking) publishable(rec factmerge.Record) bool {
 	// Retractions and supersessions must reach peers even after source loss.
-	if rec.Status != factmerge.StatusActive || rec.Origin != factstore.OriginDistilled || factstore.HasExplicitAnchor(rec) {
+	if rec.Status != factmerge.StatusActive || s.available(rec) {
 		return true
 	}
-	for _, anchor := range rec.Provenance {
-		// Only local distillation writes a transcript path. A merged fact
-		// can also cite teammate sessions absent from this machine.
-		id := strings.TrimSpace(anchor.SessionID)
-		if anchor.Transcript == "" || id == "" {
-			continue
-		}
-		if served := s.served(); served != nil && !served[id] {
-			s.held++
-			return false
-		}
-	}
-	return true
+	s.held++
+	return false
 }
 
 // Check the source first so each hold has one reason and avoids unnecessary Git calls.

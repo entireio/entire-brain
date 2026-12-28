@@ -224,11 +224,17 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 		}
 	}
 	var exportErr error
+	var mirror *mirrorResult
 	finishExportTask := func(error) {}
 	updateExportTask := func(string) {}
 	if !refreshOpts.skipSessions {
 		exportTask := progress.Begin("export sessions")
 		exportProgress := func(p exportProgress) {
+			if p.Status == exportWaitStatus {
+				// Plain progress updates are buffered until the next phase.
+				exportTask.Event(refreshExportProgressLabel(p))
+				return
+			}
 			// The bar is fed from the SAME numbers the label prints, so the two
 			// can never disagree; refreshExportProgressCounts picks whichever
 			// pair the exporter is currently counting (items, else checkpoints).
@@ -236,7 +242,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			exportTask.SetProgress(done, total)
 			exportTask.Update(refreshExportProgressLabel(p))
 		}
-		exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
+		mirror, exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
 		exportTaskFinished := false
 		finishExportTask = func(err error) {
 			if exportTaskFinished {
@@ -298,6 +304,16 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 	// holds one buffered line per phase, so a note emitted at the decision point
 	// lands in the middle of the stage it is explaining.
 	noteDegradedStage(cmd.ErrOrStderr(), brainComponentSessions, degradedSessions)
+	if mirror != nil {
+		progress.Step("mirror checkpoint catalog")(mirror.err)
+		if mirror.err != nil && reportStageAndShouldAbort(brainComponentFacts, mirror.err) {
+			return mirror.err
+		}
+		if counts := mirror.counts; mirror.err == nil && !counts.empty() {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mirror: removed %d memory(ies), %d anchor(s) for sessions no longer in the checkpoint catalog\n",
+				counts.FactsDeleted, counts.AnchorsStripped)
+		}
+	}
 	switch {
 	case seedProbeErr != nil:
 		// One line: this is a parenthesised progress note, and a named repository
@@ -487,26 +503,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			reportStageAndShouldAbort(brainComponentBranches, nil)
 		}
 	}
-	// Strict mirror: drop fact provenance citing sessions gone from the
-	// checkpoint catalog; distilled facts left with no provenance are deleted.
-	// A partial catalog (branch scope or a checkpoint limit) makes this a
-	// no-op.
 	manifest, _ = bmanifest.Load(brainDir)
-	if manifest != nil && manifest.Sources != nil && manifest.Sources.Sessions != nil {
-		finishMirror := progress.Step("mirror checkpoint catalog")
-		if counts, err := mirrorBrainToCheckpointCatalogContext(ctx, brainDir, opts.Now().UTC()); err != nil {
-			finishMirror(err)
-			if reportStageAndShouldAbort(brainComponentFacts, err) {
-				return err
-			}
-		} else {
-			finishMirror(nil)
-			if !counts.empty() {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mirror: removed %d memory(ies), %d anchor(s) for sessions no longer in the checkpoint catalog\n",
-					counts.FactsDeleted, counts.AnchorsStripped)
-			}
-		}
-	}
 	// Backfill deterministic fact kinds/locus when a fact store exists, so a kind
 	// distilled before kind-storage (or otherwise left empty) is repaired here
 	// rather than needing a manual `facts reclassify`. No agent, no tokens.

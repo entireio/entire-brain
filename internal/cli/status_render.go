@@ -264,6 +264,10 @@ type statusHealth struct {
 	// condition it is supposed to clear. The remedy is a finished session, and
 	// setupNoSessionsHint is where that sentence already lives.
 	NoCapturedSessions bool
+	// Unreadable is the checkpoints the export publishes without. They are a
+	// problem the reader has to act on, and refresh alone does not fix them,
+	// so they count against the verdict and carry their own remedy.
+	Unreadable *brainStatusUnreadableCheckpoints
 }
 
 // statusRemedyRefresh is the deterministic rebuild. Named, because it is also
@@ -282,6 +286,7 @@ func buildStatusHealth(report brainStatusReport) statusHealth {
 		// was never built (and for one just removed by `reset --force`).
 		BrainMissing: report.Brain.ManifestState == "absent",
 		Cause:        statusFreshnessCause(report),
+		Unreadable:   report.UnreadableCheckpoints,
 	}
 	for _, issue := range report.Issues {
 		if issue.Kind == "brain_layout" {
@@ -363,7 +368,16 @@ func retrievalFreshnessOf(report brainStatusReport) *staleReport {
 }
 
 // Total is how many distinct problems the verdict is reporting.
-func (h statusHealth) Total() int { return h.Issues + h.Warnings + len(h.Failed) }
+func (h statusHealth) Total() int {
+	return h.Issues + h.Warnings + len(h.Failed) + h.unreadableCount()
+}
+
+func (h statusHealth) unreadableCount() int {
+	if h.Unreadable == nil {
+		return 0
+	}
+	return h.Unreadable.Count
+}
 
 // Healthy reports whether the verdict is "nothing to do". A degraded or unsafe
 // freshness severity counts as unhealthy even with no issues: a stale index is
@@ -427,6 +441,11 @@ func (h statusHealth) nextStepMessage(brainCmd string) string {
 		// ONE remedy a failed session export invalidates is the one whose first
 		// stage IS that export.
 		return setupNoSessionsHint(brainCmd)
+	case h.unreadableCount() > 0 && h.Total() == h.unreadableCount() && (h.Severity == "" || h.Severity == "ok"):
+		// The only problem, and the generic repair would not touch it: a
+		// refresh run before the cause is fixed reads the same checkpoints
+		// and fails the same way.
+		return h.Unreadable.remedy(brainCmd)
 	case h.Issues > 0 || h.Severity != "" && h.Severity != "ok":
 		return command
 	case h.HostCLIMissing && len(h.Failed) > 0:
@@ -463,6 +482,9 @@ func (h statusHealth) Line(render *tui.Renderer, brainCmd string) string {
 	}
 	if h.Warnings > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s", h.Warnings, plural(h.Warnings, "warning")))
+	}
+	if n := h.unreadableCount(); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d unreadable %s", n, plural(n, "checkpoint")))
 	}
 	if h.Severity != "" && h.Severity != "ok" {
 		parts = append(parts, "freshness "+h.Severity)
@@ -665,6 +687,13 @@ func statusWarningLines(render *tui.Renderer, report brainStatusReport, brainCmd
 	if !health.Healthy() {
 		lines = append(lines, health.Line(render, brainCmd))
 		said[strings.TrimSpace(health.nextStepMessage(brainCmd))] = true
+	}
+	if notice := report.UnreadableCheckpoints.notice(); notice != "" {
+		lines = append(lines, "  "+render.Paint(theme.Flag, "! "+notice))
+		if hint := report.UnreadableCheckpoints.remedy(brainCmd); !said[hint] {
+			said[hint] = true
+			lines = append(lines, "    "+render.Dim("hint: "+hint))
+		}
 	}
 	if onboarding == nil {
 		return lines
