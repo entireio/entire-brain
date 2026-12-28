@@ -33,10 +33,15 @@ func fetchGraphStore(ctx context.Context, opts Options, repoDir, binary, profile
 	for _, ignore := range ignores {
 		args = append(args, "--ignore-file", ignore)
 	}
-	ctx, cancel := context.WithTimeout(ctx, graphTaskContextTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, graphTaskContextTimeout)
 	defer cancel()
-	stdout, stderr, err := opts.Runner.Run(ctx, repoDir, binary, args...)
+	stdout, stderr, err := opts.Runner.Run(runCtx, repoDir, binary, args...)
 	if err != nil {
+		// Only this call's own limit: a caller that ran out of time or canceled
+		// reports its own cause.
+		if ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return graphStoreDescriptor{}, fmt.Errorf("Graph read-only store unavailable: `entire graph store` timed out after %s", graphTaskContextTimeout)
+		}
 		detail := strings.ToLower(string(stderr) + string(stdout))
 		if strings.Contains(detail, "unknown command") || strings.Contains(detail, "unknown subcommand") {
 			return graphStoreDescriptor{}, errGraphStoreUnsupported

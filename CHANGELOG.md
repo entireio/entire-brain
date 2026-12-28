@@ -5,6 +5,15 @@ All notable changes to `entire-brain` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS the background watcher no longer runs in the throttled background
+  class, where Graph could take many times longer and overrun its time limits,
+  so the code index stopped refreshing. It now runs at low priority, as on
+  Linux. Run `entire brain setup` again to update an installed watcher.
+- When reading the Graph store takes too long, the error now names the time
+  limit instead of `signal: killed`.
+
 ## [0.7.0] - 2026-12-26
 
 ### Upgrade requirements

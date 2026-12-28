@@ -308,7 +308,10 @@ func renderLaunchdPlist(label string, spec daemonSpec) string {
 	// A crash-looping watcher must not spin: 60s between relaunches is far
 	// below the 5m tick, so a healthy daemon never notices the throttle.
 	b.WriteString("  <key>ThrottleInterval</key>\n  <integer>60</integer>\n")
-	b.WriteString("  <key>ProcessType</key>\n  <string>Background</string>\n")
+	// Yield to foreground work the way the systemd unit does. Not ProcessType
+	// Background: macOS throttles that class, and every process it starts, so
+	// hard that Graph overruns the time limits a refresh gives it.
+	b.WriteString("  <key>Nice</key>\n  <integer>10</integer>\n")
 	b.WriteString("  <key>LowPriorityIO</key>\n  <true/>\n")
 	b.WriteString("</dict>\n</plist>\n")
 	return b.String()

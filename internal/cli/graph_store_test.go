@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
@@ -373,4 +374,35 @@ func TestGraphStoreViewMismatchNamesBothBinaries(t *testing.T) {
 	if !strings.Contains(err.Error(), "entire-brain") || !strings.Contains(err.Error(), "Graph") || !strings.Contains(err.Error(), "schema") {
 		t.Fatalf("error does not name both binaries and the schema disagreement: %v", err)
 	}
+}
+
+// The runner kills Graph when a limit passes, which on its own reads as an
+// unexplained "signal: killed".
+func TestFetchGraphStoreNamesItsOwnTimeLimit(t *testing.T) {
+	repo := t.TempDir()
+	killed := errors.New("signal: killed")
+	fetch := func(ctx context.Context) error {
+		_, err := fetchGraphStore(ctx, Options{Runner: killedAtDeadlineRunner{err: killed}}, repo, "", "")
+		return err
+	}
+	synctest.Test(t, func(t *testing.T) {
+		err := fetch(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "timed out after "+graphTaskContextTimeout.String()) {
+			t.Fatalf("error does not name the time limit: %v", err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := fetch(ctx); !errors.Is(err, killed) || strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("blamed the store limit for the caller's deadline: %v", err)
+		}
+	})
+}
+
+type killedAtDeadlineRunner struct{ err error }
+
+func (r killedAtDeadlineRunner) Run(ctx context.Context, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+	<-ctx.Done()
+	return nil, nil, r.err
 }
