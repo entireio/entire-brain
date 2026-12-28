@@ -212,7 +212,7 @@ func TestUnattendedPassesDoNotAskAgainWhileCheckpointRefsAreUnchanged(t *testing
 	// just as unattended.
 	refresh := watchDeterministicRefreshOptions(false)
 	refresh.skipTranscriptSweep = true
-	if err := runRefreshExportPhase(context.Background(), opts, refresh, false, nil); err != nil {
+	if _, err := runRefreshExportPhase(context.Background(), opts, refresh, false, nil); err != nil {
 		t.Fatalf("watch consolidation export: %v", err)
 	}
 	if got := countCalls(runner, unreadableExplainKey()); got != 1 {
@@ -472,11 +472,30 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 				runner.responses[fakeCommandKey("git", "config", "--get-regexp", `\.promisor$`)] = fakeCommandResponse{stdout: "remote.origin.promisor true\n"}
 			}
 
+			rec := hostedSyncAnchoredFact("recover this decision", opts.Now(), factAnchor{
+				SessionID: "session-two", CheckpointID: unreadableRemoteID, Transcript: "sessions/main/two.jsonl",
+			})
+			rec.Origin = factstore.OriginDistilled
+			if err := factstore.Write(storage.BrainDir, []factRecord{rec}); err != nil {
+				t.Fatal(err)
+			}
+			assertVisible := func(want bool) {
+				t.Helper()
+				rows, err := factstore.LoadForAgent(storage.BrainDir, "")
+				if err != nil || len(rows) > 1 || (len(rows) == 1) != want || (want && rows[0].ID != rec.ID) {
+					t.Fatalf("visible = %v, want %v: %v", rows, want, err)
+				}
+				if raw, err := factstore.Load(storage.BrainDir); err != nil || len(raw) != 1 || raw[0].ID != rec.ID {
+					t.Fatalf("lost original record: %v, %v", raw, err)
+				}
+			}
+			assertVisible(true)
 			// The second checkpoint's files go missing and Entire cannot find it.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
 			listBoth("")
 			setUnreadableFingerprint(runner, repoDir, "tip-2")
 			unattended("first export after the checkpoint turned unreadable")
+			assertVisible(false)
 			unattended("next export, refs unchanged")
 			setUnreadableFingerprint(runner, repoDir, "tip-3")
 			advanceClock(&opts, unreadableRetryWait(1))
@@ -508,6 +527,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			listBoth("")
 			setUnreadableFingerprint(runner, repoDir, "tip-5")
 			unattended("export after a refused pass, unreadable again")
+			assertVisible(false)
 
 			// The files come back.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
@@ -517,6 +537,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("the session did not return once its checkpoint read again")
 			}
+			assertVisible(true)
 		})
 	}
 }
@@ -928,6 +949,7 @@ func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, _, storage, runner := publishBothThenLoseOne(t)
+			rec := storedSessionMemory(t, opts, storage.BrainDir)
 			if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
 				t.Fatalf("setup: the worker failed its prepass: %s", out)
 			}
@@ -944,6 +966,7 @@ func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
 				t.Fatal("a partial export dropped the record of a checkpoint it never listed")
 			}
 
+			checkSessionMemory(t, storage.BrainDir, rec, false)
 			runWorkerOnce(t, opts)
 			if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("after a partial export, the next full export lost the unreadable checkpoint's session")
@@ -1040,45 +1063,40 @@ func TestASessionUnavailableBeforeItsCheckpointTurnsUnreadableKeepsItsFacts(t *t
 	}
 }
 
-// While the brain skips checkpoints it could not read, its catalog is partial
-// in the same way a branch-scoped export's is: those checkpoints' sessions
-// may be missing from it. The mirror must not judge membership then, so no
-// fact is deleted on a catalog the brain knows is incomplete. A record that
-// only waits to be asked again does not make the catalog partial.
-func TestMirrorSkipsWhileCheckpointsAreSkipped(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		retry      bool
-		wantMirror bool
-	}{
-		{"skipped checkpoint", false, false},
-		{"retry record only", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			brainDir := writePrivacyFixture(t)
-			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-			facts := []factRecord{{
-				ID: "fact:from-skipped", Kind: factKindDecision, Text: "distilled from a session whose checkpoint is skipped",
-				Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
-				Provenance: []factAnchor{{SessionID: "session-not-in-this-window", Transcript: "sessions/other/older.jsonl"}},
-			}}
-			if err := factstore.Write(brainDir, facts); err != nil {
-				t.Fatal(err)
-			}
-			ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "refs", Checkpoints: map[string]unreadableCheckpointRecord{
-				unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Retry: tc.retry},
-			}}
-			if err := saveUnreadableCheckpoints(context.Background(), brainDir, ledger); err != nil {
-				t.Fatal(err)
-			}
-			counts, err := mirrorBrainToCheckpointCatalog(brainDir, now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if acted := !counts.empty(); acted != tc.wantMirror {
-				t.Fatalf("mirror acted = %v, want %v: %+v", acted, tc.wantMirror, counts)
-			}
+// An unreadable checkpoint protects its own memories without delaying
+// removal of a different checkpoint the user explicitly deleted.
+func TestMirrorSeparatesSkippedAndDeletedCheckpoints(t *testing.T) {
+	brainDir := writePrivacyFixture(t)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	var facts []factRecord
+	for _, id := range []string{unreadableRemoteID, "ddd444ddd444", "ccc333ccc333", ""} {
+		facts = append(facts, factRecord{
+			ID: "fact:from-" + id, Kind: factKindDecision, Text: "memory from " + id,
+			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
+			Provenance: []factAnchor{{CheckpointID: id, SessionID: "missing-" + id, Transcript: "sessions/other/older.jsonl"}},
 		})
+	}
+	if err := factstore.Write(brainDir, facts); err != nil {
+		t.Fatal(err)
+	}
+	ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "refs", Checkpoints: map[string]unreadableCheckpointRecord{
+		unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now},
+	}}
+	if err := saveUnreadableCheckpoints(t.Context(), brainDir, ledger); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := mirrorBrainToCheckpointCatalog(t.Context(), brainDir, map[string]bool{unreadableRemoteID: true, "ddd444ddd444": true}, now)
+	if err != nil || counts.FactsDeleted != 1 {
+		t.Fatalf("mirror: %+v, %v", counts, err)
+	}
+	remaining, err := factstore.Load(brainDir)
+	if err != nil || len(remaining) != 3 {
+		t.Fatalf("unexpected remaining records: %+v, %v", remaining, err)
+	}
+	for _, f := range remaining {
+		if f.ID == "fact:from-ddd444ddd444" {
+			t.Fatal("confirmed deletion was blocked by an unrelated checkpoint")
+		}
 	}
 }
 
@@ -1223,7 +1241,7 @@ func holdExportPass(t *testing.T, brainDir string) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- brainstore.WithExportPassLock(brainDir, 0, nil, func() error {
+		done <- brainstore.WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
 			close(inside)
 			<-release
 			return nil
@@ -1268,8 +1286,8 @@ func TestARequestedRefreshDoesNotRunAlongsideAnotherExport(t *testing.T) {
 	t.Cleanup(func() { exportPassLockWait = old })
 	holdExportPass(t, storage.BrainDir)
 
-	if _, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err == nil {
-		t.Fatal("the refresh succeeded while another export held the brain")
+	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err == nil || !strings.Contains(out, exportWaitStatus) {
+		t.Fatalf("expected a reported lock wait and timeout, got %v, %s", err, out)
 	}
 	if n := countCalls(runner, unreadableExplainKey()); n != 0 {
 		t.Fatalf("the refresh asked Entire %d times while another export held the brain", n)
@@ -1419,16 +1437,16 @@ func TestAnUnreadableAnswerAfterAnyOtherOutcomeStartsTheWaitOver(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	failure := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Reason: checkpointErrorFetchFailed}}
 	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID}}
-	ledger := nextUnreadableCheckpoints(unreadableCheckpoints{}, "tip-1", asked, failure, nil, nil, true, now)
-	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, true, now)
+	ledger := nextUnreadableCheckpoints(unreadableCheckpoints{}, "tip-1", asked, failure, nil, nil, now)
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, now)
 	if got := ledger.Checkpoints[unreadableRemoteID].Attempts; got != 2 {
 		t.Fatalf("two unreadable answers in a row recorded %d attempts, want 2", got)
 	}
-	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, nil, nil, nil, true, now)
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, nil, nil, nil, now)
 	if record := ledger.Checkpoints[unreadableRemoteID]; !record.Retry {
 		t.Fatalf("a recorded checkpoint that read is not a retry record: %+v", record)
 	}
-	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, true, now)
+	ledger = nextUnreadableCheckpoints(ledger, "tip-1", asked, failure, nil, nil, now)
 	record := ledger.Checkpoints[unreadableRemoteID]
 	if record.Attempts != 1 || !record.NotBefore.Equal(now.Add(unreadableRetryWait(1))) {
 		t.Fatalf("the wait did not start over: %d attempts, not before %s", record.Attempts, record.NotBefore)
@@ -1466,7 +1484,7 @@ func TestARecordWithoutAWaitIsSkippedOnlyWhileTheRefsStand(t *testing.T) {
 			}
 			// A pass that skips it under other records' new refs must not make
 			// it look asked about under them.
-			next := nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, true, now)
+			next := nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, now)
 			next.Fingerprint = "tip-2"
 			if _, skipped := next.skippable("tip-2", now)[unreadableRemoteID]; skipped {
 				t.Fatal("an earlier record took on refs it was never asked about under")
@@ -1474,7 +1492,7 @@ func TestARecordWithoutAWaitIsSkippedOnlyWhileTheRefsStand(t *testing.T) {
 
 			// Saved by a pass that skipped it and loaded again, it is the same
 			// record: sessions kept, still skipped only while the refs stand.
-			if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, true, now)); err != nil {
+			if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, now)); err != nil {
 				t.Fatal(err)
 			}
 			reloaded := loadUnreadableCheckpoints(brainDir)
@@ -1509,7 +1527,8 @@ func TestARecordWithoutAWaitOrKnownRefsIsAskedAgain(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	ledger := loadUnreadableCheckpoints(brainDir)
-	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, ledger.skippable("tip-1", now), nil, false, now)); err != nil {
+	state := unreadableCheckpointState{brainDir: brainDir, previous: ledger, fingerprint: "tip-1"}
+	if err := state.save(ctx, nil, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	reloaded := loadUnreadableCheckpoints(brainDir)
@@ -1565,7 +1584,7 @@ func TestAReadOfARecordedCheckpointIsTimed(t *testing.T) {
 	seen := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	previous := unreadableCheckpoints{Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: {Reason: checkpointErrorFetchFailed, FirstSeen: seen, LastSeen: seen, Attempts: 1, NotBefore: seen.Add(time.Hour), Fingerprint: "tip-1"}}}
 	read := seen.Add(2 * time.Hour)
-	record := nextUnreadableCheckpoints(previous, "tip-1", []checkpointListEntry{{CheckpointID: unreadableRemoteID}}, nil, nil, nil, true, read).Checkpoints[unreadableRemoteID]
+	record := nextUnreadableCheckpoints(previous, "tip-1", []checkpointListEntry{{CheckpointID: unreadableRemoteID}}, nil, nil, nil, read).Checkpoints[unreadableRemoteID]
 	if !record.Retry || !record.LastSeen.Equal(read) {
 		t.Fatalf("a recorded checkpoint that read again is not a retry timed at the read: %+v", record)
 	}
@@ -1582,7 +1601,7 @@ func TestARecordMadeWithoutReadableRefsIsAskedAgainAfterItsWait(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	failure := []checkpointReadFailure{{CheckpointID: unreadableRemoteID, Class: checkpointReadUnreadable, Reason: "checkpoint not found"}}
 	asked := []checkpointListEntry{{CheckpointID: unreadableRemoteID}}
-	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(unreadableCheckpoints{}, "", asked, failure, nil, nil, true, now)); err != nil {
+	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(unreadableCheckpoints{}, "", asked, failure, nil, nil, now)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1592,7 +1611,7 @@ func TestARecordMadeWithoutReadableRefsIsAskedAgainAfterItsWait(t *testing.T) {
 	if _, ok := skipped[unreadableRemoteID]; !ok {
 		t.Fatal("setup: the record was not skipped inside its wait")
 	}
-	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, skipped, nil, true, now.Add(10*time.Minute))); err != nil {
+	if err := saveUnreadableCheckpoints(ctx, brainDir, nextUnreadableCheckpoints(ledger, "tip-1", nil, nil, skipped, nil, now.Add(10*time.Minute))); err != nil {
 		t.Fatal(err)
 	}
 

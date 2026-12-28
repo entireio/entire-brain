@@ -65,7 +65,7 @@ func TestTerseShapes(t *testing.T) {
 			lines: []string{
 				"Brain turns this repo's history and past AI sessions into memories your agents recall while they work.",
 				"✓ Brain built — queryable now (4s)",
-				"− Distillation skipped — run `entire brain setup` again anytime",
+				"− Distillation skipped — run `entire brain setup --backfill` to import history",
 				"✓ Watcher installed — keeps the brain fresh; starts at login",
 			},
 		},
@@ -93,7 +93,7 @@ func TestTerseShapes(t *testing.T) {
 			lines: []string{
 				"Brain turns this repo's history and past AI sessions into memories your agents recall while they work.",
 				"✓ Brain built — queryable now (4s)",
-				"− 274 sessions found, but no agent CLI to distill them — install claude or codex, then re-run `entire brain setup`",
+				"− 274 sessions found, but no agent CLI to distill them — install claude or codex, then run `entire brain setup --backfill`",
 				"✓ Watcher installed — keeps the brain fresh; starts at login",
 			},
 		},

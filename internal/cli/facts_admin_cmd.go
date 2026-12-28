@@ -23,6 +23,7 @@ func newFactsCommand(opts Options) *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	cmd.AddCommand(newFactsTreeCommand(opts))
+	cmd.AddCommand(newMemoriesCurateCommand(opts))
 	cmd.AddCommand(newFactsFilesCommand(opts))
 	cmd.AddCommand(newFactsImportCommand(opts))
 	cmd.AddCommand(newFactsStatusCommand(opts))
@@ -271,7 +272,7 @@ func newFactsOutlineCommand(opts Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			facts, err := factstore.Load(brainDir)
+			facts, err := factstore.LoadVisible(brainDir)
 			if err != nil {
 				return err
 			}
@@ -327,7 +328,7 @@ func newFactsMapCommand(opts Options) *cobra.Command {
 			// fingerprint still matches — so a summary for a changed subtree is
 			// hidden rather than shown stale, and no `facts outline` run is required
 			// to see the map.
-			facts, err := factstore.Load(brainDir)
+			facts, err := factstore.LoadVisible(brainDir)
 			if err != nil {
 				return err
 			}

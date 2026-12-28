@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
 
@@ -164,11 +167,7 @@ type checkpointReadFailure struct {
 // the recorded checkpoints, so they cost no connection.
 var errCheckpointsUnreadable = errors.New("checkpoint_unreadable")
 
-// unreadableCheckpointsPath records checkpoints Entire answered for but could
-// not read, so unattended passes stop asking about them.
-const unreadableCheckpointsPath = "export/unreadable-checkpoints.json"
-
-const unreadableCheckpointsVersion = 1
+const unreadableCheckpointsVersion = bmanifest.UnreadableCheckpointsVersion
 
 // A recorded checkpoint is not asked about again before a wait has passed:
 // unreadableRetryWaitMin after the first unreadable answer, doubling with
@@ -187,65 +186,24 @@ func unreadableRetryWait(attempts int) time.Duration {
 	return min(wait, unreadableRetryWaitMax)
 }
 
-type unreadableCheckpoints struct {
-	Version int `json:"version"`
-	// Fingerprint is the checkpoint refs as they stood at the last save. It
-	// stands in for the fingerprint of a record written before records kept
-	// their own.
-	Fingerprint string                                `json:"fingerprint"`
-	Checkpoints map[string]unreadableCheckpointRecord `json:"checkpoints"`
-}
-
-type unreadableCheckpointRecord struct {
-	Reason    string    `json:"reason"`
-	FirstSeen time.Time `json:"first_seen"`
-	LastSeen  time.Time `json:"last_seen"`
-	// Sessions are the identities the brain had published from this
-	// checkpoint. Every export lists them as unavailable, so their facts are
-	// not treated as deleted while the checkpoint cannot be read.
-	Sessions []bmanifest.UnavailableSession `json:"sessions,omitempty"`
-	// Retry marks a record whose checkpoint the last pass asked about without
-	// getting "unreadable" back (it read, or the read failed for a reason
-	// that clears), or one made for sessions published as unavailable while
-	// their checkpoint still read. No pass skips it and status does not count
-	// it. It keeps its sessions tied to the checkpoint, and every export lists
-	// the ones it does not serve as unavailable, until the published manifest
-	// serves all of them; it is removed then.
-	Retry bool `json:"retry,omitempty"`
-	// Attempts counts the unreadable answers in a row, which sets the wait.
-	Attempts int `json:"attempts,omitempty"`
-	// NotBefore is when the wait ends. Unattended passes do not ask before
-	// it, even when the refs moved: every new checkpoint moves them.
-	NotBefore time.Time `json:"not_before,omitzero"`
-	// Fingerprint is the checkpoint refs as they stood when this checkpoint
-	// was last asked about. While it is unchanged nothing new can have
-	// arrived for the checkpoint.
-	Fingerprint string `json:"fingerprint,omitempty"`
-}
+type unreadableCheckpoints bmanifest.UnreadableCheckpoints
+type unreadableCheckpointRecord = bmanifest.UnreadableCheckpointRecord
 
 // retriesOnTimeAlone says the answer can change without new checkpoint data:
 // a fetch that failed or was refused the key leaves it open whether the
 // checkpoint exists, and the network or the key comes back without a ref
 // moving. A record written before records kept a wait has no time to retry
 // at, and keeps waiting for the refs to move until it is asked about again.
-func (r unreadableCheckpointRecord) retriesOnTimeAlone() bool {
+func retriesOnTimeAlone(r unreadableCheckpointRecord) bool {
 	return r.Attempts > 0 && (r.Reason == checkpointErrorFetchFailed || r.Reason == checkpointErrorAuthDenied)
 }
 
 func unreadableCheckpointsFile(brainDir string) string {
-	return filepath.Join(brainDir, filepath.FromSlash(unreadableCheckpointsPath))
+	return filepath.Join(brainDir, filepath.FromSlash(bmanifest.UnreadableCheckpointsPath))
 }
 
 func loadUnreadableCheckpoints(brainDir string) unreadableCheckpoints {
-	empty := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Checkpoints: map[string]unreadableCheckpointRecord{}}
-	data, err := os.ReadFile(unreadableCheckpointsFile(brainDir))
-	if err != nil {
-		return empty
-	}
-	var ledger unreadableCheckpoints
-	if err := json.Unmarshal(data, &ledger); err != nil || ledger.Version != unreadableCheckpointsVersion || ledger.Checkpoints == nil {
-		return empty
-	}
+	ledger := unreadableCheckpoints(bmanifest.LoadUnreadableCheckpoints(brainDir))
 	// A record written before records kept their own refs was asked about
 	// under the ledger's. It counts no attempts; one that does and has no
 	// refs was asked about while they could not be read, and stays that way.
@@ -272,7 +230,7 @@ func (l unreadableCheckpoints) skippable(fingerprint string, now time.Time) map[
 		if now.Before(record.NotBefore) {
 			continue
 		}
-		if record.retriesOnTimeAlone() || fingerprint == "" || record.Fingerprint != fingerprint {
+		if retriesOnTimeAlone(record) || fingerprint == "" || record.Fingerprint != fingerprint {
 			delete(out, id)
 		}
 	}
@@ -290,16 +248,10 @@ func (l unreadableCheckpoints) answered() map[string]unreadableCheckpointRecord 
 	return out
 }
 
-// nextUnreadableCheckpoints is the record after a pass, before the export
-// knows whether it will publish: what it found unreadable, plus what it
-// deliberately left unasked. A recorded checkpoint the pass asked about and
-// got any other outcome for (it read, or failed for a reason that clears)
-// stays as a Retry record, so its sessions are not forgotten if the export
-// then refuses. A recorded checkpoint the pass did not ask about and did not
-// skip is no longer listed, and leaves, but only when the list was the whole
-// catalog: a branch-scoped or limited list leaves out checkpoints that still
-// exist. published names the sessions the brain serves from each checkpoint.
-func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint string, asked []checkpointListEntry, failures []checkpointReadFailure, skipped map[string]unreadableCheckpointRecord, published map[string][]bmanifest.UnavailableSession, completeInventory bool, now time.Time) unreadableCheckpoints {
+// nextUnreadableCheckpoints includes only listed checkpoints. A retry
+// keeps the previous session identities until publication succeeds.
+// The caller preserves unlisted records separately.
+func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint string, asked []checkpointListEntry, failures []checkpointReadFailure, skipped map[string]unreadableCheckpointRecord, published map[string][]bmanifest.UnavailableSession, now time.Time) unreadableCheckpoints {
 	next := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{}}
 	for id, record := range skipped {
 		// Another export may have asked since this one chose to skip it. Its
@@ -336,13 +288,6 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 		record.NotBefore = now.Add(unreadableRetryWait(record.Attempts))
 		record.Sessions = mergeUnavailableSessions(prior.Sessions, published[failure.CheckpointID])
 		next.Checkpoints[failure.CheckpointID] = record
-	}
-	if !completeInventory {
-		for id, record := range previous.Checkpoints {
-			if _, kept := next.Checkpoints[id]; !kept {
-				next.Checkpoints[id] = record
-			}
-		}
 	}
 	return next
 }
@@ -424,29 +369,99 @@ func recordTranscriptUnavailableLocked(brainDir string, byCheckpoint map[string]
 	return saveUnreadableCheckpointsLocked(brainDir, ledger)
 }
 
-// servedSessions is every session the published brain serves.
-func servedSessions(brainDir string) map[bmanifest.UnavailableSession]bool {
-	served := map[bmanifest.UnavailableSession]bool{}
-	for _, sessions := range publishedSessionsByCheckpoint(brainDir) {
-		for _, session := range sessions {
-			served[session] = true
+// Keep alternate sources separate from the retry decision for the failed
+// checkpoint. A partial pass can confirm recovery but cannot disprove it
+// merely by omitting a session.
+func updateRecoveredSources(current *unreadableCheckpoints, served []exportSession, complete bool) bool {
+	recovered := make(map[string]string)
+	// Visibility follows the session ID across checkpoint and branch changes.
+	// Only retain evidence for sessions affected by an outstanding failure.
+	for _, record := range current.Checkpoints {
+		for _, session := range record.Sessions {
+			id := session.SessionID
+			recovered[id] = ""
+			if !complete {
+				recovered[id] = current.RecoveredBy[id]
+			}
 		}
 	}
-	return served
+	// A checkpoint with a pending retry for a sibling still counts
+	// as failed when checking an omitted session's local anchor.
+	if !complete {
+		for id, source := range current.RecoveredBy {
+			if current.Checkpoints[source].Retry {
+				recovered[id] = source
+			}
+		}
+	}
+	for _, session := range served {
+		if _, tracked := recovered[session.SessionID]; tracked || current.Checkpoints[session.LatestCheckpoint].Retry {
+			recovered[session.SessionID] = session.LatestCheckpoint
+		}
+	}
+	ledger := bmanifest.UnreadableCheckpoints(*current)
+	ledger.RecoveredBy = recovered
+	maps.DeleteFunc(recovered, func(id, _ string) bool { return !ledger.HasRecoveredSource(id) })
+	changed := !maps.Equal(current.RecoveredBy, recovered)
+	current.RecoveredBy = recovered
+	return changed
 }
 
-// publishedSessionsByCheckpoint is what the published brain serves from each
-// checkpoint, keyed by the checkpoint it was last read from.
-func publishedSessionsByCheckpoint(brainDir string) map[string][]bmanifest.UnavailableSession {
-	manifest, err := bmanifest.Load(brainDir)
-	if err != nil || manifest == nil {
-		return nil
+// A session can move to another checkpoint, or leave a partial catalog,
+// before its original checkpoint fails. Its local anchors still identify
+// the failed source even when the current manifest no longer does.
+func sessionsForFailedCheckpoints(brainDir string, failures []checkpointReadFailure, current unreadableCheckpoints) (map[string][]bmanifest.UnavailableSession, []exportSession) {
+	out := make(map[string][]bmanifest.UnavailableSession)
+	for _, failure := range failures {
+		if failure.Class == checkpointReadUnreadable {
+			out[failure.CheckpointID] = nil
+		}
 	}
-	out := map[string][]bmanifest.UnavailableSession{}
-	for _, session := range manifest.Sessions {
-		out[session.LatestCheckpoint] = append(out[session.LatestCheckpoint], bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch})
+	if len(out) == 0 {
+		return nil, nil
 	}
-	return out
+	type source struct{ checkpoint, session string }
+	known := make(map[source]bool)
+	var served []exportSession
+	manifest, _ := bmanifest.Load(brainDir)
+	if manifest != nil {
+		served = manifest.Sessions
+		for _, session := range manifest.Sessions {
+			id := session.LatestCheckpoint
+			if _, failed := out[id]; failed {
+				known[source{id, session.SessionID}] = true
+				out[id] = append(out[id], bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch})
+			}
+		}
+	}
+	// After a partial export, the replacement may have no catalog entry
+	// or local anchor of its own. Keep its identity if it too fails.
+	addMissing := func(id string, session bmanifest.UnavailableSession) {
+		key := source{id, session.SessionID}
+		if _, failed := out[id]; failed && !known[key] {
+			known[key] = true
+			out[id] = append(out[id], session)
+		}
+	}
+	for _, record := range current.Checkpoints {
+		for _, session := range record.Sessions {
+			addMissing(current.RecoveredBy[session.SessionID], session)
+		}
+	}
+	// Keep catalog evidence even if the local memory store cannot be read.
+	// The visibility filter also checks the checkpoint on each anchor.
+	records, _ := factstore.Load(brainDir)
+	for _, rec := range records {
+		if rec.Origin != factstore.OriginDistilled || factstore.HasExplicitAnchor(rec) {
+			continue
+		}
+		for _, anchor := range rec.Provenance {
+			if anchor.Transcript != "" && anchor.SessionID != "" {
+				addMissing(anchor.CheckpointID, bmanifest.UnavailableSession{SessionID: anchor.SessionID, Branch: rec.Branch})
+			}
+		}
+	}
+	return out, served
 }
 
 // unreadableReason is the cause as a person would search for it: the host's
@@ -625,7 +640,9 @@ type unreadableCheckpointState struct {
 	// completeInventory says the export lists the whole catalog, so a
 	// recorded checkpoint missing from its list is gone.
 	completeInventory bool
-	// recorded is the record as this pass saved it.
+	// A partial pass cannot clear a record it never listed. A complete
+	// pass can retire it only after publishing the new catalog.
+	unlisted map[string]bool
 	recorded unreadableCheckpoints
 }
 
@@ -677,25 +694,29 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
 		current := loadUnreadableCheckpoints(s.brainDir)
 		previous := mergeUnreadableLedgers(s.previous, current)
-		var published map[string][]bmanifest.UnavailableSession
-		for _, failure := range failures {
-			if failure.Class == checkpointReadUnreadable {
-				published = publishedSessionsByCheckpoint(s.brainDir)
-				break
-			}
-		}
-		s.recorded = nextUnreadableCheckpoints(previous, s.fingerprint, asked, failures, s.skipped, published, s.completeInventory, now)
-		// This export's list says nothing about a record another export
-		// added or changed after this one loaded the record: the checkpoint
-		// may have appeared after the list was made.
+		published, served := sessionsForFailedCheckpoints(s.brainDir, failures, current)
+		s.recorded = nextUnreadableCheckpoints(previous, s.fingerprint, asked, failures, s.skipped, published, now)
+		s.recorded.RecoveredBy = current.RecoveredBy
+		s.unlisted = make(map[string]bool)
 		for id, record := range current.Checkpoints {
-			if _, kept := s.recorded.Checkpoints[id]; kept {
+			if _, listed := s.recorded.Checkpoints[id]; listed {
 				continue
 			}
-			if loaded, known := s.previous.Checkpoints[id]; known && reflect.DeepEqual(loaded, record) {
-				continue
+			// A later refusal would leave the old manifest serving these
+			// sessions. A changed record may also postdate our inventory.
+			loaded, known := s.previous.Checkpoints[id]
+			if !s.completeInventory || (known && reflect.DeepEqual(loaded, record)) {
+				s.unlisted[id] = true
+				// A partial list says nothing about the checkpoint. Preserve
+				// its own fingerprint and retry time across changes to other refs.
+				record.Retry = record.Retry || s.completeInventory
 			}
 			s.recorded.Checkpoints[id] = record
+		}
+		// The last successful catalog may already serve the failed
+		// checkpoint's sessions through a different checkpoint.
+		if len(served) > 0 {
+			updateRecoveredSources(&s.recorded, served, false)
 		}
 		if len(s.recorded.Checkpoints) == 0 && len(current.Checkpoints) == 0 {
 			return nil
@@ -708,44 +729,68 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 // a refusal, and to keep the sessions of a checkpoint that reads again until
 // the brain serves them.
 func (s *unreadableCheckpointState) commit(ctx context.Context) error {
-	if s == nil {
+	if s == nil || len(s.recorded.Checkpoints) == 0 {
 		return nil
 	}
-	answered := s.recorded.answered()
-	if len(answered) == len(s.recorded.Checkpoints) {
-		return nil
-	}
-	retries := s.recorded.Checkpoints
-	s.recorded.Checkpoints = answered
-	// Only this pass's retry records go, only while the record on disk still
-	// marks them as retries, and only once the new manifest serves every
-	// session that record holds: a checkpoint whose metadata reads again can
-	// still lack transcripts, and the record is then the only thing tying its
-	// sessions to it.
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
-		current := loadUnreadableCheckpoints(s.brainDir)
-		served := servedSessions(s.brainDir)
-		changed := false
-		for id, record := range retries {
-			latest, ok := current.Checkpoints[id]
-			if !record.Retry || !ok || !latest.Retry {
-				continue
-			}
-			stillUnserved := false
-			for _, session := range latest.Sessions {
-				stillUnserved = stillUnserved || !served[session]
-			}
-			if stillUnserved {
-				continue
-			}
-			delete(current.Checkpoints, id)
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		return saveUnreadableCheckpointsLocked(s.brainDir, current)
+		return clearPublishedFailuresLocked(s.brainDir, s, nil)
 	})
+}
+
+// A routed pass can clear only its own retries. A limited direct pass
+// has no routed answers, but the checkpoints it published now read.
+func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointState, direct []exportSession) error {
+	current := loadUnreadableCheckpoints(brainDir)
+	if len(current.Checkpoints) == 0 {
+		return nil
+	}
+	read := make(map[string]bool, len(direct))
+	for _, session := range direct {
+		read[session.LatestCheckpoint] = true
+	}
+	manifest, err := bmanifest.Load(brainDir)
+	if err != nil || manifest == nil {
+		return err
+	}
+	served := servedSessionIDs(manifest.Sessions)
+	changed := false
+	for id, record := range current.Checkpoints {
+		if routed != nil {
+			saved := routed.recorded.Checkpoints[id]
+			if !record.Retry || !saved.Retry {
+				continue
+			}
+			if routed.unlisted[id] {
+				// Another writer may have added a session since discovery.
+				if routed.completeInventory && reflect.DeepEqual(record, saved) {
+					delete(current.Checkpoints, id)
+					changed = true
+				}
+				continue
+			}
+		} else if !read[id] {
+			continue
+		}
+		before := len(record.Sessions)
+		record.Sessions = slices.DeleteFunc(record.Sessions, func(session bmanifest.UnavailableSession) bool {
+			return served[session.SessionID]
+		})
+		switch {
+		case len(record.Sessions) == 0:
+			delete(current.Checkpoints, id)
+		case len(record.Sessions) < before || !record.Retry:
+			record.Retry = true
+			current.Checkpoints[id] = record
+		default:
+			continue
+		}
+		changed = true
+	}
+	recoveredChanged := updateRecoveredSources(&current, manifest.Sessions, routed != nil && routed.completeInventory)
+	if recoveredChanged || changed {
+		return saveUnreadableCheckpointsLocked(brainDir, current)
+	}
+	return nil
 }
 
 // ids lists every checkpoint this export goes without: the ones it found
@@ -768,19 +813,17 @@ func (s *unreadableCheckpointState) skippedSessions() []bmanifest.UnavailableSes
 	return s.sessionsOf(s.ids())
 }
 
-// unavailableSessions are the published sessions every record holds, retry
-// records included: a checkpoint that reads again can name fewer sessions
-// than the brain published from it. They go straight into the manifest's
-// unavailable list, minus the ones the export serves, instead of back through
-// selection, so they need no transcript bytes and come out the same on every
-// export and in every clone, partial or not.
+// Include retry records because a readable checkpoint can still lack
+// transcripts. Partial exports preserve confirmed alternate sources.
 func (s *unreadableCheckpointState) unavailableSessions() []bmanifest.UnavailableSession {
 	if s == nil {
 		return nil
 	}
 	ids := make([]string, 0, len(s.recorded.Checkpoints))
 	for id := range s.recorded.Checkpoints {
-		ids = append(ids, id)
+		if !s.completeInventory || !s.unlisted[id] {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 	return s.sessionsOf(ids)
@@ -794,5 +837,11 @@ func (s *unreadableCheckpointState) sessionsOf(ids []string) []bmanifest.Unavail
 	for _, id := range ids {
 		lists = append(lists, s.recorded.Checkpoints[id].Sessions)
 	}
-	return mergeUnavailableSessions(lists...)
+	sessions := mergeUnavailableSessions(lists...)
+	if !s.completeInventory {
+		sessions = slices.DeleteFunc(sessions, func(session bmanifest.UnavailableSession) bool {
+			return bmanifest.UnreadableCheckpoints(s.recorded).HasRecoveredSource(session.SessionID)
+		})
+	}
+	return sessions
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
@@ -40,13 +41,10 @@ type checkpointCatalog struct {
 // or a branch-scoped / checkpoint-limited export wrote a partial catalog).
 func catalogFromManifest(manifest *exportManifest) (checkpointCatalog, bool) {
 	catalog := checkpointCatalog{ids: map[string]bool{}, rels: map[string]bool{}}
-	if manifest == nil || manifest.Sources == nil || manifest.Sources.Sessions == nil {
+	if !factstore.HasFullSessionCatalog(manifest) {
 		return catalog, false
 	}
 	source := manifest.Sources.Sessions
-	if source.CheckpointLimit != 0 || (source.Scope != "" && source.Scope != exportScopeAll) {
-		return catalog, false
-	}
 	for _, session := range source.Sessions {
 		if id := strings.TrimSpace(session.SessionID); id != "" {
 			catalog.ids[id] = true
@@ -89,64 +87,73 @@ func warnLegacyTombstones(out io.Writer, brainDir string) {
 		brainstore.HistoryDirName, len(stones.Excluded), strings.Join(ids, ", "))
 }
 
-// mirrorBrainToCheckpointCatalog applies the mirror rule to the artifacts a
-// session leaves outside the session tree: the brain serves only what the
-// checkpoint refs can back, so after a refresh every provenance anchor citing
-// a session gone from the catalog is dropped. A distilled fact left with no
-// provenance is deleted.
-//
-// Facts this brain did not distill are never touched. Authored facts
-// (`remember`) have no session source to mirror. Anchors without a transcript
-// path are dropped only when the same fact proves, via a transcript anchor,
-// that their session was distilled here — SanitizeForEgress strips transcript
-// anchors on push, so a pulled teammate copy or an import anchor never
-// carries one, and its sessions legitimately live outside this catalog.
-//
-// A partial catalog (branch-scoped or checkpoint-limited export, checkpoints
-// skipped as unreadable, or no session source at all) makes the whole pass a
-// no-op: membership can only be judged against the full catalog.
-func mirrorBrainToCheckpointCatalog(brainDir string, now time.Time) (mirrorCounts, error) {
-	return mirrorBrainToCheckpointCatalogContext(context.Background(), brainDir, now)
+// The CLI records explicit deletions in the clone's common Git directory.
+// An older CLI, another clone, or a damaged file provides no deletion proof.
+// Never derive this path from a supplied manifest.
+func deletedCheckpointIDs(ctx context.Context, runner CommandRunner, repoDir string) map[string]bool {
+	out, _, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, true, "rev-parse", "--git-common-dir")
+	dir := strings.TrimSpace(string(out))
+	if err != nil || dir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(repoDir, dir)
+	}
+	path := filepath.Join(dir, "entire-deleted-checkpoints.json")
+	f, err := os.OpenFile(path, os.O_RDONLY|base.FileLockOpenFlags()|base.MemoryStateReadOpenFlags(), 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if base.RejectOpenFileAlias(path, f, "deleted checkpoints") != nil {
+		return nil
+	}
+	data, err := base.SafeReadAll(f, base.DefaultMaxReadBytes, path)
+	var list struct {
+		IDs []string `json:"checkpoint_ids"`
+	}
+	if err != nil || json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	ids := make(map[string]bool, len(list.IDs))
+	for _, id := range list.IDs {
+		if isCheckpointRefID(id) {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
-func mirrorBrainToCheckpointCatalogContext(ctx context.Context, brainDir string, now time.Time) (mirrorCounts, error) {
+// Absence alone hides a memory. Only remove an anchor after explicit deletion
+// when no checkpoint still serves its session or lists it as unavailable.
+func mirrorBrainToCheckpointCatalog(ctx context.Context, brainDir string, deletedIDs map[string]bool, now time.Time) (mirrorCounts, error) {
 	var counts mirrorCounts
-	manifest, err := bmanifest.Load(brainDir)
-	if err != nil {
-		return counts, err
-	}
-	catalog, ok := catalogFromManifest(manifest)
-	if !ok {
+	if len(deletedIDs) == 0 {
 		return counts, nil
 	}
-	// While the brain skips checkpoints it could not read, their sessions may
-	// be missing from the catalog, so it is partial like a branch-scoped one.
-	// Retry records do not count: their checkpoints were read this time.
-	if len(loadUnreadableCheckpoints(brainDir).answered()) > 0 {
-		return counts, nil
-	}
-	err = brainstore.WithBrainWriteLockContext(ctx, brainDir, func() error {
-		deleted, stripped, err := dropFactsForMissingSessionsLocked(brainDir, catalog, now)
+	err := brainstore.WithBrainWriteLockContext(ctx, brainDir, func() error {
+		manifest, err := bmanifest.Load(brainDir)
 		if err != nil {
 			return err
 		}
-		counts.FactsDeleted, counts.AnchorsStripped = deleted, stripped
-		return nil
+		catalog, ok := catalogFromManifest(manifest)
+		if !ok {
+			return nil
+		}
+		unreadable := loadUnreadableCheckpoints(brainDir).answered()
+		confirmed := func(a factAnchor) bool {
+			id := strings.TrimSpace(a.SessionID)
+			_, skipped := unreadable[a.CheckpointID]
+			return id != "" && deletedIDs[a.CheckpointID] && !skipped && !catalog.ids[id] &&
+				!catalog.rels[brainstore.NormalizeTranscriptPath(a.Transcript)]
+		}
+		counts.FactsDeleted, counts.AnchorsStripped, err = dropDeletedAnchorsLocked(brainDir, confirmed, now)
+		return err
 	})
 	return counts, err
 }
 
-func dropFactsForMissingSessionsLocked(brainDir string, catalog checkpointCatalog, now time.Time) (int, int, error) {
-	anchorPresent := func(anchor factAnchor, localSessions map[string]bool) bool {
-		id := strings.TrimSpace(anchor.SessionID)
-		rel := brainstore.NormalizeTranscriptPath(anchor.Transcript)
-		if rel == "" {
-			// No transcript: only an anchor this fact itself attributes to a
-			// locally distilled session is subject to the mirror.
-			return id == "" || !localSessions[id] || catalog.ids[id]
-		}
-		return catalog.ids[id] || catalog.rels[rel]
-	}
+func dropDeletedAnchorsLocked(brainDir string, confirmed func(factAnchor) bool, now time.Time) (int, int, error) {
 	// Migrate first: this is a write entry point, so legacy branch files
 	// (including stragglers an older binary wrote after migration) fold into
 	// the flat store before the sweep reads it, and the sweep's one Write
@@ -161,32 +168,39 @@ func dropFactsForMissingSessionsLocked(brainDir string, catalog checkpointCatalo
 	deletedTotal, strippedTotal := 0, 0
 	{
 		changed := false
-		deletedIDs := map[string]bool{}
 		kept := make([]factRecord, 0, len(facts))
 		for _, fact := range facts {
-			if fact.Origin == factstore.OriginAuthored || !hasLocalProvenance(fact) {
+			if fact.Origin != factstore.OriginDistilled || fact.Status != factStatusActive || !hasLocalProvenance(fact) {
 				kept = append(kept, fact)
 				continue
 			}
-			localSessions := map[string]bool{}
+			// A compact anchor may be a teammate's only contribution. Remove
+			// it only if this fact proves the local attribution and no other
+			// local transcript for that session is still unconfirmed.
+			removedSessions := map[string]bool{}
 			for _, anchor := range fact.Provenance {
 				if anchor.Transcript != "" {
-					if id := strings.TrimSpace(anchor.SessionID); id != "" {
-						localSessions[id] = true
+					id := strings.TrimSpace(anchor.SessionID)
+					if removed, seen := removedSessions[id]; !seen || removed {
+						removedSessions[id] = confirmed(anchor)
 					}
 				}
 			}
 			remaining := fact.Provenance[:0:0]
 			stripped := 0
 			for _, anchor := range fact.Provenance {
-				if anchorPresent(anchor, localSessions) {
+				remove := confirmed(anchor)
+				if anchor.Transcript == "" {
+					remove = removedSessions[strings.TrimSpace(anchor.SessionID)] && anchor.AddedAt.IsZero() &&
+						(anchor.CheckpointID == "" || remove)
+				}
+				if !remove {
 					remaining = append(remaining, anchor)
 					continue
 				}
 				stripped++
 			}
 			if stripped > 0 && len(remaining) == 0 {
-				deletedIDs[fact.ID] = true
 				deletedTotal++
 				changed = true
 				continue

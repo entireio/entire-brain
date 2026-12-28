@@ -583,7 +583,6 @@ func TestWatchTickRunsShortTermDeltaEveryTick(t *testing.T) {
 		},
 		Refresh: func(ctxArg context.Context) error { t.Fatal("refresh must not run without change"); return nil },
 		Seed:    func(ctxArg context.Context) error { return nil },
-		Distill: func(ctxArg context.Context) error { return nil },
 	}
 	cursorPath := filepath.Join(t.TempDir(), "cursor.json")
 	// Seed the cursor so "no change" is reachable (a zero cursor forces refresh).
@@ -626,7 +625,6 @@ func TestWatchTickFailedDeltaRepairIsBounded(t *testing.T) {
 		},
 		Refresh: func(ctxArg context.Context) error { refreshes++; return nil },
 		Seed:    func(ctxArg context.Context) error { return nil },
-		Distill: func(ctxArg context.Context) error { return nil },
 	}
 	cursorPath := filepath.Join(t.TempDir(), "cursor.json")
 	if err := watch.SaveCursor(cursorPath, watch.Cursor{LastFingerprint: "seed", LastRefreshAt: start.Add(-6 * time.Minute)}); err != nil {
@@ -683,7 +681,6 @@ func TestWatchTickNilDeltaKeepsNormalCadence(t *testing.T) {
 		Fingerprint: func(ctxArg context.Context) string { return "changed-fp" },
 		Refresh:     func(ctxArg context.Context) error { refreshes++; return nil },
 		Seed:        func(ctxArg context.Context) error { return nil },
-		Distill:     func(ctxArg context.Context) error { return nil },
 	}
 	cursorPath := filepath.Join(t.TempDir(), "cursor.json")
 	if err := watch.SaveCursor(cursorPath, watch.Cursor{LastFingerprint: "old-fp", LastRefreshAt: now.Add(-10 * time.Minute)}); err != nil {
@@ -712,7 +709,6 @@ func TestWatchTickConsolidationCadence(t *testing.T) {
 			},
 			Refresh: func(ctxArg context.Context) error { *refreshes++; return nil },
 			Seed:    func(ctxArg context.Context) error { return nil },
-			Distill: func(ctxArg context.Context) error { return nil },
 		}
 	}
 	cursor := watch.Cursor{LastFingerprint: "old-fp", LastRefreshAt: now.Add(-10 * time.Minute)}

@@ -160,7 +160,7 @@ func buildHandoffPacket(manifest *exportManifest, index historyIndex, facts []fa
 		}
 	} else {
 		p.SessionsSinceDistill = len(sessions)
-		p.Warnings = append(p.Warnings, "no distilled facts yet; run `"+base.BrainInvocation(os.LookupEnv, "distill")+"`")
+		p.Warnings = append(p.Warnings, "no distillation timestamp recorded. Check the historical import with `"+base.BrainInvocation(os.LookupEnv, "status")+"`")
 	}
 	return p
 }
@@ -204,7 +204,7 @@ func runBrainHandoff(ctx context.Context, cmd *cobra.Command, opts Options, sess
 	if err != nil {
 		index = historyIndex{} // a handoff without history detail beats no handoff
 	}
-	facts, err := factstore.Load(brainDir)
+	facts, err := factstore.LoadVisible(brainDir)
 	if err != nil {
 		facts = nil
 	}

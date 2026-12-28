@@ -1,6 +1,7 @@
 package brainstore
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestAnUnattendedExportSkipsWhileAnotherRuns(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- WithExportPassLock(brainDir, 0, nil, func() error {
+		done <- WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
 			close(inside)
 			<-release
 			return nil
@@ -26,7 +27,7 @@ func TestAnUnattendedExportSkipsWhileAnotherRuns(t *testing.T) {
 	<-inside
 
 	skipped, ran := false, false
-	err := WithExportPassLock(brainDir, 0, func() { skipped = true }, func() error {
+	err := WithExportPassLock(t.Context(), brainDir, 0, func() { skipped = true }, func() error {
 		ran = true
 		return nil
 	})
@@ -51,7 +52,7 @@ func TestARequestedExportWaitsForTheRunningOne(t *testing.T) {
 	released := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- WithExportPassLock(brainDir, 0, nil, func() error {
+		done <- WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
 			close(inside)
 			time.Sleep(50 * time.Millisecond)
 			close(released)
@@ -60,7 +61,7 @@ func TestARequestedExportWaitsForTheRunningOne(t *testing.T) {
 	}()
 	<-inside
 
-	err := WithExportPassLock(brainDir, 5*time.Second, func() { t.Error("a requested export must not skip") }, func() error {
+	err := WithExportPassLock(t.Context(), brainDir, 5*time.Second, nil, func() error {
 		select {
 		case <-released:
 		default:
@@ -85,14 +86,14 @@ func TestARequestedExportGivesUpAfterItsWait(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- WithExportPassLock(brainDir, 0, nil, func() error {
+		done <- WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
 			close(inside)
 			<-release
 			return nil
 		})
 	}()
 	<-inside
-	err := WithExportPassLock(brainDir, 30*time.Millisecond, nil, func() error {
+	err := WithExportPassLock(t.Context(), brainDir, 30*time.Millisecond, nil, func() error {
 		t.Error("the requested export ran alongside another export")
 		return nil
 	})
@@ -108,14 +109,29 @@ func TestAFailedExportReleasesTheBrain(t *testing.T) {
 	t.Parallel()
 	brainDir := t.TempDir()
 	want := errors.New("export failed")
-	if err := WithExportPassLock(brainDir, 0, nil, func() error { return want }); !errors.Is(err, want) {
+	if err := WithExportPassLock(t.Context(), brainDir, 0, nil, func() error { return want }); !errors.Is(err, want) {
 		t.Fatalf("got %v, want the export's error", err)
 	}
 	ran := false
-	if err := WithExportPassLock(brainDir, 0, func() { t.Fatal("the lock outlived a failed export") }, func() error {
+	if err := WithExportPassLock(t.Context(), brainDir, 0, func() { t.Fatal("the lock outlived a failed export") }, func() error {
 		ran = true
 		return nil
 	}); err != nil || !ran {
 		t.Fatalf("next export: ran=%v err=%v", ran, err)
+	}
+}
+
+func TestCancelRequestedExportWhileWaiting(t *testing.T) {
+	brainDir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
+		return WithExportPassLock(ctx, brainDir, time.Second, cancel, func() error {
+			t.Fatal("a canceled export ran")
+			return nil
+		})
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation while waiting, got %v", err)
 	}
 }

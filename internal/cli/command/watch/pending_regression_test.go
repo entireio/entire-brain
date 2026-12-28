@@ -3,77 +3,49 @@ package watch
 import (
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
-func TestWatchDeferredWorkRetriesWithoutCommit(t *testing.T) {
-	for _, busy := range []bool{false, true} {
-		t.Run(map[bool]string{false: "interval_deferred", true: "busy_distill"}[busy], func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "watch.json")
-			now := time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC)
-			w := DefaultFlags()
-			w.Distill = true
-			w.ConsolidateEvery = 0
-			if !busy {
-				if e := SaveCursor(p, Cursor{LastFingerprint: "old", LastRefreshAt: now.Add(-time.Hour), LastAgentSpendAt: now.Add(-time.Hour)}); e != nil {
-					t.Fatal(e)
-				}
-			}
-			calls, distills := 0, 0
-			s := Steps{Now: func() time.Time { return now }, Fingerprint: func(context.Context) string { return "new" }, Refresh: func(context.Context) error { return nil }, Distill: func(context.Context) error {
-				distills++
-				if busy {
-					return ErrDistillPassBusy
-				}
-				return nil
-			}}
-			Tick(context.Background(), io.Discard, w, p, s, &calls)
-			before := distills
-			now = now.Add(48 * time.Hour)
-			Tick(context.Background(), io.Discard, w, p, s, &calls)
-			if distills != before+1 {
-				t.Fatalf("due work not retried: before=%d after=%d", before, distills)
-			}
-		})
+func TestLegacyWatchArgAndPendingCursorDoNotEnableDistillation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watch.json")
+	if err := os.WriteFile(path, []byte(`{"pending_distill":true,"last_fingerprint":"old"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fp := range []string{"old", "new", "new"} {
+		w := DefaultFlags()
+		cmd := &cobra.Command{}
+		BindFlags(cmd, &w)
+		if err := cmd.ParseFlags([]string{"--distill", "--jobs", "3", "--agent", "codex", "--max-sessions", "10"}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		Tick(context.Background(), io.Discard, w, path, Steps{Now: time.Now, Fingerprint: func(context.Context) string { return fp }, Refresh: func(context.Context) error { return nil }}, &calls)
+		if calls != 0 || !LoadCursor(path).LastAgentSpendAt.IsZero() {
+			t.Fatal("spent tokens on legacy settings")
+		}
 	}
 }
 
-func TestWatchCappedWorkSurvivesRestartWithoutRepeatingSeed(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "watch.json")
-	now := time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC)
+func TestWatchDeferredSeedRetriesWithoutCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watch.json")
+	now := time.Now().UTC()
+	if err := SaveCursor(path, Cursor{LastFingerprint: "old", LastAgentSpendAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	w := DefaultFlags()
-	w.Distill = true
 	w.SeedAgent = "codex"
-	w.ConsolidateEvery = 0
-	calls, seeds, distills, refreshes := 0, 0, 0, 0
-	s := Steps{Now: func() time.Time { return now }, Fingerprint: func(context.Context) string { return "stable" }, Refresh: func(context.Context) error { refreshes++; return nil }, Seed: func(context.Context) error { seeds++; return nil }, Distill: func(context.Context) error {
-		distills++
-		if distills == 1 {
-			return ErrDistillDeferred
+	calls, seeds := 0, 0
+	steps := Steps{Now: func() time.Time { return now }, Fingerprint: func(context.Context) string { return "new" }, Refresh: func(context.Context) error { return nil }, Seed: func(context.Context) error { seeds++; return nil }}
+	for _, want := range []int{0, 1, 1} {
+		Tick(context.Background(), io.Discard, w, path, steps, &calls)
+		if seeds != want {
+			t.Fatalf("got %d seeds, want %d", seeds, want)
 		}
-		return nil
-	}}
-	tick := func() { Tick(context.Background(), io.Discard, w, p, s, &calls) }
-	tick()
-	if c := LoadCursor(p); !c.PendingDistill || c.PendingSeed {
-		t.Fatalf("pending state=%+v", c)
-	}
-	calls = 0 // process restart must not bypass the persisted spend interval.
-	now = now.Add(time.Hour)
-	tick()
-	if distills != 1 {
-		t.Fatal("restart bypassed interval")
-	}
-	now = now.Add(24 * time.Hour)
-	tick()
-	if distills != 2 || seeds != 1 || refreshes != 1 {
-		t.Fatalf("distills=%d seeds=%d refreshes=%d", distills, seeds, refreshes)
-	}
-	now = now.Add(48 * time.Hour)
-	tick()
-	if distills != 2 || LoadCursor(p).PendingDistill {
-		t.Fatal("completed work was retried")
+		now = now.Add(48 * time.Hour)
 	}
 }

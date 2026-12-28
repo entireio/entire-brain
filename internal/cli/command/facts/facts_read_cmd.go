@@ -120,6 +120,7 @@ func NewRecall(cfg Config) *cobra.Command {
 				// healthy corpus.
 				storeWarning = integrity.Warning()
 			}
+			allFacts = factstore.Visible(brainDir, allFacts, manifest)
 			// The store is flat; an explicit --branch narrows to records
 			// stamped with that branch, and nothing is implied from the
 			// checked-out branch.
@@ -131,6 +132,15 @@ func NewRecall(cfg Config) *cobra.Command {
 					}
 				}
 				allFacts = filtered
+			}
+			// Historical replays must never choose today's representatives before
+			// removing future or excluded sessions. Explicit filters are a way to
+			// drill into retained evidence outside the agent collection.
+			if !includeAll && eligibleBefore == "" && sessionDatesPath == "" && len(excludeSessionIDs) == 0 && kind == "" && locus == "" && scope == "" {
+				allFacts, err = factstore.ForAgent(brainDir, allFacts)
+				if err != nil {
+					return err
+				}
 			}
 			// Facts that are not about this repository — preferences, team
 			// conventions, environment details — merge in here, so something

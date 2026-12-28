@@ -145,25 +145,34 @@ func Write(brainDir string, records []factmerge.Record) error {
 }
 
 func writeFlatStore(brainDir string, records []factmerge.Record) error {
+	data, err := MarshalRepository(records)
+	if err != nil {
+		return err
+	}
+	if err := brainstore.WriteBrainRelativeFileAtomic(brainDir, RepositoryPath, data, 0o600); err != nil {
+		return err
+	}
+	return cleanupRepoFactTemps(brainDir)
+}
+
+// MarshalRepository encodes a snapshot without touching the live store.
+func MarshalRepository(records []factmerge.Record) ([]byte, error) {
 	s := repoFactStore{SchemaVersion: repoFactsVersion, Records: make(map[string]json.RawMessage, len(records))}
 	for _, rec := range records {
 		if strings.TrimSpace(rec.ID) == "" {
-			return fmt.Errorf("refusing to store a memory without an id: %q", rec.Text)
+			return nil, fmt.Errorf("refusing to store a memory without an id: %q", rec.Text)
 		}
 		raw, err := json.Marshal(rec)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.Records[rec.ID] = raw
 	}
 	data, err := json.Marshal(s)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := brainstore.WriteBrainRelativeFileAtomic(brainDir, RepositoryPath, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	return cleanupRepoFactTemps(brainDir)
+	return append(data, '\n'), nil
 }
 
 // legacyBranchDirs lists the facts/ subdirectories legacy layouts and released

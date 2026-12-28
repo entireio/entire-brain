@@ -368,7 +368,7 @@ func getUnifiedBatchOptions(repoDir, brainDir, branch string, ids []string, gopt
 	var globalGetIDs map[string]bool
 	if wantFact || wantReview {
 		// Surface a corrupt facts store as an error, not a misleading "not found".
-		facts, ferr := factstore.Load(brainDir)
+		facts, ferr := factstore.LoadVisible(brainDir)
 		if ferr != nil {
 			return nil, nil, ferr
 		}

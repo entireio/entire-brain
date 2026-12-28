@@ -591,7 +591,7 @@ func detectSetupFacts(ctx context.Context, opts Options, setupOpts setupCommandO
 	detected.Agent = setupui.AgentFacts{
 		Model:  strings.TrimSpace(setupOpts.model),
 		Effort: strings.TrimSpace(setupOpts.effort),
-		Remedy: "install codex or claude, then re-run `" + clibase.SetupBrainCommand(brainCmd) + " setup`",
+		Remedy: "install codex or claude, then run `" + clibase.SetupBrainCommand(brainCmd) + " setup --backfill`",
 	}
 	if agent := strings.TrimSpace(setupOpts.agent); agent != "" && agent != "none" && agent != "auto" {
 		detected.Agent.Name = agent
@@ -609,12 +609,6 @@ func detectSetupFacts(ctx context.Context, opts Options, setupOpts setupCommandO
 	detected.Hosted = setupHostedFacts(brainDir, brainCmd)
 
 	return detected, commitsKnown
-}
-
-// setupHookSummary retains the legacy reporting seam without treating a host
-// session-end hook as evidence that Brain maintenance is configured.
-func setupHookSummary(_ setupHookState, _ string) (string, bool) {
-	return "Memory sync runs after commits and distillation", false
 }
 
 // setupPreflightRows wraps the daemon pre-flight warning to the terminal.
@@ -693,8 +687,8 @@ func setupNextSteps(brainCmd string, daemonInstalled bool, pendingSessions int, 
 	}...)
 	if pendingSessions > 0 {
 		next = append(next, setupui.NextStep{
-			Command: cmd + " distill",
-			Why:     "turn " + strconv.Itoa(pendingSessions) + " pending session(s) into facts (spends tokens)",
+			Command: cmd + " setup --backfill",
+			Why:     "continue the historical import (" + strconv.Itoa(pendingSessions) + " pending sessions, spends tokens)",
 		})
 	}
 	if offerConnect {
@@ -712,9 +706,7 @@ func setupNextSteps(brainCmd string, daemonInstalled bool, pendingSessions int, 
 	return next
 }
 
-// setupConsentOverride maps the flags onto the consent gate. --no-backfill and
-// --yes both suppress the prompt; they are the only two ways to answer it
-// without a terminal, and --yes is the only one that can answer it YES.
+// --yes accepts the first offer. Only --backfill can resume a prior selection.
 func setupConsentOverride(setupOpts setupCommandOptions) setupui.Override {
 	switch {
 	case setupOpts.noBackfill:
