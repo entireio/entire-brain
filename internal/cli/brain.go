@@ -185,14 +185,16 @@ func retainUnavailableSources(brainDir string, previous, next *exportManifest) e
 	}
 	source := previous.Sources.Sessions
 	prior := source.UnavailableSessions
+	// The same session can be unavailable on one branch and served on
+	// another. Carry only sessions that had no usable source.
+	previouslyServed := make(map[string]bool, len(source.Sessions))
+	for _, session := range source.Sessions {
+		previouslyServed[session.SessionID] = true
+	}
 	if factstore.HasFullSessionCatalog(previous) {
 		records, err := factstore.Load(brainDir)
 		if err != nil {
 			return err
-		}
-		served := make(map[string]bool, len(source.Sessions))
-		for _, session := range source.Sessions {
-			served[session.SessionID] = true
 		}
 		for _, rec := range records {
 			if rec.Origin != factstore.OriginDistilled || factstore.HasExplicitAnchor(rec) {
@@ -200,7 +202,7 @@ func retainUnavailableSources(brainDir string, previous, next *exportManifest) e
 			}
 			for _, anchor := range rec.Provenance {
 				id := strings.TrimSpace(anchor.SessionID)
-				if anchor.Transcript != "" && id != "" && !served[id] {
+				if anchor.Transcript != "" && id != "" && !previouslyServed[id] {
 					prior = append(prior, bmanifest.UnavailableSession{SessionID: id, Branch: rec.Branch})
 				}
 			}
@@ -214,7 +216,7 @@ func retainUnavailableSources(brainDir string, previous, next *exportManifest) e
 		served[entry.SessionID] = true
 	}
 	for _, entry := range prior {
-		if !served[entry.SessionID] {
+		if !previouslyServed[entry.SessionID] && !served[entry.SessionID] {
 			next.UnavailableSessions = append(next.UnavailableSessions, entry)
 			served[entry.SessionID] = true
 		}

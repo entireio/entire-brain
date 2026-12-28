@@ -206,6 +206,28 @@ func TestPartialExportsPreserveMissingSources(t *testing.T) {
 	checkSessionMemory(t, f.brainDir, rec, true)
 }
 
+func TestPartialExportPreservesRecoveryOnAnotherBranch(t *testing.T) {
+	f, _ := newHostedSyncCmdFixture(t, &hostedFake{})
+	rec := storedSessionMemory(t, f.opts, f.brainDir)
+	recovered := exportManifest{
+		GeneratedAt: f.now, Scope: exportScopeAll,
+		Sessions:            []exportSession{{SessionID: "session-two", Branch: "feature", LatestCheckpoint: readableRemoteID, CreatedAt: f.now}},
+		UnavailableSessions: []bmanifest.UnavailableSession{{SessionID: "session-two", Branch: "main"}},
+	}
+	if err := writeBrainSessionSource(f.brainDir, f.storage.Key, recovered); err != nil {
+		t.Fatal(err)
+	}
+	checkSessionMemory(t, f.brainDir, rec, true)
+	partial := exportManifest{GeneratedAt: f.now, Scope: exportScopeBranch}
+	if err := writeBrainSessionSource(f.brainDir, f.storage.Key, partial); err != nil {
+		t.Fatal(err)
+	}
+	if unavailableSessionIDs(t, f.brainDir)["session-two"] {
+		t.Fatal("partial export carried the old branch's failure after recovery")
+	}
+	checkSessionMemory(t, f.brainDir, rec, true)
+}
+
 func TestBundleExcludesHiddenMemories(t *testing.T) {
 	f, _ := newHostedSyncCmdFixture(t, &hostedFake{})
 	f.writeSessions(t, []exportSession{{SessionID: "other", Branch: "main", CreatedAt: f.now}})
@@ -482,15 +504,19 @@ func TestRefreshCannotMirrorAnotherExportsFallback(t *testing.T) {
 }
 
 func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
+	branchKey := fakeRoutedCheckpointListKey("entire", false)
+	branchArgs := []string{"--scope", "branch"}
 	for _, tc := range []struct {
-		name string
-		key  string
-		args []string
+		name                  string
+		key                   string
+		args                  []string
+		omitBeforeFailure     bool
+		publishAlternateFirst bool
 	}{
-		{"branch", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
-		{"branch before failure", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
-		{"alternate before failure", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
-		{"limited", fakeCommandKey("entire", "checkpoint", "explain", "--json", "--search-all", "--limit", "1"), []string{"--checkpoint-limit", "1"}},
+		{name: "branch", key: branchKey, args: branchArgs},
+		{name: "branch before failure", key: branchKey, args: branchArgs, omitBeforeFailure: true},
+		{name: "alternate before failure", key: branchKey, args: branchArgs, publishAlternateFirst: true},
+		{name: "limited", key: fakeCommandKey("entire", "checkpoint", "explain", "--json", "--search-all", "--limit", "1"), args: []string{"--checkpoint-limit", "1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, repo, storage, runner := publishBothThenLoseOne(t)
@@ -504,19 +530,19 @@ func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
 				}
 			}
 			other := fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
-			if tc.name == "branch before failure" {
+			if tc.omitBeforeFailure {
 				runner.responses[tc.key] = other
 				refresh(tc.args...)
 				checkSessionMemory(t, dir, rec, true)
 			}
-			if tc.name != "alternate before failure" {
+			if !tc.publishAlternateFirst {
 				refresh()
 				checkHeldSessionMemory(t, opts, repo, dir, rec)
 			}
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", readableRemoteID: "session-two"})
 			setUnreadableFingerprint(runner, repo, "tip-3")
 			all := fakeRoutedCheckpointListKey("entire", true)
-			if tc.name == "alternate before failure" {
+			if tc.publishAlternateFirst {
 				runner.responses[all] = fakeCommandResponse{stdout: `[
 					{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
 					{"checkpoint_id":"ccc333ccc333","is_logs_only":true,"session_ids":["session-two"]}
