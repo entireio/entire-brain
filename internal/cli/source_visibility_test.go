@@ -319,3 +319,153 @@ func TestBundleFiltersLegacyMemoriesAndSkipsDerivedFiles(t *testing.T) {
 		}
 	}
 }
+
+func checkHeldSessionMemory(t *testing.T, opts Options, repo, dir string, rec factRecord) {
+	t.Helper()
+	checkSessionMemory(t, dir, rec, false)
+	gate := newSourceBacking(dir).gate(newAnchorContainment(opts.Runner, repo).publishable)
+	batch := pendingEgressRecords(t.Context(), []factRecord{rec}, hostedUploadReceipts{}, gate)
+	if len(batch.records) != 0 || batch.held != 1 {
+		t.Fatalf("outgoing=%d held=%d, want one held memory", len(batch.records), batch.held)
+	}
+}
+
+func TestRefusedRefreshCannotClearPreviousFailure(t *testing.T) {
+	for _, tc := range []struct{ name, list string }{
+		{"empty list", "[]"},
+		{"different unreadable checkpoint", `[{"checkpoint_id":"ccc333ccc333","is_logs_only":true}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, repo, storage, runner := publishBothThenLoseOne(t)
+			dir := storage.BrainDir
+			rec := storedSessionMemory(t, opts, dir)
+			key := fakeRoutedCheckpointListKey("entire", true)
+			refs := fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)
+			runner.responses[refs] = fakeCommandResponse{}
+			setLocalCheckpoints(runner, nil)
+			refresh := func(list string) error {
+				runner.responses[key] = fakeCommandResponse{stdout: list}
+				_, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire")
+				return err
+			}
+			if err := refresh(`[{"checkpoint_id":"bbb222bbb222","is_logs_only":true}]`); !errors.Is(err, errCheckpointsUnreadable) {
+				t.Fatalf("expected first refusal, got %v", err)
+			}
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+			runner.responses[fakeCommandKey("entire", "checkpoint", "explain", "--json", readableRemoteID)] = checkpointNotFound
+			if err := refresh(tc.list); err == nil || !manifestSessionIDs(t, dir)["session-two"] {
+				t.Fatalf("expected second refusal with the old manifest, got %v", err)
+			}
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+
+			// A successful replacement can now retire the missing checkpoint.
+			runner.responses[refs] = fakeCommandResponse{stdout: v1MainRef + "\n"}
+			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+			if err := refresh(`[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`); err != nil {
+				t.Fatal(err)
+			}
+			if len(loadUnreadableCheckpoints(dir).Checkpoints) != 0 || unavailableSessionIDs(t, dir)["session-two"] {
+				t.Fatal("missing checkpoint survived successful publication")
+			}
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+		})
+	}
+}
+
+func TestBranchExportBeforeCheckpointFailure(t *testing.T) {
+	for _, scope := range []string{"branch", "all"} {
+		t.Run(scope, func(t *testing.T) {
+			opts, repo, storage, runner := publishBothThenLoseOne(t)
+			dir := storage.BrainDir
+			rec := storedSessionMemory(t, opts, dir)
+			branch := fakeRoutedCheckpointListKey("entire", false)
+			all := fakeRoutedCheckpointListKey("entire", true)
+			runner.responses[branch] = fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
+			refresh := func(scope string) error {
+				_, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire", "--scope", scope)
+				return err
+			}
+			if err := refresh("branch"); err != nil || manifestSessionIDs(t, dir)["session-two"] {
+				t.Fatalf("expected a partial catalog without session-two: %v", err)
+			}
+			// Omission alone is insufficient. The next read confirms failure.
+			checkSessionMemory(t, dir, rec, true)
+			if scope == "branch" {
+				runner.responses[branch] = runner.responses[all]
+				if err := refresh(scope); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				runner.responses[all] = fakeCommandResponse{stdout: `[{"checkpoint_id":"bbb222bbb222","is_logs_only":true}]`}
+				runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{}
+				setLocalCheckpoints(runner, nil)
+				if err := refresh(scope); !errors.Is(err, errCheckpointsUnreadable) {
+					t.Fatalf("expected refusal, got %v", err)
+				}
+			}
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+
+			// A ref change permits another read. A partial pass that never
+			// makes that read cannot establish recovery.
+			setUnreadableFingerprint(runner, repo, "tip-3")
+			runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{stdout: v1MainRef + "\n"}
+			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+			runner.responses[branch] = fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
+			if err := refresh("branch"); err != nil {
+				t.Fatal(err)
+			}
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+
+			setLocalCheckpoints(runner, map[string]string{unreadableRemoteID: "session-two"})
+			runner.responses[branch] = fakeCommandResponse{stdout: `[{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}]`}
+			if err := refresh("branch"); err != nil {
+				t.Fatal(err)
+			}
+			checkSessionMemory(t, dir, rec, true)
+		})
+	}
+}
+
+func TestRefreshCannotMirrorAnotherExportsFallback(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	dir := storage.BrainDir
+	rec := storedSessionMemory(t, opts, dir)
+	runner.responses[fakeCommandKey("git", "rev-parse", "--git-common-dir")] = fakeCommandResponse{stdout: "common\n"}
+	writeBundleTestFile(t, filepath.Join(repo, "common", "entire-deleted-checkpoints.json"), `{"checkpoint_ids":["bbb222bbb222"]}`)
+	cfg := defaultRefreshCommandOptions()
+	cfg.entireBinary = "entire"
+	cfg.bestEffort, cfg.semantic, cfg.statusAfter = true, false, false
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", readableRemoteID: "session-two"})
+	key := fakeRoutedCheckpointListKey("entire", true)
+	runner.responses[key] = fakeCommandResponse{stdout: `[{"checkpoint_id":"` + readableRemoteID + `","is_logs_only":true,"session_ids":["session-two"]},{"checkpoint_id":"` + unreadableLocalID + `","is_logs_only":true,"session_ids":["session-one"]}]`}
+	ran := false
+	cfg.component = func(name string, err error) {
+		if name != brainComponentSessions {
+			return
+		}
+		if err != nil || !manifestSessionIDs(t, dir)["session-two"] {
+			t.Fatalf("bad first export: %v", err)
+		}
+		checkSessionMemory(t, dir, rec, true)
+		// Publish a fallback after the first export releases its lock.
+		// The first refresh must never use it to confirm a deletion.
+		ran = true
+		setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+		runner.responses[key] = hostCLIFailure("Error: could not list checkpoints")
+		mirror, err := runRefreshExportPhase(t.Context(), opts, cfg, false, nil)
+		m, _ := bmanifest.Load(dir)
+		if err != nil || mirror != nil || manifestSessionIDs(t, dir)["session-two"] || !factstore.HasFullSessionCatalog(m) {
+			t.Fatalf("unexpected fallback: err=%v mirror=%v manifest=%v", err, mirror, manifestSessionIDs(t, dir))
+		}
+		checkSessionMemory(t, dir, rec, false)
+	}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	err := runRefresh(t.Context(), cmd, opts, cfg)
+	if err != nil || !ran {
+		t.Fatalf("invalid run: %v", err)
+	}
+	checkSessionMemory(t, dir, rec, false)
+}

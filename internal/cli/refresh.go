@@ -16,7 +16,6 @@ import (
 	"github.com/entireio/entire-brain/internal/cli/command/webhook"
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
-	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/historystore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"github.com/spf13/cobra"
@@ -225,7 +224,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 		}
 	}
 	var exportErr error
-	var deletedIDs map[string]bool
+	var mirror *mirrorResult
 	finishExportTask := func(error) {}
 	updateExportTask := func(string) {}
 	if !refreshOpts.skipSessions {
@@ -243,7 +242,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			exportTask.SetProgress(done, total)
 			exportTask.Update(refreshExportProgressLabel(p))
 		}
-		deletedIDs, exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
+		mirror, exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
 		exportTaskFinished := false
 		finishExportTask = func(err error) {
 			if exportTaskFinished {
@@ -305,6 +304,16 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 	// holds one buffered line per phase, so a note emitted at the decision point
 	// lands in the middle of the stage it is explaining.
 	noteDegradedStage(cmd.ErrOrStderr(), brainComponentSessions, degradedSessions)
+	if mirror != nil {
+		progress.Step("mirror checkpoint catalog")(mirror.err)
+		if mirror.err != nil && reportStageAndShouldAbort(brainComponentFacts, mirror.err) {
+			return mirror.err
+		}
+		if counts := mirror.counts; mirror.err == nil && !counts.empty() {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mirror: removed %d memory(ies), %d anchor(s) for sessions no longer in the checkpoint catalog\n",
+				counts.FactsDeleted, counts.AnchorsStripped)
+		}
+	}
 	switch {
 	case seedProbeErr != nil:
 		// One line: this is a parenthesised progress note, and a named repository
@@ -494,23 +503,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			reportStageAndShouldAbort(brainComponentBranches, nil)
 		}
 	}
-	// A failed or skipped session refresh cannot confirm a deletion.
 	manifest, _ = bmanifest.Load(brainDir)
-	if exportErr == nil && len(deletedIDs) != 0 && factstore.HasFullSessionCatalog(manifest) {
-		finishMirror := progress.Step("mirror checkpoint catalog")
-		if counts, err := mirrorBrainToCheckpointCatalog(ctx, brainDir, deletedIDs, opts.Now().UTC()); err != nil {
-			finishMirror(err)
-			if reportStageAndShouldAbort(brainComponentFacts, err) {
-				return err
-			}
-		} else {
-			finishMirror(nil)
-			if !counts.empty() {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mirror: removed %d memory(ies), %d anchor(s) for sessions no longer in the checkpoint catalog\n",
-					counts.FactsDeleted, counts.AnchorsStripped)
-			}
-		}
-	}
 	// Backfill deterministic fact kinds/locus when a fact store exists, so a kind
 	// distilled before kind-storage (or otherwise left empty) is repaired here
 	// rather than needing a manual `facts reclassify`. No agent, no tokens.

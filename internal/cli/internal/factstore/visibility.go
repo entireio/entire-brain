@@ -38,7 +38,7 @@ func sourceFilter(brainDir string, load func() *bmanifest.Manifest) func(factmer
 		for _, anchor := range rec.Provenance {
 			// Teammate anchors arrive without a local transcript path.
 			id := strings.TrimSpace(anchor.SessionID)
-			if anchor.Transcript != "" && id != "" && !availability().serves(id) {
+			if anchor.Transcript != "" && id != "" && !availability().serves(id, anchor.CheckpointID) {
 				return false
 			}
 		}
@@ -47,13 +47,20 @@ func sourceFilter(brainDir string, load func() *bmanifest.Manifest) func(factmer
 }
 
 type sessionAvailability struct {
-	known map[string]bool
-	full  bool
+	known  map[string]bool
+	failed map[string]bmanifest.UnreadableCheckpointRecord
+	full   bool
 }
 
-func (s sessionAvailability) serves(id string) bool {
-	served, seen := s.known[id]
-	return served || (!s.full && !seen)
+func (s sessionAvailability) serves(id, checkpointID string) bool {
+	if served, seen := s.known[id]; seen {
+		// A different checkpoint can serve the same session.
+		return served
+	}
+	// A partial catalog can omit a session before its checkpoint fails.
+	// In that case only the memory's local anchor identifies the source.
+	_, failed := s.failed[checkpointID]
+	return !s.full && !failed
 }
 
 func loadSessionAvailability(brainDir string, m *bmanifest.Manifest) sessionAvailability {
@@ -81,7 +88,7 @@ func loadSessionAvailability(brainDir string, m *bmanifest.Manifest) sessionAvai
 			known[strings.TrimSpace(session.SessionID)] = true
 		}
 	}
-	return sessionAvailability{known: known, full: HasFullSessionCatalog(m)}
+	return sessionAvailability{known: known, failed: ledger.Checkpoints, full: HasFullSessionCatalog(m)}
 }
 
 // Visible filters records in place after integrity checks and before ranking.

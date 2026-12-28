@@ -89,9 +89,9 @@ type exportCommandOptions struct {
 	historyIndex    bool
 	debug           bool
 	progress        func(exportProgress)
-	// A refresh can act on prior deletions only after publishing a complete
-	// inventory. Skipped, failed and partial exports never call this.
-	onCompleteInventory func(deletedIDs map[string]bool)
+	// Run the refresh mirror before releasing the export lock. No later
+	// export can replace the catalog that confirmed these deletions.
+	onCompleteInventory func(brainDir string, deletedIDs map[string]bool)
 	// skipTranscriptSweep keeps the destructive transcript cache sweep out of
 	// unattended paths. The background memory worker drives this same export
 	// to keep short-term memory warm; nobody is watching its stderr to learn
@@ -641,8 +641,8 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		}
 	}
 
-	if persistentBrain && completeInventory && exportOpts.onCompleteInventory != nil {
-		exportOpts.onCompleteInventory(deletedIDs)
+	if persistentBrain && completeInventory && len(deletedIDs) > 0 && exportOpts.onCompleteInventory != nil {
+		exportOpts.onCompleteInventory(outputDir, deletedIDs)
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "exported %d sessions from %d checkpoints\n", len(manifest.Sessions), checkpointsScanned)
