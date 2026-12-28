@@ -276,6 +276,11 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 	for _, failure := range failures {
 		prior, known := previous.Checkpoints[failure.CheckpointID]
 		if failure.Class != checkpointReadUnreadable {
+			// A slow host stopped the pass before this read. Undo the Retry
+			// mark above. Coded credential denials still set a new wait.
+			if known && errors.Is(failure.Err, errCheckpointDetailBreakerOpen) {
+				next.Checkpoints[failure.CheckpointID] = prior
+			}
 			continue
 		}
 		record := unreadableCheckpointRecord{Reason: failure.Reason, FirstSeen: now, LastSeen: now, Attempts: 1, Fingerprint: fingerprint}

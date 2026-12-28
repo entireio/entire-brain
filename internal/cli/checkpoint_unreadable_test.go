@@ -1653,3 +1653,22 @@ func TestSavingASkippedRecordKeepsALaterAnswerFromAnotherExport(t *testing.T) {
 		t.Fatalf("the save put back the wait as this export loaded it: %+v", got)
 	}
 }
+
+func TestSlowHostSkipPreservesRetryDelay(t *testing.T) {
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	prior := unreadableCheckpointRecord{
+		Reason: "checkpoint not found", Attempts: 4, NotBefore: now.Add(8 * time.Hour),
+		Fingerprint: "previous", FirstSeen: now.Add(-time.Hour), LastSeen: now,
+		Sessions: []bmanifest.UnavailableSession{{SessionID: "recover"}},
+	}
+	old := unreadableCheckpoints{Checkpoints: map[string]unreadableCheckpointRecord{unreadableRemoteID: prior}}
+	failure := checkpointReadFailure{CheckpointID: unreadableRemoteID, Err: errCheckpointDetailBreakerOpen, Class: classifyCheckpointReadFailure(errCheckpointDetailBreakerOpen)}
+	next := nextUnreadableCheckpoints(old, "changed", []checkpointListEntry{{CheckpointID: unreadableRemoteID}}, []checkpointReadFailure{failure}, nil, nil, now.Add(time.Minute))
+	got, ok := next.skippable("changed", now.Add(7*time.Hour))[unreadableRemoteID]
+	if !ok || got.Attempts != prior.Attempts || !got.NotBefore.Equal(prior.NotBefore) || got.Fingerprint != prior.Fingerprint || !got.LastSeen.Equal(prior.LastSeen) || !slices.Equal(got.Sessions, prior.Sessions) {
+		t.Fatalf("slow host skip changed the previous answer: %+v", next.Checkpoints)
+	}
+	if _, ok := next.skippable("changed", prior.NotBefore)[unreadableRemoteID]; ok {
+		t.Fatal("the skipped read extended the previous wait")
+	}
+}
