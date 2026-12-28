@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -450,8 +451,10 @@ func parseURLRemote(remote string) (parsedRemote, bool) {
 
 func normalizeRepoHost(host string) string {
 	host = strings.TrimSpace(strings.ToLower(host))
-	if h, _, ok := strings.Cut(host, ":"); ok {
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	} else if strings.Count(host, ":") == 1 {
+		host, _, _ = strings.Cut(host, ":")
 	}
 	return strings.Trim(host, "[]")
 }
