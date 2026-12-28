@@ -391,6 +391,13 @@ func TestRefusedRefreshCannotClearPreviousFailure(t *testing.T) {
 			}
 			checkHeldSessionMemory(t, opts, repo, dir, rec)
 
+			// The second pass did not try the first checkpoint. Its retry
+			// delay must survive until a new catalog is published.
+			ledger := loadUnreadableCheckpoints(dir)
+			if _, skip := ledger.skippable("changed", opts.Now().UTC())[unreadableRemoteID]; !skip {
+				t.Errorf("a refused refresh canceled the retry delay: %+v", ledger.Checkpoints[unreadableRemoteID])
+			}
+
 			// A successful replacement can now retire the missing checkpoint.
 			runner.responses[refs] = fakeCommandResponse{stdout: v1MainRef + "\n"}
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})

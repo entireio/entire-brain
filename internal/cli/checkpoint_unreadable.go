@@ -711,10 +711,9 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 			// sessions. A changed record may also postdate our inventory.
 			loaded, known := s.previous.Checkpoints[id]
 			if !s.completeInventory || (known && reflect.DeepEqual(loaded, record)) {
+				// Omission is not a read. Keep the last answer and retry
+				// time until a complete export publishes successfully.
 				s.unlisted[id] = true
-				// A partial list says nothing about the checkpoint. Preserve
-				// its own fingerprint and retry time across changes to other refs.
-				record.Retry = record.Retry || s.completeInventory
 			}
 			s.recorded.Checkpoints[id] = record
 		}
@@ -762,15 +761,15 @@ func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointS
 	for id, record := range current.Checkpoints {
 		if routed != nil {
 			saved := routed.recorded.Checkpoints[id]
-			if !record.Retry || !saved.Retry {
-				continue
-			}
 			if routed.unlisted[id] {
 				// Another writer may have added a session since discovery.
 				if routed.completeInventory && reflect.DeepEqual(record, saved) {
 					delete(current.Checkpoints, id)
 					changed = true
 				}
+				continue
+			}
+			if !record.Retry || !saved.Retry {
 				continue
 			}
 		} else if !read[id] {
@@ -807,7 +806,9 @@ func (s *unreadableCheckpointState) ids() []string {
 	answered := s.recorded.answered()
 	ids := make([]string, 0, len(answered))
 	for id := range answered {
-		ids = append(ids, id)
+		if !s.completeInventory || !s.unlisted[id] {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 	return ids
