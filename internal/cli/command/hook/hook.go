@@ -67,7 +67,7 @@ func New(cfg Config) *cobra.Command {
 }
 
 // NewSessionEnd accepts old host invocations without doing any work. The
-// processing path has been removed; checkpoint and distillation events sync.
+// processing path has been removed; only push notifications start an automatic upload.
 func NewSessionEnd(cfg Config) *cobra.Command {
 	var (
 		sessionID string
@@ -326,7 +326,7 @@ func hookLoadFacts(cmd *cobra.Command, cfg Config, branch string) ([]factmerge.R
 	if err != nil {
 		return nil, hookTarget{}, false
 	}
-	facts, err := factstore.Load(brainDir)
+	facts, err := factstore.LoadForAgent(brainDir, strings.TrimSpace(branch))
 	if err != nil || len(facts) == 0 {
 		return nil, hookTarget{}, false
 	}

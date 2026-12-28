@@ -3295,3 +3295,75 @@ func TestInitAgentsRefusesHardLinkWhoseCountASymlinkAliasInflates(t *testing.T) 
 		t.Fatalf(".git/config was written through a hard link:\n%s", after)
 	}
 }
+
+func TestInlineRememberBeforePush(t *testing.T) {
+	for _, brain := range []bool{true, false} {
+		root := t.TempDir()
+		render := func() (string, error) {
+			return renderActivation(map[string]bool{"graph": true, "brain": brain}, ModeNormal), nil
+		}
+		for i := 0; i < 2; i++ {
+			if err := Install(root, render, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			body, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := strings.Count(string(body), "entire brain remember")
+			if brain && (n != 1 || !strings.Contains(string(body), "after the final commit and before you push")) || !brain && n != 0 {
+				t.Fatalf("%s brain=%t: %s", name, brain, body)
+			}
+		}
+	}
+}
+
+func TestBrainReminderInheritanceAndPreservedText(t *testing.T) {
+	root := t.TempDir()
+	render := func() (string, error) {
+		return renderActivation(map[string]bool{"brain": true, "graph": true}, ModeStrict), nil
+	}
+	file := filepath.Join(root, "CLAUDE.md")
+	for _, importLine := range []string{"", "@AGENTS.md\r\n", ""} {
+		if err := Install(root, render, &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		content := readFileForTest(t, file)
+		content = strings.TrimPrefix(content, "@AGENTS.md\r\n")
+		const footer = "\r\n\r\nKeep this footer."
+		if !strings.HasSuffix(content, footer) {
+			content = strings.TrimSuffix(content, "\n") + footer
+		}
+		if err := os.WriteFile(file, []byte(importLine+content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := Install(root, render, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			after := readFileForTest(t, file)
+			if !strings.HasSuffix(after, footer) || strings.Contains(after, "before you push") != (importLine == "") || strings.Count(readFileForTest(t, filepath.Join(root, "AGENTS.md")), "before you push") != 1 {
+				t.Fatalf("inheritance=%q: %q", importLine, after)
+			}
+		}
+	}
+}
+
+func TestBrainReminderMalformedMarkersStopBeforeWrites(t *testing.T) {
+	for _, content := range []string{rememberBegin, rememberEnd, rememberBegin + Pointer + rememberEnd, Pointer + rememberBeforePush + rememberBeforePush} {
+		root := t.TempDir()
+		file := filepath.Join(root, "AGENTS.md")
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := Install(root, func() (string, error) { return renderActivation(map[string]bool{"brain": true}, ModeNormal), nil }, &bytes.Buffer{})
+		if err == nil || readFileForTest(t, file) != content {
+			t.Fatal("malformed reminder overwritten")
+		}
+		if _, err := os.Stat(filepath.Join(root, Path)); !os.IsNotExist(err) {
+			t.Fatal("wrote guide before preflight finished")
+		}
+	}
+}

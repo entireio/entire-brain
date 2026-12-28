@@ -797,13 +797,12 @@ func TestSetupWatchPlanEntryCarriesTheResolvedAgent(t *testing.T) {
 	}
 }
 
-// TestWatchDistillAgentDefaultsToAuto covers the third hardcoded codex default,
-// the one that never reached defaultRefreshAgent at all. The watcher is the one
-// unattended path that spends tokens on its own, so a vendor pinned here
-// survives any reorder of the resolver.
-func TestWatchDistillAgentDefaultsToAuto(t *testing.T) {
+func TestLegacyAgentDoesNotEnableWatcherSpending(t *testing.T) {
 	t.Parallel()
-	if got := watch.DefaultFlags().DistillAgent; got != "auto" {
-		t.Fatalf("watch distill agent default = %q, want auto (a hardcoded vendor here bypasses defaultRefreshAgent entirely)", got)
+	for _, agent := range []string{"auto", "codex", "claude-code", "none"} {
+		w := applyWatchPlanEntry(watch.DefaultFlags(), setupWatchPlanEntry{Agent: agent, MaxSessions: 12})
+		if w != watch.DefaultFlags() {
+			t.Fatalf("legacy plan changed watcher: %+v", w)
+		}
 	}
 }

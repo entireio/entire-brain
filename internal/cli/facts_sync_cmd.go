@@ -170,14 +170,13 @@ func runHostedFactsSync(cmd *cobra.Command, opts Options, syncOpts factsSyncOpti
 
 	prepareAuthoredProvenance(ctx, errW, opts, repoDir, storage.BrainDir)
 
-	containment := newAnchorContainment(opts.Runner, repoDir, nil)
-	counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID, containment.publishable)
+	containment := newAnchorContainment(opts.Runner, repoDir)
+	backing := newSourceBacking(storage.BrainDir)
+	counts, skipped, held, pushErr := pushHostedFacts(ctx, storage, srv, target.repoID, backing.gate(containment.publishable))
 	if skipped > 0 {
 		fmt.Fprintf(errW, "warning: skipped %d unpublishable record(s) whose content id does not re-derive (kept locally, not uploaded)\n", skipped)
 	}
-	if held > 0 {
-		fmt.Fprintf(errW, "warning: held back %d memory(ies) whose anchor commit is not pushed yet (kept locally; they upload after the commit is pushed)\n", held)
-	}
+	backing.report(errW, "warning", held)
 	// The pull runs even after a failed push: the team's memories still land,
 	// and the error below reports exactly which half failed.
 	kept, total, manifestErr, pullErr := pullHostedFacts(ctx, opts, repoDir, storage, srv, target.repoID, target.baseURL, target.token)

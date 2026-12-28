@@ -260,8 +260,8 @@ func newWorkspaceWatchCommand(opts Options) *cobra.Command {
 		Long: "Keep every repo in a workspace fresh automatically.\n\n" +
 			"With a workspace name, watches that one workspace with the flags given here.\n\n" +
 			"With NO workspace name this is SUPERVISED mode: it watches every workspace `setup`\n" +
-			"has recorded in the machine-level watch plan, each with its own interval, distill\n" +
-			"cadence, agent, model, effort and session cap. That is the form the installed\n" +
+			"has recorded in the machine-level watch plan, each with its own refresh interval.\n" +
+			"That is the form the installed\n" +
 			"background service runs, and it is why the installed unit is byte-identical on\n" +
 			"every machine: nothing about which repo ran `setup` reaches the unit file.",
 		Args: cobra.MaximumNArgs(1),
@@ -286,9 +286,6 @@ func newWorkspaceWatchCommand(opts Options) *cobra.Command {
 // state of a machine mid-onboarding is "nothing to watch yet", so it says that
 // once per pass and keeps waiting.
 func runSupervisedWatch(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Flags) error {
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -392,12 +389,8 @@ func supervisedWatchLoop(ctx context.Context, out io.Writer, env EntireEnv, w wa
 }
 
 // runWorkspaceWatch fans the WS3 watch loop over every member repo, reusing the same per-repo
-// deterministic-refresh + gated-distill + per-repo cursor. The --budget cap is shared across all members
-// so the --budget distill-run cap (and thus token spend) can't be multiplied across repos.
+// refresh and cursor. All members share one process budget for optional seed synthesis.
 func runWorkspaceWatch(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Flags, workspaceName string) error {
-	if w.DistillJobs <= 0 {
-		return fmt.Errorf("--jobs must be greater than 0")
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -456,9 +449,7 @@ func workspaceWatchLoop(ctx context.Context, out io.Writer, opts Options, w watc
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "[watch] workspace %s — %d repos, distill=%v (every %s, max-sessions=%s, run-budget=%s)\n",
-			manifest.Name, len(manifest.Repos), w.Distill, w.DistillEvery,
-			watch.CapLabel(w.DistillMaxSessions), watch.CapLabel(w.Budget))
+		fmt.Fprintf(out, "[watch] workspace %s — %d repos\n", manifest.Name, len(manifest.Repos))
 		dirs, err := base.ResolvePluginDirs(opts.Env)
 		if err != nil {
 			return err

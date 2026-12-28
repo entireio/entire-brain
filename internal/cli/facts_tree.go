@@ -199,6 +199,21 @@ func newFactsTreeCommand(opts Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if branch != "" {
+				subset := facts[:0]
+				for _, r := range facts {
+					if r.Branch == branch {
+						subset = append(subset, r)
+					}
+				}
+				facts = subset
+			}
+			if !includeAll && scope == "" && kind == "" && path == "" {
+				facts, err = factstore.ForAgent(brainDir, facts)
+				if err != nil {
+					return err
+				}
+			}
 			facts = factstore.FilterByKind(factstore.FilterByScope(facts, scope), kind)
 			tree := buildFactTree(facts, includeAll)
 			if path != "" {

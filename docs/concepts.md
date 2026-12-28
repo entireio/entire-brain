@@ -30,7 +30,7 @@ Start with [Contributing](../CONTRIBUTING.md) for workflow and checks; use the
 Entire checkpoints and sessions --> session export --> history and patterns
 Repository content -------------> seed -----------> doc index
 Repository code ----------------> Entire Graph ---> semantic index
-Retained sessions --distill--> durable facts <--remember-- authored statements
+Historical sessions --initial import--> durable facts <--remember-- authored statements
 External memory exports --import----^
                                       |
                      local per-repo brain + source manifest
@@ -55,8 +55,9 @@ those anchors do not prove evidence in this repository.
 [`internal/cli/refresh.go`](../internal/cli/refresh.go) orchestrates session
 export, seed generation, history and doc indexing, Graph-backed semantic indexing,
 and deterministic pattern rebuilding. Stages can reuse current artifacts and
-report their own failures or skips. Fact distillation is a separate agent-assisted
-step; refresh does not imply every session has been distilled.
+report their own failures or skips. During setup, you can authorize a one-time import of past sessions.
+The watcher refreshes the search index. During work, agents use `remember` to save verified lessons locally.
+The Git pre-push hook starts an upload of eligible memories in connected repositories.
 
 The [source manifest](../internal/cli/brain.go) tracks seed, sessions, semantic,
 history, facts, docs, and patterns. These layers have different inputs and

@@ -35,18 +35,23 @@ type checkpointCatalog struct {
 	rels map[string]bool
 }
 
+func hasFullSessionCatalog(manifest *exportManifest) bool {
+	if manifest == nil || manifest.Sources == nil || manifest.Sources.Sessions == nil {
+		return false
+	}
+	source := manifest.Sources.Sessions
+	return source.CheckpointLimit == 0 && (source.Scope == "" || source.Scope == exportScopeAll)
+}
+
 // catalogFromManifest derives the membership set, or ok=false when this
 // manifest cannot speak for the full checkpoint catalog (no session source,
 // or a branch-scoped / checkpoint-limited export wrote a partial catalog).
 func catalogFromManifest(manifest *exportManifest) (checkpointCatalog, bool) {
 	catalog := checkpointCatalog{ids: map[string]bool{}, rels: map[string]bool{}}
-	if manifest == nil || manifest.Sources == nil || manifest.Sources.Sessions == nil {
+	if !hasFullSessionCatalog(manifest) {
 		return catalog, false
 	}
 	source := manifest.Sources.Sessions
-	if source.CheckpointLimit != 0 || (source.Scope != "" && source.Scope != exportScopeAll) {
-		return catalog, false
-	}
 	for _, session := range source.Sessions {
 		if id := strings.TrimSpace(session.SessionID); id != "" {
 			catalog.ids[id] = true

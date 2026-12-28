@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/entireio/entire-brain/internal/cli/command/watch"
 	clibase "github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
@@ -163,24 +162,19 @@ func TestRunDistillMaxSessionsDefersRatherThanSkips(t *testing.T) {
 
 	var first []string
 	var progress []distillProgress
-	deferred := -1
 	opts := distillCommandOptions{
-		agent:              "command",
-		agentCommand:       []string{"fake"},
-		run:                recordingDistillRunner(&first),
-		maxChunkBytes:      defaultDistillChunkSize,
-		timeout:            time.Minute,
-		newestFirst:        true,
-		maxSessions:        2,
-		progress:           func(p distillProgress) { progress = append(progress, p) },
-		onDeferredSessions: func(n int) { deferred = n },
+		agent:         "command",
+		agentCommand:  []string{"fake"},
+		run:           recordingDistillRunner(&first),
+		maxChunkBytes: defaultDistillChunkSize,
+		timeout:       time.Minute,
+		newestFirst:   true,
+		maxSessions:   2,
+		progress:      func(p distillProgress) { progress = append(progress, p) },
 	}
 	source, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now)
 	if err != nil {
 		t.Fatalf("runDistillForBrain: %v", err)
-	}
-	if deferred != 1 {
-		t.Fatalf("deferred=%d, want 1", deferred)
 	}
 	if got := strings.Join(first, ","); got != "new,mid" {
 		t.Fatalf("--max-sessions 2 must spend on exactly the two newest sessions, visited %s", got)
@@ -203,9 +197,6 @@ func TestRunDistillMaxSessionsDefersRatherThanSkips(t *testing.T) {
 	opts.maxSessions = 0
 	if _, err := runDistillForBrain(context.Background(), t.TempDir(), brainDir, opts, now); err != nil {
 		t.Fatalf("second runDistillForBrain: %v", err)
-	}
-	if deferred != 0 {
-		t.Fatalf("deferred=%d, want 0", deferred)
 	}
 	if got := strings.Join(second, ","); got != "old" {
 		t.Fatalf("the follow-up run must distill only the deferred session, visited %s", got)
@@ -299,25 +290,6 @@ func TestBuildDistillPlanHonorsOrderAndBudget(t *testing.T) {
 	}
 	if plan.SessionsToDistill != 1 || plan.BudgetDeferredSessions != 2 {
 		t.Fatalf("expected 1 planned + 2 deferred, got %d + %d", plan.SessionsToDistill, plan.BudgetDeferredSessions)
-	}
-}
-
-// TestInProcessDistillOptionsPassTheConcurrencyGuard is a regression guard on a
-// bug a live run found: runDistill rejects concurrency <= 0, but the two
-// in-process callers (the watcher's gated distill step and `hook session-end`)
-// build their options in Go, where the cobra flag defaults never apply. Both
-// therefore failed before making a single agent call — the watcher's entire
-// token-spending path and the session-end write loop were dead.
-func TestInProcessDistillOptionsPassTheConcurrencyGuard(t *testing.T) {
-	t.Parallel()
-	w := watch.DefaultFlags()
-	if got := watchDistillOptions(w); got.concurrency <= 0 {
-		t.Fatalf("watch's distill options must set concurrency, got %d", got.concurrency)
-	}
-	// A caller that raises --jobs must raise the pool the pipeline actually reads.
-	w.DistillJobs = 4
-	if got := watchDistillOptions(w); got.concurrency != 4 {
-		t.Fatalf("--jobs must drive the distill pool, got concurrency %d", got.concurrency)
 	}
 }
 

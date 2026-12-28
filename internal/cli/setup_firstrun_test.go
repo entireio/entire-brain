@@ -549,12 +549,7 @@ func TestRegistrationStillHappensWithoutTheNoRegisterKnob(t *testing.T) {
 
 // --- the cheap ones ------------------------------------------------------
 
-// TestWatchBannerNamesTheCapThatBinds: the workspace banner printed
-// "budget=0", which is the value a setup-installed watcher ALWAYS has (setup
-// deliberately never passes --budget), while --max-sessions — the cap that
-// actually binds it, carried per workspace in the machine watch plan — was not
-// printed at all.
-func TestWatchBannerNamesTheCapThatBinds(t *testing.T) {
+func TestWatchBannerOmitsHistoricalBudget(t *testing.T) {
 	env := semanticTestEnv(t, t.TempDir())
 	runner := &fakeCommandRunner{responses: map[string]fakeCommandResponse{}}
 	if err := workspace.DefaultStore(env).WriteManifest(workspace.Manifest{
@@ -565,15 +560,14 @@ func TestWatchBannerNamesTheCapThatBinds(t *testing.T) {
 	}
 	w := watch.DefaultFlags()
 	w.Once = true
-	w.DistillMaxSessions = setupDefaultBackfillBudget
 	out := &bytes.Buffer{}
 	agentCalls := 0
 	if err := workspaceWatchLoop(context.Background(), out, Options{Env: env, Runner: runner, Now: time.Now}, w, "ws", &agentCalls, time.Now, func(io.Writer, string, *int) {}); err != nil {
 		t.Fatalf("workspaceWatchLoop: %v", err)
 	}
 	printed := out.String()
-	if !strings.Contains(printed, "max-sessions=25") {
-		t.Fatalf("the daemon must log the cap that binds it:\n%s", printed)
+	if strings.Contains(printed, "max-sessions") || strings.Contains(printed, "distill=") {
+		t.Fatalf("the daemon must not advertise historical extraction:\n%s", printed)
 	}
 	if strings.Contains(printed, "budget=0") {
 		t.Fatalf("a bare budget=0 reads as \"zero allowed\" and is never the real bound:\n%s", printed)

@@ -160,7 +160,7 @@ func buildHandoffPacket(manifest *exportManifest, index historyIndex, facts []fa
 		}
 	} else {
 		p.SessionsSinceDistill = len(sessions)
-		p.Warnings = append(p.Warnings, "no distilled facts yet; run `"+base.BrainInvocation(os.LookupEnv, "distill")+"`")
+		p.Warnings = append(p.Warnings, "no distillation timestamp recorded. Check the historical import with `"+base.BrainInvocation(os.LookupEnv, "status")+"`")
 	}
 	return p
 }
