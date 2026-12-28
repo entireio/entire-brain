@@ -87,8 +87,8 @@ Each product can run setup independently.
 
 A single `entire-agent:begin` / `entire-agent:end` managed block references the guide
 from each independent `AGENTS.md` / `CLAUDE.md` instruction file. When Claude already
-imports AGENTS, its block records inheritance instead of adding another guide
-import. Existing instruction-file aliases remain supported. Text outside managed
+imports AGENTS, it needs no block: setup adds none and removes one from an earlier
+run. Existing instruction-file aliases remain supported. Text outside managed
 blocks is preserved, including CRLF content.
 
 Brain setup also writes a separate `entire-brain-remember:begin` / `entire-brain-remember:end` block beside the shared pointer.
