@@ -89,9 +89,9 @@ type exportCommandOptions struct {
 	historyIndex    bool
 	debug           bool
 	progress        func(exportProgress)
-	// Only a persistent export that acquired the pass lock can establish
-	// a new catalog against which to check earlier deletions.
-	beforeExport func(repoDir string)
+	// A refresh can act on prior deletions only after publishing a complete
+	// inventory. Skipped, failed and partial exports never call this.
+	onCompleteInventory func(deletedIDs map[string]bool)
 	// skipTranscriptSweep keeps the destructive transcript cache sweep out of
 	// unattended paths. The background memory worker drives this same export
 	// to keep short-term memory warm; nobody is watching its stderr to learn
@@ -191,9 +191,6 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 			fmt.Fprintln(cmd.ErrOrStderr(), exportWaitStatus)
 		}
 	}, func() error {
-		if exportOpts.beforeExport != nil {
-			exportOpts.beforeExport(repoDir)
-		}
 		return runExportPass(ctx, cmd, opts, exportOpts, repoDir, outputExplicit)
 	})
 }
@@ -210,6 +207,11 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 	var selected map[string]selectedSession
 	var checkpointsScanned int
 	var snapshot *checkpointSnapshot
+	var deletedIDs map[string]bool
+	if exportOpts.onCompleteInventory != nil {
+		// Snapshot deletion evidence before discovery, while holding the pass lock.
+		deletedIDs = deletedCheckpointIDs(ctx, opts.Runner, repoDir)
+	}
 	// catalogProvenEmpty records that the local enumeration completed and found
 	// no checkpoints at all, as opposed to failing to read them.
 	var catalogProvenEmpty bool
@@ -288,7 +290,8 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 	routedDiscovery := selected == nil
 	// Only a list of the whole catalog can show that a recorded checkpoint
 	// is gone; a branch-scoped or limited export must leave the record alone.
-	completeInventory := exportOpts.scope == exportScopeAll && exportOpts.checkpointLimit == 0
+	completeInventory := exportOpts.scope == exportScopeAll && exportOpts.checkpointLimit == 0 &&
+		(routedDiscovery || !hasCheckpointScopeIncompleteWarning(warnings))
 	if selected == nil {
 		if clibase.BrainNoEgressMode() {
 			if exportOpts.scope == exportScopeBranch {
@@ -469,11 +472,6 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 			if validateErr != nil {
 				return validateErr
 			}
-			if unavailableSessionsAreFatal(len(usable), len(unavailable)) {
-				// Returned as-is, so errors.Is upstream still reaches the cause
-				// underneath instead of a re-worded copy of its message.
-				return unavailable[0]
-			}
 			if len(unavailable) > 0 {
 				warnings = append(warnings, fmt.Sprintf("skipped %d session(s) whose transcript bytes are not available locally; the first was: %v", len(unavailable), unavailable[0]))
 				// Record the dropped identities: they are still checkpoint-
@@ -498,6 +496,16 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 						seenUnavailable[entry] = true
 						manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
 					}
+				}
+				if unavailableSessionsAreFatal(len(usable), len(unavailable)) {
+					// Keep the old index, but do not let that stale snapshot
+					// authorize reads or uploads of the missing transcripts.
+					if err := brainstore.WithBrainWriteLockContext(ctx, outputDir, func() error {
+						return recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, false, opts.Now().UTC())
+					}); err != nil {
+						return errors.Join(unavailable[0], err)
+					}
+					return unavailable[0]
 				}
 				sessions = usable
 				manifest.Sessions = sessions
@@ -576,6 +584,11 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 					return err
 				}
 			}
+			if !outputExplicit && !routedDiscovery && !completeInventory {
+				if err := clearPublishedFailuresLocked(outputDir, nil, manifest.Sessions); err != nil {
+					return err
+				}
+			}
 			// migration is nil when skipTranscriptSweep suppressed the plan above;
 			// sweepTranscriptCache(ctx, nil) is already a no-op.
 			return sweepTranscriptCache(ctx, migration)
@@ -628,6 +641,9 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		}
 	}
 
+	if persistentBrain && completeInventory && exportOpts.onCompleteInventory != nil {
+		exportOpts.onCompleteInventory(deletedIDs)
+	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "exported %d sessions from %d checkpoints\n", len(manifest.Sessions), checkpointsScanned)
 	fmt.Fprintf(out, "output: %s\n", outputDir)

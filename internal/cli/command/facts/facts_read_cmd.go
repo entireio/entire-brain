@@ -120,7 +120,7 @@ func NewRecall(cfg Config) *cobra.Command {
 				// healthy corpus.
 				storeWarning = integrity.Warning()
 			}
-			allFacts = factstore.Visible(allFacts, manifest)
+			allFacts = factstore.Visible(brainDir, allFacts, manifest)
 			// The store is flat; an explicit --branch narrows to records
 			// stamped with that branch, and nothing is implied from the
 			// checked-out branch.

@@ -19,11 +19,7 @@ func runRefreshExportPhase(ctx context.Context, opts Options, refresh refreshCom
 	if outputExplicit {
 		exportOpts.outputDir = refresh.outputDir
 	} else if refresh.scope == exportScopeAll && refresh.checkpointLimit == 0 {
-		// Do not use a deletion recorded after the inventory was taken, or
-		// the previous inventory when an unattended pass skipped the lock.
-		exportOpts.beforeExport = func(repoDir string) {
-			deleted = deletedCheckpointIDs(ctx, opts.Runner, repoDir)
-		}
+		exportOpts.onCompleteInventory = func(ids map[string]bool) { deleted = ids }
 	}
 	err := runExport(ctx, cmd, opts, exportOpts)
 	return deleted, err

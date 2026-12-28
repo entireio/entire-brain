@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -164,53 +165,17 @@ type checkpointReadFailure struct {
 // the recorded checkpoints, so they cost no connection.
 var errCheckpointsUnreadable = errors.New("checkpoint_unreadable")
 
-// unreadableCheckpointsPath records checkpoints Entire answered for but could
-// not read, so unattended passes stop asking about them.
-const unreadableCheckpointsPath = "export/unreadable-checkpoints.json"
+const unreadableCheckpointsVersion = bmanifest.UnreadableCheckpointsVersion
 
-const unreadableCheckpointsVersion = 1
-
-type unreadableCheckpoints struct {
-	Version int `json:"version"`
-	// Fingerprint is the checkpoint refs as they stood when these reads
-	// failed. While it is unchanged nothing new can have arrived for them.
-	Fingerprint string                                `json:"fingerprint"`
-	Checkpoints map[string]unreadableCheckpointRecord `json:"checkpoints"`
-}
-
-type unreadableCheckpointRecord struct {
-	Reason    string    `json:"reason"`
-	FirstSeen time.Time `json:"first_seen"`
-	LastSeen  time.Time `json:"last_seen"`
-	// Sessions are the identities the brain had published from this
-	// checkpoint. Every export lists them as unavailable, so their facts are
-	// not treated as deleted while the checkpoint cannot be read.
-	Sessions []bmanifest.UnavailableSession `json:"sessions,omitempty"`
-	// Retry marks a record whose checkpoint the last pass asked about without
-	// getting "unreadable" back (it read, or the read failed for a reason
-	// that clears), or one made for sessions published as unavailable while
-	// their checkpoint still read. No pass skips it and status does not count
-	// it. It keeps its sessions tied to the checkpoint, and every export lists
-	// the ones it does not serve as unavailable, until the published manifest
-	// serves all of them; it is removed then.
-	Retry bool `json:"retry,omitempty"`
-}
+type unreadableCheckpoints bmanifest.UnreadableCheckpoints
+type unreadableCheckpointRecord = bmanifest.UnreadableCheckpointRecord
 
 func unreadableCheckpointsFile(brainDir string) string {
-	return filepath.Join(brainDir, filepath.FromSlash(unreadableCheckpointsPath))
+	return filepath.Join(brainDir, filepath.FromSlash(bmanifest.UnreadableCheckpointsPath))
 }
 
 func loadUnreadableCheckpoints(brainDir string) unreadableCheckpoints {
-	empty := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Checkpoints: map[string]unreadableCheckpointRecord{}}
-	data, err := os.ReadFile(unreadableCheckpointsFile(brainDir))
-	if err != nil {
-		return empty
-	}
-	var ledger unreadableCheckpoints
-	if err := json.Unmarshal(data, &ledger); err != nil || ledger.Version != unreadableCheckpointsVersion || ledger.Checkpoints == nil {
-		return empty
-	}
-	return ledger
+	return unreadableCheckpoints(bmanifest.LoadUnreadableCheckpoints(brainDir))
 }
 
 // skippable returns the recorded checkpoints an unattended pass may leave
@@ -636,35 +601,49 @@ func (s *unreadableCheckpointState) commit(ctx context.Context) error {
 	}
 	retries := s.recorded.Checkpoints
 	s.recorded.Checkpoints = answered
-	// Only this pass's retry records go, only while the record on disk still
-	// marks them as retries, and only once the new manifest serves every
-	// session that record holds: a checkpoint whose metadata reads again can
-	// still lack transcripts, and the record is then the only thing tying its
-	// sessions to it.
+	// Clear only published sessions from records still marked for retry.
+	// A checkpoint can have readable metadata but missing transcripts.
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
-		current := loadUnreadableCheckpoints(s.brainDir)
-		served := servedSessions(s.brainDir)
-		changed := false
-		for id, record := range retries {
-			latest, ok := current.Checkpoints[id]
-			if !record.Retry || !ok || !latest.Retry {
-				continue
-			}
-			stillUnserved := false
-			for _, session := range latest.Sessions {
-				stillUnserved = stillUnserved || !served[session]
-			}
-			if stillUnserved {
-				continue
-			}
-			delete(current.Checkpoints, id)
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		return saveUnreadableCheckpointsLocked(s.brainDir, current)
+		return clearPublishedFailuresLocked(s.brainDir, retries, nil)
 	})
+}
+
+// A routed pass can clear only its own retries. A limited direct pass
+// has no routed answers, but the checkpoints it published now read.
+func clearPublishedFailuresLocked(brainDir string, retries map[string]unreadableCheckpointRecord, direct []exportSession) error {
+	current := loadUnreadableCheckpoints(brainDir)
+	if len(current.Checkpoints) == 0 {
+		return nil
+	}
+	read := make(map[string]bool, len(direct))
+	for _, session := range direct {
+		read[session.LatestCheckpoint] = true
+	}
+	served := servedSessions(brainDir)
+	changed := false
+	for id, record := range current.Checkpoints {
+		if !read[id] && !(record.Retry && retries[id].Retry) {
+			continue
+		}
+		before := len(record.Sessions)
+		record.Sessions = slices.DeleteFunc(record.Sessions, func(session bmanifest.UnavailableSession) bool {
+			return served[session]
+		})
+		switch {
+		case len(record.Sessions) == 0:
+			delete(current.Checkpoints, id)
+		case len(record.Sessions) < before || !record.Retry:
+			record.Retry = true
+			current.Checkpoints[id] = record
+		default:
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return saveUnreadableCheckpointsLocked(brainDir, current)
 }
 
 // ids lists every checkpoint this export goes without: the ones it found

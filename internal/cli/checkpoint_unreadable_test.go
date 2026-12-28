@@ -933,6 +933,7 @@ func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, _, storage, runner := publishBothThenLoseOne(t)
+			rec := storedSessionMemory(t, opts, storage.BrainDir)
 			if out := runWorkerOnce(t, opts); strings.Contains(out, `"prepass_failed": true`) {
 				t.Fatalf("setup: the worker failed its prepass: %s", out)
 			}
@@ -949,6 +950,7 @@ func TestAPartialExportKeepsRecordsItDidNotList(t *testing.T) {
 				t.Fatal("a partial export dropped the record of a checkpoint it never listed")
 			}
 
+			checkSessionMemory(t, storage.BrainDir, rec, false)
 			runWorkerOnce(t, opts)
 			if !unavailableSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("after a partial export, the next full export lost the unreadable checkpoint's session")

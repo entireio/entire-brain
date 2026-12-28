@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/entireio/entire-brain/factmerge"
 	"github.com/entireio/entire-brain/internal/cli/internal/docstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/semstore"
 
@@ -3708,6 +3709,70 @@ func collectBrainBundleLayerPaths(root string, layer brainBundleLayer) ([]string
 	return paths, nil
 }
 
+// bundleFacts prepares one snapshot for the archive and its manifest. Never
+// reopen the live store after filtering or include derived caches and outlines.
+func bundleFacts(brainDir string, m *exportManifest, paths []string, now time.Time) ([]string, map[string][]byte, *factSourceManifest, error) {
+	records, err := factstore.Load(brainDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	total := len(records)
+	records = factstore.Visible(brainDir, records, m)
+	if total > 0 && len(records) == 0 {
+		// An empty replacement layer would erase the recipient's facts on import.
+		return nil, nil, nil, nil
+	}
+	var keep, legacy []string
+	flat := false
+	for _, rel := range paths {
+		switch filepath.ToSlash(rel) {
+		case factstore.RepositoryPath:
+			flat = true
+		case factstore.TaxonomyPath:
+			keep = append(keep, rel)
+		default:
+			dir := filepath.Dir(rel)
+			if filepath.Dir(dir) == factstore.DirName && !strings.HasPrefix(filepath.Base(dir), ".") && filepath.Base(rel) == factstore.FileName {
+				legacy = append(legacy, rel)
+			}
+		}
+	}
+	// Preserve the layout of legacy-only bundles when no filtering is needed.
+	// Mixed stores must include only the folded, filtered copy of each record.
+	if !flat && len(records) == total {
+		// Validate the exact bytes we archive. A legacy writer can append to
+		// a branch file after Load, and folding can combine duplicate IDs.
+		snapshot := make(map[string][]byte, len(legacy))
+		for _, rel := range legacy {
+			data, present, err := brainstore.ReadMemoryStateFile(brainDir, rel, "legacy memories", clibase.SemanticSnapshotMaxBytes())
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			rows, err := factmerge.ParseNDJSON(bytes.NewReader(data))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if !present || len(factstore.Visible(brainDir, rows, m)) != len(rows) {
+				break
+			}
+			snapshot[rel] = data
+		}
+		if len(snapshot) == len(legacy) {
+			return append(keep, legacy...), snapshot, m.Sources.Facts, nil
+		}
+	}
+	data, err := factstore.MarshalRepository(records)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	source := factstore.SummarizeSource(now, records, 0, 0, nil)
+	preserveFactDistillEvidence(source, m.Sources.Facts)
+	if len(records) != total {
+		source.Warnings = nil
+	}
+	return append(keep, factstore.RepositoryPath), map[string][]byte{factstore.RepositoryPath: data}, source, nil
+}
+
 func runSemanticBundleExport(ctx context.Context, cmd *cobra.Command, opts Options, output string, includeSessions bool) error {
 	if err := rejectRemoteBundlePath(output); err != nil {
 		return err
@@ -3747,6 +3812,7 @@ func runSemanticBundleExport(ctx context.Context, cmd *cobra.Command, opts Optio
 	var omitted, sessionFamily []string
 	layerFiles := map[string][]string{}
 	var layerOrder []string
+	var factData map[string][]byte
 	for _, layer := range brainBundleLayers {
 		if layer.name == bundleLayerSessions && checkpointBackedSessions(manifest) {
 			if !includeSessions {
@@ -3785,9 +3851,19 @@ func runSemanticBundleExport(ctx context.Context, cmd *cobra.Command, opts Optio
 			sessionFamily = append(sessionFamily, layer.name)
 			continue
 		}
+		if layer.name == bundleLayerFacts {
+			paths, factData, bundleSources.Facts, err = bundleFacts(storage.BrainDir, manifest, paths, opts.Now().UTC())
+			if err != nil {
+				return fmt.Errorf("prepare bundle memories: %w", err)
+			}
+			if len(paths) == 0 {
+				continue
+			}
+		} else {
+			copyBundleLayerSource(bundleSources, manifest.Sources, layer.name)
+		}
 		layerFiles[layer.name] = paths
 		layerOrder = append(layerOrder, layer.name)
-		copyBundleLayerSource(bundleSources, manifest.Sources, layer.name)
 		included = append(included, layer.name)
 	}
 	f, tempPath, finalPath, err := createBundleOutputTemp(output, storage.BrainDir)
@@ -3844,7 +3920,12 @@ func runSemanticBundleExport(ctx context.Context, cmd *cobra.Command, opts Optio
 				}
 				continue
 			}
-			if err := addBundlePath(tw, storage.BrainDir, rel); err != nil {
+			if data, ok := factData[rel]; ok {
+				err = addBundleBytes(tw, rel, data, opts.Now().UTC())
+			} else {
+				err = addBundlePath(tw, storage.BrainDir, rel)
+			}
+			if err != nil {
 				_ = f.Close()
 				return err
 			}
@@ -3900,11 +3981,15 @@ func addBundleManifest(tw *tar.Writer, manifest exportManifest) error {
 		return err
 	}
 	data = append(data, '\n')
-	header := &tar.Header{Name: bmanifest.FileName, Mode: 0o600, Size: int64(len(data)), ModTime: time.Now().UTC()}
+	return addBundleBytes(tw, bmanifest.FileName, data, time.Now().UTC())
+}
+
+func addBundleBytes(tw *tar.Writer, name string, data []byte, modTime time.Time) error {
+	header := &tar.Header{Name: filepath.ToSlash(name), Mode: 0o600, Size: int64(len(data)), ModTime: modTime}
 	if err := tw.WriteHeader(header); err != nil {
 		return err
 	}
-	_, err = tw.Write(data)
+	_, err := tw.Write(data)
 	return err
 }
 
@@ -3930,12 +4015,7 @@ func addBundlePath(tw *tar.Writer, root, rel string) error {
 	if err != nil {
 		return err
 	}
-	header := &tar.Header{Name: filepath.ToSlash(rel), Mode: 0o600, Size: int64(len(data)), ModTime: info.ModTime()}
-	if err := tw.WriteHeader(header); err != nil {
-		return err
-	}
-	_, err = tw.Write(data)
-	return err
+	return addBundleBytes(tw, rel, data, info.ModTime())
 }
 
 func sanitizeSemanticRecordID(value, repoDir string, idMap map[string]string) string {

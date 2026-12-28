@@ -69,7 +69,8 @@ Residual (tracked):
 
 - **Local retention**. A missing deletion record or checkpoint ID leaves hidden memory text on disk indefinitely.
   This includes deletions in another clone. Anyone with file access can still read that text.
-  An incomplete catalog cannot establish absence. A branch or limited export can make hidden memories visible again.
+  A branch or limited export preserves known missing sources. Omission from a partial catalog alone cannot establish absence.
+  If a refresh fails, recorded checkpoint failures still apply to the previous catalog.
 - **Convergence window**: deletion takes effect at the next refresh, not at
   the next response. A response assembled between the checkpoint deletion and
   the refresh can still carry the deleted session's content (the

@@ -117,7 +117,7 @@ func deletedCheckpointIDs(ctx context.Context, runner CommandRunner, repoDir str
 	}
 	ids := make(map[string]bool, len(list.IDs))
 	for _, id := range list.IDs {
-		if base.IsCheckpointID(id) {
+		if isCheckpointRefID(id) {
 			ids[id] = true
 		}
 	}
