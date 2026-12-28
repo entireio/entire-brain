@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1677,5 +1678,36 @@ func TestSlowHostSkipPreservesRetryDelay(t *testing.T) {
 	}
 	if _, ok := next.skippable("changed", prior.NotBefore)[unreadableRemoteID]; ok {
 		t.Fatal("the skipped read extended the previous wait")
+	}
+}
+
+func TestStatusAfterCheckpointRetryDelay(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	missing := unreadableCheckpointRecord{Reason: "checkpoint not found", Attempts: 1, NotBefore: now, Fingerprint: "tip"}
+	fetch := unreadableCheckpointRecord{Reason: checkpointErrorFetchFailed, Attempts: 1, NotBefore: now, Fingerprint: "tip"}
+	legacy := unreadableCheckpointRecord{Reason: checkpointErrorAuthDenied}
+	for _, tc := range []struct {
+		name    string
+		records []unreadableCheckpointRecord
+		want    string
+	}{
+		{"missing", []unreadableCheckpointRecord{missing}, "skipped while checkpoint refs are unchanged"},
+		{"legacy", []unreadableCheckpointRecord{legacy}, "skipped while checkpoint refs are unchanged"},
+		{"fetch", []unreadableCheckpointRecord{fetch}, "next pass"},
+		{"mixed", []unreadableCheckpointRecord{missing, fetch}, "1 skipped while checkpoint refs are unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "tip", Checkpoints: map[string]unreadableCheckpointRecord{}}
+			for i, record := range tc.records {
+				ledger.Checkpoints[fmt.Sprint(i)] = record
+			}
+			if err := saveUnreadableCheckpoints(t.Context(), dir, ledger); err != nil {
+				t.Fatal(err)
+			}
+			if got := statusUnreadableCheckpoints(dir, now).notice(); !strings.Contains(got, tc.want) {
+				t.Fatalf("notice = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -189,13 +189,14 @@ func unreadableRetryWait(attempts int) time.Duration {
 type unreadableCheckpoints bmanifest.UnreadableCheckpoints
 type unreadableCheckpointRecord = bmanifest.UnreadableCheckpointRecord
 
-// retriesOnTimeAlone says the answer can change without new checkpoint data:
-// a fetch that failed or was refused the key leaves it open whether the
-// checkpoint exists, and the network or the key comes back without a ref
-// moving. A record written before records kept a wait has no time to retry
-// at, and keeps waiting for the refs to move until it is asked about again.
-func retriesOnTimeAlone(r unreadableCheckpointRecord) bool {
-	return r.Attempts > 0 && (r.Reason == checkpointErrorFetchFailed || r.Reason == checkpointErrorAuthDenied)
+// A fetch or credential failure can clear without a ref change. Older
+// records have no attempt count and keep the original ref-based rule.
+// Without a known fingerprint we cannot establish that refs are unchanged.
+func waitsForRefChange(r unreadableCheckpointRecord) bool {
+	if r.Fingerprint == "" {
+		return false
+	}
+	return r.Attempts == 0 || (r.Reason != checkpointErrorFetchFailed && r.Reason != checkpointErrorAuthDenied)
 }
 
 func unreadableCheckpointsFile(brainDir string) string {
@@ -230,7 +231,7 @@ func (l unreadableCheckpoints) skippable(fingerprint string, now time.Time) map[
 		if now.Before(record.NotBefore) {
 			continue
 		}
-		if retriesOnTimeAlone(record) || fingerprint == "" || record.Fingerprint != fingerprint {
+		if !waitsForRefChange(record) || record.Fingerprint != fingerprint {
 			delete(out, id)
 		}
 	}
@@ -540,9 +541,10 @@ func checkpointRefsFingerprint(ctx context.Context, runner CommandRunner, repoDi
 // brainStatusUnreadableCheckpoints is status's view of the record: the
 // checkpoints unattended passes have stopped asking about, and why.
 type brainStatusUnreadableCheckpoints struct {
-	Count       int                               `json:"count"`
-	Checkpoints []brainStatusUnreadableCheckpoint `json:"checkpoints"`
-	now         time.Time
+	Count          int                               `json:"count"`
+	Checkpoints    []brainStatusUnreadableCheckpoint `json:"checkpoints"`
+	now            time.Time
+	waitingForRefs int
 }
 
 type brainStatusUnreadableCheckpoint struct {
@@ -561,6 +563,9 @@ func statusUnreadableCheckpoints(brainDir string, now time.Time) *brainStatusUnr
 	}
 	out := &brainStatusUnreadableCheckpoints{Count: len(answered), now: now}
 	for id, record := range answered {
+		if waitsForRefChange(record) {
+			out.waitingForRefs++
+		}
 		out.Checkpoints = append(out.Checkpoints, brainStatusUnreadableCheckpoint{ID: id, Reason: record.Reason, FirstSeen: record.FirstSeen, NotBefore: record.NotBefore})
 	}
 	sort.Slice(out.Checkpoints, func(i, j int) bool { return out.Checkpoints[i].ID < out.Checkpoints[j].ID })
@@ -601,9 +606,14 @@ func (u *brainStatusUnreadableCheckpoints) notice() string {
 	}
 	sort.Strings(reasonList)
 	line := fmt.Sprintf("%d %s Entire could not read, ", u.Count, plural(u.Count, "checkpoint"))
-	if waitEnds.After(u.now) {
+	switch {
+	case waitEnds.After(u.now):
 		line += "not asked again before " + waitEnds.UTC().Format(time.RFC3339)
-	} else {
+	case u.waitingForRefs == u.Count:
+		line += "skipped while checkpoint refs are unchanged"
+	case u.waitingForRefs > 0:
+		line += fmt.Sprintf("%d skipped while checkpoint refs are unchanged, others retry after their delay", u.waitingForRefs)
+	default:
 		line += "may be asked about again on the next pass"
 	}
 	if len(reasonList) > 0 {
