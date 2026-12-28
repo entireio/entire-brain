@@ -70,7 +70,7 @@ func buildBrainPractices(brainDir string, manifest *exportManifest, now time.Tim
 	aggs := map[string]*practiceAgg{}
 	order := []string{}
 	{
-		facts, err := factstore.Load(brainDir)
+		facts, err := factstore.LoadVisible(brainDir)
 		if err != nil {
 			return nil, err
 		}

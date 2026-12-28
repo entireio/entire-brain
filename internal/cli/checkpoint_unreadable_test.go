@@ -206,7 +206,7 @@ func TestUnattendedPassesDoNotAskAgainWhileCheckpointRefsAreUnchanged(t *testing
 	// just as unattended.
 	refresh := watchDeterministicRefreshOptions(false)
 	refresh.skipTranscriptSweep = true
-	if err := runRefreshExportPhase(context.Background(), opts, refresh, false, nil); err != nil {
+	if _, err := runRefreshExportPhase(context.Background(), opts, refresh, false, nil); err != nil {
 		t.Fatalf("watch consolidation export: %v", err)
 	}
 	if got := countCalls(runner, unreadableExplainKey()); got != 1 {
@@ -463,11 +463,30 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 				runner.responses[fakeCommandKey("git", "config", "--get-regexp", `\.promisor$`)] = fakeCommandResponse{stdout: "remote.origin.promisor true\n"}
 			}
 
+			rec := hostedSyncAnchoredFact("recover this decision", opts.Now(), factAnchor{
+				SessionID: "session-two", CheckpointID: unreadableRemoteID, Transcript: "sessions/main/two.jsonl",
+			})
+			rec.Origin = factstore.OriginDistilled
+			if err := factstore.Write(storage.BrainDir, []factRecord{rec}); err != nil {
+				t.Fatal(err)
+			}
+			assertVisible := func(want bool) {
+				t.Helper()
+				rows, err := factstore.LoadForAgent(storage.BrainDir, "")
+				if err != nil || len(rows) > 1 || (len(rows) == 1) != want || (want && rows[0].ID != rec.ID) {
+					t.Fatalf("visible = %v, want %v: %v", rows, want, err)
+				}
+				if raw, err := factstore.Load(storage.BrainDir); err != nil || len(raw) != 1 || raw[0].ID != rec.ID {
+					t.Fatalf("lost original record: %v, %v", raw, err)
+				}
+			}
+			assertVisible(true)
 			// The second checkpoint's files go missing and Entire cannot find it.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
 			listBoth("")
 			setUnreadableFingerprint(runner, repoDir, "tip-2")
 			unattended("first export after the checkpoint turned unreadable")
+			assertVisible(false)
 			unattended("next export, refs unchanged")
 			setUnreadableFingerprint(runner, repoDir, "tip-3")
 			unattended("export after the refs moved, still unreadable")
@@ -497,6 +516,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			listBoth("")
 			setUnreadableFingerprint(runner, repoDir, "tip-5")
 			unattended("export after a refused pass, unreadable again")
+			assertVisible(false)
 
 			// The files come back.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
@@ -506,6 +526,7 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("the session did not return once its checkpoint read again")
 			}
+			assertVisible(true)
 		})
 	}
 }
@@ -1017,45 +1038,40 @@ func TestASessionUnavailableBeforeItsCheckpointTurnsUnreadableKeepsItsFacts(t *t
 	}
 }
 
-// While the brain skips checkpoints it could not read, its catalog is partial
-// in the same way a branch-scoped export's is: those checkpoints' sessions
-// may be missing from it. The mirror must not judge membership then, so no
-// fact is deleted on a catalog the brain knows is incomplete. A record that
-// only waits to be asked again does not make the catalog partial.
-func TestMirrorSkipsWhileCheckpointsAreSkipped(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		retry      bool
-		wantMirror bool
-	}{
-		{"skipped checkpoint", false, false},
-		{"retry record only", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			brainDir := writePrivacyFixture(t)
-			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-			facts := []factRecord{{
-				ID: "fact:from-skipped", Kind: factKindDecision, Text: "distilled from a session whose checkpoint is skipped",
-				Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
-				Provenance: []factAnchor{{SessionID: "session-not-in-this-window", Transcript: "sessions/other/older.jsonl"}},
-			}}
-			if err := factstore.Write(brainDir, facts); err != nil {
-				t.Fatal(err)
-			}
-			ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "refs", Checkpoints: map[string]unreadableCheckpointRecord{
-				unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now, Retry: tc.retry},
-			}}
-			if err := saveUnreadableCheckpoints(context.Background(), brainDir, ledger); err != nil {
-				t.Fatal(err)
-			}
-			counts, err := mirrorBrainToCheckpointCatalog(brainDir, now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if acted := !counts.empty(); acted != tc.wantMirror {
-				t.Fatalf("mirror acted = %v, want %v: %+v", acted, tc.wantMirror, counts)
-			}
+// An unreadable checkpoint protects its own memories without delaying
+// removal of a different checkpoint the user explicitly deleted.
+func TestMirrorSeparatesSkippedAndDeletedCheckpoints(t *testing.T) {
+	brainDir := writePrivacyFixture(t)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	var facts []factRecord
+	for _, id := range []string{unreadableRemoteID, "ddd444ddd444", "ccc333ccc333", ""} {
+		facts = append(facts, factRecord{
+			ID: "fact:from-" + id, Kind: factKindDecision, Text: "memory from " + id,
+			Branch: "main", Origin: "distilled", Status: factStatusActive, CreatedAt: now, UpdatedAt: now,
+			Provenance: []factAnchor{{CheckpointID: id, SessionID: "missing-" + id, Transcript: "sessions/other/older.jsonl"}},
 		})
+	}
+	if err := factstore.Write(brainDir, facts); err != nil {
+		t.Fatal(err)
+	}
+	ledger := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: "refs", Checkpoints: map[string]unreadableCheckpointRecord{
+		unreadableRemoteID: {Reason: "checkpoint not found", FirstSeen: now, LastSeen: now},
+	}}
+	if err := saveUnreadableCheckpoints(t.Context(), brainDir, ledger); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := mirrorBrainToCheckpointCatalog(t.Context(), brainDir, map[string]bool{unreadableRemoteID: true, "ddd444ddd444": true}, now)
+	if err != nil || counts.FactsDeleted != 1 {
+		t.Fatalf("mirror: %+v, %v", counts, err)
+	}
+	remaining, err := factstore.Load(brainDir)
+	if err != nil || len(remaining) != 3 {
+		t.Fatalf("unexpected remaining records: %+v, %v", remaining, err)
+	}
+	for _, f := range remaining {
+		if f.ID == "fact:from-ddd444ddd444" {
+			t.Fatal("confirmed deletion was blocked by an unrelated checkpoint")
+		}
 	}
 }
 
@@ -1195,7 +1211,7 @@ func holdExportPass(t *testing.T, brainDir string) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- brainstore.WithExportPassLock(brainDir, 0, nil, func() error {
+		done <- brainstore.WithExportPassLock(t.Context(), brainDir, 0, nil, func() error {
 			close(inside)
 			<-release
 			return nil
@@ -1240,8 +1256,8 @@ func TestARequestedRefreshDoesNotRunAlongsideAnotherExport(t *testing.T) {
 	t.Cleanup(func() { exportPassLockWait = old })
 	holdExportPass(t, storage.BrainDir)
 
-	if _, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err == nil {
-		t.Fatal("the refresh succeeded while another export held the brain")
+	if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--entire-binary", "entire"); err == nil || !strings.Contains(out, exportWaitStatus) {
+		t.Fatalf("expected a reported lock wait and timeout, got %v, %s", err, out)
 	}
 	if n := countCalls(runner, unreadableExplainKey()); n != 0 {
 		t.Fatalf("the refresh asked Entire %d times while another export held the brain", n)

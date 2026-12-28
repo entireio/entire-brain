@@ -2578,7 +2578,7 @@ func runSemanticChanges(ctx context.Context, cmd *cobra.Command, opts Options, c
 	// means there is nothing to match a fact's locus against.
 	if !report.Clean {
 		if branch, branchErr := clibase.GitScalar(ctx, opts.Runner, repoDir, "branch", "--show-current"); branchErr == nil && strings.TrimSpace(branch) != "" {
-			if facts, factsErr := factstore.Load(storage.BrainDir); factsErr == nil {
+			if facts, factsErr := factstore.LoadVisible(storage.BrainDir); factsErr == nil {
 				report.Facts = factsRelevantToChange(files, symbols, facts, changesOpts.limit)
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/entireio/entire-brain/internal/cli/command/webhook"
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/historystore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"github.com/spf13/cobra"
@@ -224,11 +225,17 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 		}
 	}
 	var exportErr error
+	var deletedIDs map[string]bool
 	finishExportTask := func(error) {}
 	updateExportTask := func(string) {}
 	if !refreshOpts.skipSessions {
 		exportTask := progress.Begin("export sessions")
 		exportProgress := func(p exportProgress) {
+			if p.Status == exportWaitStatus {
+				// Plain progress updates are buffered until the next phase.
+				exportTask.Event(refreshExportProgressLabel(p))
+				return
+			}
 			// The bar is fed from the SAME numbers the label prints, so the two
 			// can never disagree; refreshExportProgressCounts picks whichever
 			// pair the exporter is currently counting (items, else checkpoints).
@@ -236,7 +243,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			exportTask.SetProgress(done, total)
 			exportTask.Update(refreshExportProgressLabel(p))
 		}
-		exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
+		deletedIDs, exportErr = runRefreshExportPhase(ctx, opts, refreshOpts, outputExplicit, exportProgress)
 		exportTaskFinished := false
 		finishExportTask = func(err error) {
 			if exportTaskFinished {
@@ -487,14 +494,11 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 			reportStageAndShouldAbort(brainComponentBranches, nil)
 		}
 	}
-	// Strict mirror: drop fact provenance citing sessions gone from the
-	// checkpoint catalog; distilled facts left with no provenance are deleted.
-	// A partial catalog (branch scope or a checkpoint limit) makes this a
-	// no-op.
+	// A failed or skipped session refresh cannot confirm a deletion.
 	manifest, _ = bmanifest.Load(brainDir)
-	if manifest != nil && manifest.Sources != nil && manifest.Sources.Sessions != nil {
+	if exportErr == nil && len(deletedIDs) != 0 && factstore.HasFullSessionCatalog(manifest) {
 		finishMirror := progress.Step("mirror checkpoint catalog")
-		if counts, err := mirrorBrainToCheckpointCatalogContext(ctx, brainDir, opts.Now().UTC()); err != nil {
+		if counts, err := mirrorBrainToCheckpointCatalog(ctx, brainDir, deletedIDs, opts.Now().UTC()); err != nil {
 			finishMirror(err)
 			if reportStageAndShouldAbort(brainComponentFacts, err) {
 				return err

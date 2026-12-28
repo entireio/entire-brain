@@ -89,6 +89,9 @@ type exportCommandOptions struct {
 	historyIndex    bool
 	debug           bool
 	progress        func(exportProgress)
+	// Only a persistent export that acquired the pass lock can establish
+	// a new catalog against which to check earlier deletions.
+	beforeExport func(repoDir string)
 	// skipTranscriptSweep keeps the destructive transcript cache sweep out of
 	// unattended paths. The background memory worker drives this same export
 	// to keep short-term memory warm; nobody is watching its stderr to learn
@@ -179,12 +182,23 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 	if exportOpts.skipKnownUnreadable {
 		wait = 0
 	}
-	return brainstore.WithExportPassLock(storage.BrainDir, wait, func() {
-		reportExportStatus(exportOpts.progress, "another session export is running; skipped this one")
+	return brainstore.WithExportPassLock(ctx, storage.BrainDir, wait, func() {
+		if wait <= 0 {
+			reportExportStatus(exportOpts.progress, "another session export is running; skipped this one")
+		} else if exportOpts.progress != nil {
+			reportExportStatus(exportOpts.progress, exportWaitStatus)
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), exportWaitStatus)
+		}
 	}, func() error {
+		if exportOpts.beforeExport != nil {
+			exportOpts.beforeExport(repoDir)
+		}
 		return runExportPass(ctx, cmd, opts, exportOpts, repoDir, outputExplicit)
 	})
 }
+
+const exportWaitStatus = "waiting for another session export to finish"
 
 // exportPassLockWait is how long an export someone asked for waits for a
 // running one before it gives up.

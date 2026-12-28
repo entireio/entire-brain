@@ -24,7 +24,7 @@ func newInspectBlameCommand(opts Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			facts, err := factstore.Load(brainDir)
+			facts, err := factstore.LoadVisible(brainDir)
 			if err != nil {
 				return err
 			}

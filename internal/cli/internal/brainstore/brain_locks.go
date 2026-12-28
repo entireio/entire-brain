@@ -90,26 +90,44 @@ func WithDistillPassLock(brainDir string, onBusy func(), fn func() error) error 
 // wait 0 is for unattended passes: a second comer skips its turn, onBusy
 // reports it, and the pass returns nil, because the running export does the
 // same work. A positive wait is for an export someone asked for: it waits
-// that long, then fails with the lock error.
-func WithExportPassLock(brainDir string, wait time.Duration, onBusy func(), fn func() error) error {
+// up to that long, or until cancellation. onBusy runs once on contention.
+func WithExportPassLock(ctx context.Context, brainDir string, wait time.Duration, onBusy func(), fn func() error) error {
 	if err := base.RejectSymlinkedBrainRoot(brainDir); err != nil {
 		return err
 	}
 	if err := base.RejectExistingSymlinkPathComponents(brainDir, BrainLockDirName); err != nil {
 		return err
 	}
-	lock, err := AcquireFileLock(filepath.Join(brainDir, BrainLockDirName, BrainExportLockName), "export_pass_locked", wait)
-	if err != nil {
-		if wait <= 0 && errors.Is(err, ErrFileLockTimeout) {
-			if onBusy != nil {
-				onBusy()
-			}
+	path := filepath.Join(brainDir, BrainLockDirName, BrainExportLockName)
+	deadline := time.Now().Add(wait)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lock, err := AcquireFileLock(path, "export_pass_locked", 0)
+		if err == nil {
+			defer lock.Close()
+			return fn()
+		}
+		if !errors.Is(err, ErrFileLockTimeout) {
+			return err
+		}
+		if onBusy != nil {
+			onBusy()
+			onBusy = nil
+		}
+		if wait <= 0 {
 			return nil
 		}
-		return err
+		if time.Now().Add(FileLockRetryInterval).After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(FileLockRetryInterval):
+		}
 	}
-	defer func() { _ = lock.Close() }()
-	return fn()
 }
 
 func WithBrainManifestWriteLock(brainDir string, fn func() error) error {
