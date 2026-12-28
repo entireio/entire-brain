@@ -176,6 +176,16 @@ func writeBrainSessionSourceLocked(outputDir, repoKey string, sessionManifest ex
 	return writeBrainManifestAndReadme(outputDir, sessionManifest)
 }
 
+// A merge can move a session to the default branch. Recovery follows
+// the session ID even when the published branch has changed.
+func servedSessionIDs(sessions []exportSession) map[string]bool {
+	ids := make(map[string]bool, len(sessions))
+	for _, session := range sessions {
+		ids[session.SessionID] = true
+	}
+	return ids
+}
+
 // A partial export can prove a session has returned, but cannot clear
 // an earlier hold just by omitting it. A full catalog can also hide a
 // source by absence alone, without an unreadable checkpoint record.
@@ -187,10 +197,7 @@ func retainUnavailableSources(brainDir string, previous, next *exportManifest) e
 	prior := source.UnavailableSessions
 	// The same session can be unavailable on one branch and served on
 	// another. Carry only sessions that had no usable source.
-	previouslyServed := make(map[string]bool, len(source.Sessions))
-	for _, session := range source.Sessions {
-		previouslyServed[session.SessionID] = true
-	}
+	previouslyServed := servedSessionIDs(source.Sessions)
 	if factstore.HasFullSessionCatalog(previous) {
 		records, err := factstore.Load(brainDir)
 		if err != nil {
@@ -208,10 +215,7 @@ func retainUnavailableSources(brainDir string, previous, next *exportManifest) e
 			}
 		}
 	}
-	served := make(map[string]bool, len(next.Sessions))
-	for _, session := range next.Sessions {
-		served[session.SessionID] = true
-	}
+	served := servedSessionIDs(next.Sessions)
 	for _, entry := range next.UnavailableSessions {
 		served[entry.SessionID] = true
 	}

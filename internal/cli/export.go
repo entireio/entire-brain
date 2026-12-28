@@ -538,12 +538,9 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 				defer migration.Close()
 			}
 		}
-		served := make(map[bmanifest.UnavailableSession]bool, len(sessions))
-		for _, session := range sessions {
-			served[bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch}] = true
-		}
+		served := servedSessionIDs(sessions)
 		for _, entry := range carriedUnavailable {
-			if !served[entry] && !slices.Contains(manifest.UnavailableSessions, entry) {
+			if !served[entry.SessionID] && !slices.Contains(manifest.UnavailableSessions, entry) {
 				manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
 			}
 		}

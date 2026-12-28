@@ -675,10 +675,7 @@ func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointS
 	if err != nil || manifest == nil {
 		return err
 	}
-	served := make(map[bmanifest.UnavailableSession]bool, len(manifest.Sessions))
-	for _, session := range manifest.Sessions {
-		served[bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch}] = true
-	}
+	served := servedSessionIDs(manifest.Sessions)
 	changed := false
 	for id, record := range current.Checkpoints {
 		if routed != nil {
@@ -699,7 +696,7 @@ func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointS
 		}
 		before := len(record.Sessions)
 		record.Sessions = slices.DeleteFunc(record.Sessions, func(session bmanifest.UnavailableSession) bool {
-			return served[session]
+			return served[session.SessionID]
 		})
 		switch {
 		case len(record.Sessions) == 0:

@@ -600,3 +600,49 @@ func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryAfterBranchMergeSurvivesPartialExport(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	dir := storage.BrainDir
+	// Before the merge this checkpoint served session-two on feature.
+	prior := exportManifest{GeneratedAt: opts.Now(), Scope: exportScopeAll, Sessions: []exportSession{
+		{SessionID: "session-two", Branch: "feature", LatestCheckpoint: unreadableRemoteID, CreatedAt: opts.Now()},
+	}}
+	if err := writeBrainSessionSource(dir, storage.Key, prior); err != nil {
+		t.Fatal(err)
+	}
+	rec := storedSessionMemory(t, opts, dir)
+	refresh := func(args ...string) {
+		t.Helper()
+		out, err := execute(t, NewRootCommand(opts), append([]string{"refresh", "sessions", "--entire-binary", "entire"}, args...)...)
+		if err != nil {
+			t.Fatalf("refresh: %v: %s", err, out)
+		}
+	}
+	refresh()
+	checkHeldSessionMemory(t, opts, repo, dir, rec)
+
+	// After the merge the same checkpoint serves the session on main.
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
+	setUnreadableFingerprint(runner, repo, "tip-3")
+	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
+		{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+		{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}
+	]`}
+	refresh()
+	checkSessionMemory(t, dir, rec, true)
+	if !manifestSessionIDs(t, dir)["session-two"] || unavailableSessionIDs(t, dir)["session-two"] {
+		t.Error("the recovered session should appear only in the served list")
+	}
+	if _, pending := loadUnreadableCheckpoints(dir).Checkpoints[unreadableRemoteID]; pending {
+		t.Error("the old feature branch retry survived publication on main")
+	}
+
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+	runner.responses[fakeRoutedCheckpointListKey("entire", false)] = fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
+	refresh("--scope", "branch")
+	if manifestSessionIDs(t, dir)["session-two"] || unavailableSessionIDs(t, dir)["session-two"] {
+		t.Error("the omitted session should be absent from both lists")
+	}
+	checkSessionMemory(t, dir, rec, true)
+}
