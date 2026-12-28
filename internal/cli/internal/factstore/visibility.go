@@ -74,7 +74,15 @@ func loadSessionAvailability(brainDir string, m *bmanifest.Manifest) sessionAvai
 			known[strings.TrimSpace(session.SessionID)] = false
 		}
 	}
+	full := HasFullSessionCatalog(m)
 	if m != nil && m.Sources != nil && m.Sources.Sessions != nil {
+		if !full {
+			for id := range ledger.RecoveredBy {
+				if ledger.HasRecoveredSource(id) {
+					known[id] = true
+				}
+			}
+		}
 		source := m.Sources.Sessions
 		for _, session := range source.UnavailableSessions {
 			known[strings.TrimSpace(session.SessionID)] = false
@@ -88,7 +96,7 @@ func loadSessionAvailability(brainDir string, m *bmanifest.Manifest) sessionAvai
 			known[strings.TrimSpace(session.SessionID)] = true
 		}
 	}
-	return sessionAvailability{known: known, failed: ledger.Checkpoints, full: HasFullSessionCatalog(m)}
+	return sessionAvailability{known: known, failed: ledger.Checkpoints, full: full}
 }
 
 // Visible filters records in place after integrity checks and before ranking.

@@ -288,6 +288,17 @@ func TestRetryClearsOnlyPublishedSessions(t *testing.T) {
 	if len(pending) != 1 || pending[0] != missing {
 		t.Fatalf("unexpected pending sessions: %v", pending)
 	}
+	// The sibling's retry must not hide the served session on a later omission.
+	partial := exportManifest{GeneratedAt: f.now, Scope: exportScopeAll, CheckpointLimit: 1}
+	for range 2 {
+		if err := writeBrainSessionSource(f.brainDir, f.storage.Key, partial); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkSessionMemory(t, f.brainDir, rec, true)
+	}
 }
 
 func TestBundleFiltersLegacyMemoriesAndSkipsDerivedFiles(t *testing.T) {
@@ -468,4 +479,98 @@ func TestRefreshCannotMirrorAnotherExportsFallback(t *testing.T) {
 		t.Fatalf("invalid run: %v", err)
 	}
 	checkSessionMemory(t, dir, rec, false)
+}
+
+func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		args []string
+	}{
+		{"branch", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
+		{"branch before failure", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
+		{"alternate before failure", fakeRoutedCheckpointListKey("entire", false), []string{"--scope", "branch"}},
+		{"limited", fakeCommandKey("entire", "checkpoint", "explain", "--json", "--search-all", "--limit", "1"), []string{"--checkpoint-limit", "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, repo, storage, runner := publishBothThenLoseOne(t)
+			dir := storage.BrainDir
+			rec := storedSessionMemory(t, opts, dir)
+			refresh := func(args ...string) {
+				t.Helper()
+				out, err := execute(t, NewRootCommand(opts), append([]string{"refresh", "sessions", "--entire-binary", "entire"}, args...)...)
+				if err != nil {
+					t.Fatalf("refresh: %v: %s", err, out)
+				}
+			}
+			other := fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
+			if tc.name == "branch before failure" {
+				runner.responses[tc.key] = other
+				refresh(tc.args...)
+				checkSessionMemory(t, dir, rec, true)
+			}
+			if tc.name != "alternate before failure" {
+				refresh()
+				checkHeldSessionMemory(t, opts, repo, dir, rec)
+			}
+			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", readableRemoteID: "session-two"})
+			setUnreadableFingerprint(runner, repo, "tip-3")
+			all := fakeRoutedCheckpointListKey("entire", true)
+			if tc.name == "alternate before failure" {
+				runner.responses[all] = fakeCommandResponse{stdout: `[
+					{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+					{"checkpoint_id":"ccc333ccc333","is_logs_only":true,"session_ids":["session-two"]}
+				]`}
+				refresh()
+				checkSessionMemory(t, dir, rec, true)
+				setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+				runner.responses[tc.key] = fakeCommandResponse{stdout: `[
+					{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+					{"checkpoint_id":"bbb222bbb222","is_logs_only":true}
+				]`}
+				refresh(tc.args...)
+			} else {
+				runner.responses[all] = fakeCommandResponse{stdout: `[
+					{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+					{"checkpoint_id":"bbb222bbb222","is_logs_only":true},
+					{"checkpoint_id":"ccc333ccc333","is_logs_only":true,"session_ids":["session-two"]}
+				]`}
+				refresh()
+			}
+			checkSessionMemory(t, dir, rec, true)
+			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+			runner.responses[tc.key] = other
+			for range 2 {
+				refresh(tc.args...)
+				if manifestSessionIDs(t, dir)["session-two"] || unavailableSessionIDs(t, dir)["session-two"] {
+					t.Fatal("omitted session should be absent from both lists")
+				}
+				checkSessionMemory(t, dir, rec, true)
+				if _, ok := loadUnreadableCheckpoints(dir).skippable(checkpointRefsFingerprint(t.Context(), runner, repo))[unreadableRemoteID]; !ok {
+					t.Fatal("the old checkpoint must remain skippable")
+				}
+			}
+			// The alternate checkpoint can itself become unreadable after omission.
+			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+			setUnreadableFingerprint(runner, repo, "tip-4")
+			runner.responses[fakeCommandKey("entire", "checkpoint", "explain", "--json", readableRemoteID)] = checkpointNotFound
+			runner.responses[fakeRoutedCheckpointListKey("entire", false)] = fakeCommandResponse{stdout: `[
+				{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+				{"checkpoint_id":"ccc333ccc333","is_logs_only":true}
+			]`}
+			refresh("--scope", "branch")
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+			// A complete list can drop the original checkpoint. The new
+			// failure must still identify the session it previously served.
+			runner.responses[all] = runner.responses[fakeRoutedCheckpointListKey("entire", false)]
+			refresh()
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+			if !unavailableSessionIDs(t, dir)["session-two"] {
+				t.Fatal("the replacement checkpoint lost its session after the original left the list")
+			}
+			runner.responses[tc.key] = other
+			refresh(tc.args...)
+			checkHeldSessionMemory(t, opts, repo, dir, rec)
+		})
+	}
 }

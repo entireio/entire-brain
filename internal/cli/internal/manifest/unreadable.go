@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
@@ -20,15 +21,17 @@ type UnreadableCheckpoints struct {
 	// failed. While it is unchanged nothing new can have arrived for them.
 	Fingerprint string                                `json:"fingerprint"`
 	Checkpoints map[string]UnreadableCheckpointRecord `json:"checkpoints"`
+	// RecoveredBy names the last checkpoint that served a session still
+	// associated with a failed checkpoint. A partial export may omit both.
+	RecoveredBy map[string]string `json:"recovered_by,omitempty"`
 }
 
 type UnreadableCheckpointRecord struct {
 	Reason    string    `json:"reason"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
-	// Sessions are the identities the brain had published from this
-	// checkpoint. Every export lists them as unavailable, so their facts are
-	// not treated as deleted while the checkpoint cannot be read.
+	// Sessions identify sources associated with this checkpoint. A different
+	// checkpoint can serve them while this one remains unreadable.
 	Sessions []UnavailableSession `json:"sessions,omitempty"`
 	// Retry marks a record whose checkpoint the last pass asked about without
 	// getting "unreadable" back (it read, or the read failed for a reason
@@ -38,6 +41,23 @@ type UnreadableCheckpointRecord struct {
 	// the ones it does not serve as unavailable, until the published manifest
 	// serves all of them; it is removed then.
 	Retry bool `json:"retry,omitempty"`
+}
+
+// HasRecoveredSource checks for a new failure even if the export refused
+// to replace the catalog. Only a partial catalog can rely on past recovery.
+func (l UnreadableCheckpoints) HasRecoveredSource(sessionID string) bool {
+	source := l.RecoveredBy[sessionID]
+	if source == "" {
+		return false
+	}
+	record, failed := l.Checkpoints[source]
+	if !failed {
+		return true
+	}
+	// A readable checkpoint may still need a retry for another session.
+	return record.Retry && !slices.ContainsFunc(record.Sessions, func(session UnavailableSession) bool {
+		return session.SessionID == sessionID
+	})
 }
 
 // LoadUnreadableCheckpoints reads the exporter's last checkpoint answers.
