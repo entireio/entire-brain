@@ -346,7 +346,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable, completeInventory, opts.Now().UTC())
 			}
 		}
-		toAsk := unreadable.withoutSkipped(checkpoints)
+		toAsk := unreadable.withoutSkipped(checkpoints, localMetadata)
 
 		breaker := newCheckpointDetailBreaker()
 		routedSelected, routedWarnings, metadataComplete, failures, selectErr := selectRoutedCheckpointSessionsReporting(ctx, opts.Runner, repoDir, exportOpts.entireBinary, toAsk, branchDestinations, exportOpts.progress, localMetadata, breaker)
@@ -374,8 +374,8 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		//
 		// Checkpoints Entire answered for but could not read are the exception:
 		// asking again straight away gets the same answer, and refusing kept
-		// every unattended pass re-asking about them forever. The readable rest is published, and the sessions the brain
-		// already held from them stay catalog members below.
+		// every unattended pass re-asking about them forever. The readable
+		// rest is published, and previously served sessions stay in the catalog.
 		if !outputExplicit && (retryable || !metadataComplete) {
 			return routedMetadataRefusal(breaker.opened(), routedWarnings)
 		}

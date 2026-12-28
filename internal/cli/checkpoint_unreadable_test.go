@@ -529,11 +529,18 @@ func TestAPublishedSessionFromANowUnreadableCheckpointKeepsItsFactsAndReturns(t 
 			unattended("export after a refused pass, unreadable again")
 			assertVisible(false)
 
-			// The files come back.
+			// The files come back before the next remote retry is due.
+			reads := countCalls(runner, unreadableExplainKey())
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
 			listBoth(`,"session_ids":["session-two"]`)
 			setUnreadableFingerprint(runner, repoDir, "tip-6")
 			runWorkerOnce(t, opts)
+			if countCalls(runner, unreadableExplainKey()) != reads {
+				t.Fatal("local recovery triggered another remote read")
+			}
+			if _, pending := loadUnreadableCheckpoints(storage.BrainDir).Checkpoints[unreadableRemoteID]; pending {
+				t.Fatal("local recovery left the checkpoint on the retry list")
+			}
 			if !manifestSessionIDs(t, storage.BrainDir)["session-two"] {
 				t.Fatal("the session did not return once its checkpoint read again")
 			}
@@ -1210,7 +1217,7 @@ func TestASkippedCopyDoesNotUndoAnotherExportsRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, opts.Now().UTC())
-	toAsk := state.withoutSkipped([]checkpointListEntry{{CheckpointID: readableRemoteID, IsLogsOnly: true}, {CheckpointID: unreadableRemoteID, IsLogsOnly: true}})
+	toAsk := state.withoutSkipped([]checkpointListEntry{{CheckpointID: readableRemoteID, IsLogsOnly: true}, {CheckpointID: unreadableRemoteID, IsLogsOnly: true}}, nil)
 	if len(toAsk) != 1 {
 		t.Fatalf("setup: the recorded checkpoint was not skipped: %+v", toAsk)
 	}
@@ -1634,7 +1641,7 @@ func TestSavingASkippedRecordKeepsALaterAnswerFromAnotherExport(t *testing.T) {
 	}
 	state := loadUnreadableCheckpointState(ctx, runner, repoDir, storage.BrainDir, true, true, now)
 	listed := []checkpointListEntry{{CheckpointID: unreadableRemoteID, IsLogsOnly: true}}
-	if toAsk := state.withoutSkipped(listed); len(toAsk) != 0 {
+	if toAsk := state.withoutSkipped(listed, nil); len(toAsk) != 0 {
 		t.Fatalf("setup: the record inside its wait was not skipped: %+v", toAsk)
 	}
 

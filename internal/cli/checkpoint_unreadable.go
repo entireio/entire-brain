@@ -666,16 +666,16 @@ func loadUnreadableCheckpointState(ctx context.Context, runner CommandRunner, re
 	return state
 }
 
-// withoutSkipped also narrows the skipped set to what Entire still lists: a
-// checkpoint it no longer lists is nothing this export goes without.
-func (s *unreadableCheckpointState) withoutSkipped(checkpoints []checkpointListEntry) []checkpointListEntry {
+// Limit the skip list to discovered checkpoints that still need a remote
+// read. Local metadata can restore a session during the retry delay.
+func (s *unreadableCheckpointState) withoutSkipped(checkpoints []checkpointListEntry, local *localCheckpointMetadata) []checkpointListEntry {
 	if s == nil || len(s.skipped) == 0 {
 		return checkpoints
 	}
 	listed := make(map[string]unreadableCheckpointRecord, len(s.skipped))
 	kept := make([]checkpointListEntry, 0, len(checkpoints))
 	for _, checkpoint := range checkpoints {
-		if record, skip := s.skipped[checkpoint.CheckpointID]; skip {
+		if record, skip := s.skipped[checkpoint.CheckpointID]; skip && !local.covers(checkpoint.CheckpointID) {
 			listed[checkpoint.CheckpointID] = record
 			continue
 		}
