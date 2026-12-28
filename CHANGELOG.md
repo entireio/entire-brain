@@ -10,6 +10,8 @@ All notable changes to `entire-brain` are recorded here. The format follows
 - `setup` no longer adds a block to a `CLAUDE.md` that imports `AGENTS.md`, and
   removes one left by an earlier run. An import such as `@agents.md` now counts
   when it opens the same file, so Claude no longer loads the guide twice.
+- `setup` keeps its blocks in `AGENTS.md` and `CLAUDE.md` when a Markdown
+  formatter only added blank lines around their content.
 
 ## [0.7.0] - 2026-12-26
 

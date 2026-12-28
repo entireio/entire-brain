@@ -1801,7 +1801,7 @@ func TestInstructionReadsAreConfinedToRepository(t *testing.T) {
 	if _, err := inspectInstructionFile(root, "AGENTS.md", path); err == nil {
 		t.Error("inspectInstructionFile followed a link out of the repository")
 	}
-	content, _, _, err := readAndValidateInstructionFile(root, "AGENTS.md", path)
+	_, content, _, _, err := readAndValidateInstructionFile(root, "AGENTS.md", path)
 	if err == nil {
 		t.Errorf("readAndValidateInstructionFile read outside the repository: %q", content)
 	}
@@ -3384,6 +3384,44 @@ func TestBrainReminderInheritanceAndPreservedText(t *testing.T) {
 				t.Fatalf("%s: %q, want %q", tc.name, after, tc.want)
 			}
 		}
+	}
+}
+
+func TestInstallKeepsBlocksAFormatterPadded(t *testing.T) {
+	render := func() (string, error) {
+		return renderActivation(map[string]bool{"brain": true, "graph": true}, ModeNormal), nil
+	}
+	canonical := "# Notes\n\n" + Pointer + rememberBeforePush
+	pad := func(text, begin, end string) string {
+		return strings.Replace(strings.Replace(text, begin+"\n", begin+"\n\n", 1), end, "\n"+end, 1)
+	}
+	for _, tc := range []struct{ name, content, want string }{
+		{"pointer padded", pad(canonical, agentPointerBegin, agentPointerEnd), ""},
+		{"reminder padded", pad(canonical, rememberBegin, rememberEnd), ""},
+		{"CRLF", strings.ReplaceAll(canonical, "\n", "\r\n"), ""},
+		{"padded and changed inside", pad(strings.Replace(canonical, "Read .entire", "Skip .entire", 1), agentPointerBegin, agentPointerEnd), canonical},
+		{"padded without the reminder", "# Notes\n\n" + pad(Pointer, agentPointerBegin, agentPointerEnd), canonical},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.want
+			if want == "" {
+				want = tc.content
+			}
+			root := t.TempDir()
+			for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Install(root, render, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+				if got := readFileForTest(t, filepath.Join(root, name)); got != want {
+					t.Fatalf("%s = %q, want %q", name, got, want)
+				}
+			}
+		})
 	}
 }
 
