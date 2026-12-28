@@ -120,7 +120,8 @@ func TestNormalizedHistoryTermCandidatesStayAligned(t *testing.T) {
 // whether the normalization runs once or twenty-five times, which is exactly
 // the shape of a performance change that silently regresses later.
 func TestHistoryTermsNormalizesTheTextOnce(t *testing.T) {
-	t.Parallel()
+	// testing.Benchmark counts process-wide allocations. Run this test
+	// sequentially so parallel tests cannot distort either measurement.
 	// A text long enough that re-normalizing it is measurable, and containing
 	// no candidate as a plain substring, so every candidate must fall through
 	// to the normalized comparison -- the worst case for the old loop.
