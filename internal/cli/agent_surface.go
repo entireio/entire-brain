@@ -98,9 +98,7 @@ type brainStatusReport struct {
 	Memory     map[string]any         `json:"memory,omitempty"`
 	Live       brainLiveState         `json:"live"`
 	// UnreadableCheckpoints are checkpoints Entire listed but could not read.
-	// The brain publishes without them and unattended passes stop asking
-	// for a while, or until a refresh is run, so this is where the reader
-	// learns of them.
+	// Background indexing can restore local sources. Manual refresh retries remote reads.
 	UnreadableCheckpoints *brainStatusUnreadableCheckpoints `json:"unreadable_checkpoints,omitempty"`
 	Issues                []memoryHealthIssue               `json:"issues,omitempty"`
 	Warnings              []string                          `json:"warnings,omitempty"`
@@ -4549,7 +4547,7 @@ func buildBrainStatusReportWithAvailability(ctx context.Context, opts Options, t
 			ManifestState:   manifestState,
 		},
 		Manifest:              manifest,
-		UnreadableCheckpoints: statusUnreadableCheckpoints(storage.BrainDir, generatedAt),
+		UnreadableCheckpoints: statusUnreadableCheckpoints(storage.BrainDir),
 		Issues:                healthIssues,
 		graphStoreErr:         graphStoreErr,
 		graphStoreDetail:      graphStoreDetail,

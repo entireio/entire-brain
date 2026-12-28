@@ -769,6 +769,13 @@ memory store. There is no memory proposal or review queue.
 Run `entire brain watch` for local refresh. The watcher accepts the deprecated `--distill` flag for old service files and ignores it.
 The interval and process budget for optional seed synthesis still apply.
 
+The watcher and memory worker read local checkpoint data only. This includes
+checkpoints you already fetched from another repository. Background indexing
+cannot confirm a deletion. Brain keeps memories from unavailable sessions out
+of search and uploads until it can read their source again. Run
+`entire brain refresh` to retry remote reads. A later push or manual sync
+can upload recovered memories.
+
 The watcher keeps memory fresh in two tiers, like a brain: on every tick it
 runs the cheap **short-term** path (`entire brain refresh delta`; incremental
 checkpoint export plus an overlay index of only the transcripts that changed;

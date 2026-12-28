@@ -527,6 +527,13 @@ func snapshotSourcesMayLazyFetch(ctx context.Context, runner CommandRunner, snap
 }
 
 func partitionLocalTranscriptSessions(ctx context.Context, runner CommandRunner, snapshot *checkpointSnapshot, sessions []exportSession, mode string) ([]exportSession, []error, error) {
+	return partitionExportTranscripts(ctx, runner, snapshot, sessions, mode, false)
+}
+
+// A background pass records missing bytes as temporary unavailability, even
+// in a partial clone. It never sweeps files or confirms checkpoint deletions.
+// A manual export still requires the stronger evidence before either action.
+func partitionExportTranscripts(ctx context.Context, runner CommandRunner, snapshot *checkpointSnapshot, sessions []exportSession, mode string, unattended bool) ([]exportSession, []error, error) {
 	type identity struct {
 		session, checkpoint string
 		index               int
@@ -569,7 +576,7 @@ func partitionLocalTranscriptSessions(ctx context.Context, runner CommandRunner,
 			// the session would republish a corpus smaller than the published
 			// one over bytes a sync recovers. Refuse there and skip only where
 			// the absence is definitive, which is #489's case.
-			if mayLazyFetch() {
+			if !unattended && mayLazyFetch() {
 				return nil, nil, fmt.Errorf("persistent transcript storage: no local checkpoint snapshot entry for session %s checkpoint %s index %d, and this repository can still fetch objects it does not hold, so an unsynced checkpoint ref cannot be told apart from a destroyed one here; sync checkpoints and retry: %w", session.SessionID, session.LatestCheckpoint, session.SessionIndex, errTranscriptNotInSnapshot)
 			}
 			unavailable = append(unavailable, fmt.Errorf("persistent transcript storage requires local checkpoint refs for session %s checkpoint %s index %d; sync checkpoints and retry, or use --output for a standalone bundle: %w", session.SessionID, session.LatestCheckpoint, session.SessionIndex, errTranscriptNotInSnapshot))
@@ -588,7 +595,7 @@ func partitionLocalTranscriptSessions(ctx context.Context, runner CommandRunner,
 			}
 			kind, err := localObjectType(ctx, runner, source.GitDir, source.Ref+":"+actualPath)
 			switch {
-			case errors.Is(err, errGitObjectMissing) && gitDirHasPromisorRemote(ctx, runner, source.GitDir):
+			case errors.Is(err, errGitObjectMissing) && !unattended && gitDirHasPromisorRemote(ctx, runner, source.GitDir):
 				// git answered "not here", but in a PARTIAL clone that answer
 				// does not distinguish an unfetched blob from a destroyed one:
 				// both exit 1 silently under the local-only policy. Dropping

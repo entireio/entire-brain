@@ -110,13 +110,10 @@ func watchFingerprint(ctx context.Context, runner CommandRunner, repoDir string)
 // The coordinator owns projection publication, retries, and crash recovery;
 // watch only nudges it. Agent seed synthesis remains a separate gated step.
 //
-// skipTranscriptSweep is the caller's own: this function is shared by the
-// watch daemon's unattended per-tick consolidation (skip) and
-// `workspace refresh --full`'s user-invoked per-member refresh (sweep), so the
-// decision cannot live inside this shared body -- see
-// watchDeterministicRefreshComponents.
-func watchDeterministicRefresh(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, skipTranscriptSweep bool) error {
-	return watchDeterministicRefreshComponents(ctx, cmd, opts, repoDir, watchTickBuildsHistoryProjection, false, nil, skipTranscriptSweep, true)
+// Only daemon ticks are unattended. Manual workspace refreshes can fetch
+// checkpoints and sweep stale transcripts.
+func watchDeterministicRefresh(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, unattended bool) error {
+	return watchDeterministicRefreshComponents(ctx, cmd, opts, repoDir, watchTickBuildsHistoryProjection, false, nil, unattended, true)
 }
 
 // historyIndex separates the two callers that were previously identical. A
@@ -161,19 +158,15 @@ func watchDeterministicRefreshOptions(historyIndex bool) refreshCommandOptions {
 // watchRefreshComponents refreshes foreground state without launching the
 // coordinator. The watch tick defers that launch until its gated writers finish.
 //
-// skipTranscriptSweep classifies by INVOKER, not by this function: the watch
-// daemon's tick is unattended and passes true; `setup` and
-// `workspace refresh --full` are user-invoked and pass false, same as
-// `refresh`/`path --ensure`/`export`. Hardcoding a value here once silently
-// disabled the sweep for setup.go:1925 and workspace.go's runWorkspaceRefresh
-// too, neither of which is unattended.
-func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), skipTranscriptSweep bool) error {
+// Setup and workspace refresh share this code with the watcher. Only the
+// watcher requests a local-only export.
+func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), unattended bool) error {
 	perRepo := opts
 	perRepo.Env.RepoRoot = repoDir
 	refreshOpts := watchDeterministicRefreshOptions(historyIndex)
 	refreshOpts.component = component
 	refreshOpts.bestEffort = bestEffort
-	refreshOpts.skipTranscriptSweep = skipTranscriptSweep
+	refreshOpts.unattended = unattended
 	sub := &cobra.Command{}
 	sub.SetContext(ctx)
 	sub.SetOut(cmd.OutOrStdout())
@@ -213,8 +206,8 @@ func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Option
 // Setup chooses best effort and supplies a component outcome observer.
 // launchWorker=false (`setup --no-daemon`) still reconciles the durable queue
 // but leaves no detached worker running after the command exits.
-func watchDeterministicRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), skipTranscriptSweep, launchWorker bool) error {
-	if err := watchRefreshComponents(ctx, cmd, opts, repoDir, historyIndex, bestEffort, component, skipTranscriptSweep); err != nil {
+func watchDeterministicRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), unattended, launchWorker bool) error {
+	if err := watchRefreshComponents(ctx, cmd, opts, repoDir, historyIndex, bestEffort, component, unattended); err != nil {
 		return err
 	}
 	var memoryTask *refreshProgressTask

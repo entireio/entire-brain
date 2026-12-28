@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,25 +19,15 @@ import (
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
 
-// checkpointReadFailureClass says what can make a failed `checkpoint explain`
-// succeed later, which decides whether retrying on a timer is worth anything.
+// Classify failures before deciding whether to publish a partial export.
 type checkpointReadFailureClass string
 
 const (
-	// checkpointReadUnreadable: asking again straight away gets the same
-	// answer, so unattended passes wait (see unreadableCheckpoints.skippable)
-	// or a person intervenes. That covers what Entire could not find or
-	// decode, and, from a CLI that reports codes, a fetch that failed or was
-	// refused the key. None of it is treated as permanent: older CLIs also
-	// answer "checkpoint not found" when their fetch fails.
+	// Preserve the failed checkpoint and publish the readable subset.
 	checkpointReadUnreadable checkpointReadFailureClass = "unreadable"
-	// checkpointReadAuthDenied is a denial recognised only from stderr, from a
-	// CLI that reports no code. It keeps the backoff, as it always has. Every
-	// further read in the pass would raise the same prompt, so the pass stops
-	// at the first one.
+	// A legacy credential error stops the pass before a second prompt.
 	checkpointReadAuthDenied checkpointReadFailureClass = "auth_denied"
-	// checkpointReadTransient is everything else, including what is not
-	// recognised: today's backoff is the safe default for an unknown cause.
+	// Unknown failures must not replace the current inventory.
 	checkpointReadTransient checkpointReadFailureClass = "transient"
 )
 
@@ -163,79 +151,20 @@ type checkpointReadFailure struct {
 
 // errCheckpointsUnreadable marks an export in which every checkpoint that had
 // to be asked about was unreadable and nothing else was available. It is not
-// durable: a failed fetch can look like this, and the backoff's retries skip
-// the recorded checkpoints, so they cost no connection.
+// durable because a failed fetch can look like this.
 var errCheckpointsUnreadable = errors.New("checkpoint_unreadable")
 
 const unreadableCheckpointsVersion = bmanifest.UnreadableCheckpointsVersion
 
-// A recorded checkpoint is not asked about again before a wait has passed:
-// unreadableRetryWaitMin after the first unreadable answer, doubling with
-// each further one in a row up to unreadableRetryWaitMax.
-const (
-	unreadableRetryWaitMin = time.Hour
-	unreadableRetryWaitMax = 24 * time.Hour
-)
-
-// unreadableRetryWait is the wait after that many unreadable answers in a row.
-func unreadableRetryWait(attempts int) time.Duration {
-	wait := unreadableRetryWaitMin
-	for i := 1; i < attempts && wait < unreadableRetryWaitMax; i++ {
-		wait *= 2
-	}
-	return min(wait, unreadableRetryWaitMax)
-}
-
 type unreadableCheckpoints bmanifest.UnreadableCheckpoints
 type unreadableCheckpointRecord = bmanifest.UnreadableCheckpointRecord
-
-// A fetch or credential failure can clear without a ref change. Older
-// records have no attempt count and keep the original ref-based rule.
-// Without a known fingerprint we cannot establish that refs are unchanged.
-func waitsForRefChange(r unreadableCheckpointRecord) bool {
-	if r.Fingerprint == "" {
-		return false
-	}
-	return r.Attempts == 0 || (r.Reason != checkpointErrorFetchFailed && r.Reason != checkpointErrorAuthDenied)
-}
 
 func unreadableCheckpointsFile(brainDir string) string {
 	return filepath.Join(brainDir, filepath.FromSlash(bmanifest.UnreadableCheckpointsPath))
 }
 
 func loadUnreadableCheckpoints(brainDir string) unreadableCheckpoints {
-	ledger := unreadableCheckpoints(bmanifest.LoadUnreadableCheckpoints(brainDir))
-	// A record written before records kept their own refs was asked about
-	// under the ledger's. It counts no attempts; one that does and has no
-	// refs was asked about while they could not be read, and stays that way.
-	// Where the ledger's refs could not be read either, the record is marked
-	// to ask again, or the refs of a later save would pass for its own.
-	for id, record := range ledger.Checkpoints {
-		if record.Fingerprint == "" && record.Attempts == 0 {
-			record.Fingerprint = ledger.Fingerprint
-			record.Retry = record.Retry || ledger.Fingerprint == ""
-			ledger.Checkpoints[id] = record
-		}
-	}
-	return ledger
-}
-
-// skippable returns the recorded checkpoints an unattended pass may leave
-// unasked: those last answered "unreadable" whose wait has not passed, and
-// after it those only new checkpoint data can change, while the refs stand
-// as they did when the checkpoint was last asked about. A fingerprint that
-// could not be read counts as moved.
-func (l unreadableCheckpoints) skippable(fingerprint string, now time.Time) map[string]unreadableCheckpointRecord {
-	out := l.answered()
-	for id, record := range out {
-		if now.Before(record.NotBefore) {
-			continue
-		}
-		if !waitsForRefChange(record) || record.Fingerprint != fingerprint {
-			delete(out, id)
-		}
-	}
-	return out
+	return unreadableCheckpoints(bmanifest.LoadUnreadableCheckpoints(brainDir))
 }
 
 // answered is the records whose checkpoint last answered "unreadable".
@@ -252,46 +181,23 @@ func (l unreadableCheckpoints) answered() map[string]unreadableCheckpointRecord 
 // nextUnreadableCheckpoints includes only listed checkpoints. A retry
 // keeps the previous session identities until publication succeeds.
 // The caller preserves unlisted records separately.
-func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint string, asked []checkpointListEntry, failures []checkpointReadFailure, skipped map[string]unreadableCheckpointRecord, published map[string][]bmanifest.UnavailableSession, now time.Time) unreadableCheckpoints {
-	next := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Fingerprint: fingerprint, Checkpoints: map[string]unreadableCheckpointRecord{}}
-	for id, record := range skipped {
-		// Another export may have asked since this one chose to skip it. Its
-		// answer stands over the stale copy: an unreadable one sets the wait,
-		// and any other must not become skippable again.
-		sessions := record.Sessions
-		if latest, known := previous.Checkpoints[id]; known {
-			record = latest
-		}
-		record.Sessions = mergeUnavailableSessions(sessions, previous.Checkpoints[id].Sessions)
-		next.Checkpoints[id] = record
-	}
+func nextUnreadableCheckpoints(previous unreadableCheckpoints, asked []checkpointListEntry, failures []checkpointReadFailure, published map[string][]bmanifest.UnavailableSession, now time.Time) unreadableCheckpoints {
+	next := unreadableCheckpoints{Version: unreadableCheckpointsVersion, Checkpoints: map[string]unreadableCheckpointRecord{}}
 	for _, checkpoint := range asked {
 		if prior, known := previous.Checkpoints[checkpoint.CheckpointID]; known {
-			// LastSeen is this pass's time, so a merge can order the mark
-			// against an unreadable answer another export saved.
-			prior.Retry, prior.LastSeen = true, now
-			prior.Attempts, prior.NotBefore = 0, time.Time{}
+			prior.Retry = true
 			next.Checkpoints[checkpoint.CheckpointID] = prior
 		}
 	}
 	for _, failure := range failures {
 		prior, known := previous.Checkpoints[failure.CheckpointID]
 		if failure.Class != checkpointReadUnreadable {
-			// A slow host stopped the pass before this read. Undo the Retry
-			// mark above. Coded credential denials still set a new wait.
-			if known && errors.Is(failure.Err, errCheckpointDetailBreakerOpen) {
-				next.Checkpoints[failure.CheckpointID] = prior
-			}
 			continue
 		}
-		record := unreadableCheckpointRecord{Reason: failure.Reason, FirstSeen: now, LastSeen: now, Attempts: 1, Fingerprint: fingerprint}
+		record := unreadableCheckpointRecord{Reason: failure.Reason, FirstSeen: now, LastSeen: now}
 		if known && !prior.FirstSeen.IsZero() {
 			record.FirstSeen = prior.FirstSeen
 		}
-		if known && !prior.Retry {
-			record.Attempts = prior.Attempts + 1
-		}
-		record.NotBefore = now.Add(unreadableRetryWait(record.Attempts))
 		record.Sessions = mergeUnavailableSessions(prior.Sessions, published[failure.CheckpointID])
 		next.Checkpoints[failure.CheckpointID] = record
 	}
@@ -299,9 +205,8 @@ func nextUnreadableCheckpoints(previous unreadableCheckpoints, fingerprint strin
 }
 
 // mergeUnreadableLedgers is every record in either, with the sessions of a
-// checkpoint both hold combined and the rest from the record with the later
-// LastSeen: its answer and wait, or its mark to ask again. Records with the
-// same LastSeen keep the mark: asking again is the safe side.
+// checkpoint both hold combined. A record either marks as a retry stays one:
+// asking again is the safe side.
 func mergeUnreadableLedgers(base, other unreadableCheckpoints) unreadableCheckpoints {
 	merged := base
 	merged.Checkpoints = make(map[string]unreadableCheckpointRecord, len(base.Checkpoints)+len(other.Checkpoints))
@@ -314,15 +219,11 @@ func mergeUnreadableLedgers(base, other unreadableCheckpoints) unreadableCheckpo
 			merged.Checkpoints[id] = record
 			continue
 		}
-		sessions := mergeUnavailableSessions(mine.Sessions, record.Sessions)
-		firstSeen := mine.FirstSeen
-		if !record.FirstSeen.IsZero() && (firstSeen.IsZero() || record.FirstSeen.Before(firstSeen)) {
-			firstSeen = record.FirstSeen
+		mine.Sessions = mergeUnavailableSessions(mine.Sessions, record.Sessions)
+		mine.Retry = mine.Retry || record.Retry
+		if !record.FirstSeen.IsZero() && (mine.FirstSeen.IsZero() || record.FirstSeen.Before(mine.FirstSeen)) {
+			mine.FirstSeen = record.FirstSeen
 		}
-		if record.LastSeen.After(mine.LastSeen) || (record.LastSeen.Equal(mine.LastSeen) && record.Retry) {
-			mine = record
-		}
-		mine.Sessions, mine.FirstSeen = sessions, firstSeen
 		merged.Checkpoints[id] = mine
 	}
 	return merged
@@ -341,6 +242,25 @@ func mergeUnavailableSessions(lists ...[]bmanifest.UnavailableSession) []bmanife
 		}
 	}
 	return out
+}
+
+// A local scan can omit previously published checkpoints. Keep their
+// session identities in the next manifest and in the failure record so a
+// later branch-scoped export cannot accidentally authorize their upload.
+func localUnavailableSessions(brainDir string, previous *exportManifest, sessions []exportSession, byCheckpoint map[string][]bmanifest.UnavailableSession) []bmanifest.UnavailableSession {
+	ledger := unreadableCheckpointState{recorded: loadUnreadableCheckpoints(brainDir)}
+	missing := append(ledger.unavailableSessions(), previous.UnavailableSessions...)
+	served := servedSessionIDs(sessions)
+	for _, session := range previous.Sessions {
+		if served[session.SessionID] {
+			continue
+		}
+		entry := bmanifest.UnavailableSession{SessionID: session.SessionID, Branch: session.Branch}
+		id := session.LatestCheckpoint
+		byCheckpoint[id] = append(byCheckpoint[id], entry)
+		missing = append(missing, entry)
+	}
+	return missing
 }
 
 // recordTranscriptUnavailableLocked ties sessions published as unavailable
@@ -514,59 +434,27 @@ func saveUnreadableCheckpointsLocked(brainDir string, ledger unreadableCheckpoin
 	return brainstore.WriteFileAtomic(path, append(data, '\n'), 0o600)
 }
 
-// checkpointRefsFingerprintArgs lists every ref a checkpoint's bytes can
-// arrive through: the aggregate branch, its fetched copy under each remote
-// checkpoint reads consult (the elected sync remote need not be origin), and
-// the per-checkpoint refs the git-refs store fetches one at a time. The
-// remote election reads local config only.
-func checkpointRefsFingerprintArgs(ctx context.Context, runner CommandRunner, repoDir string) []string {
-	args := []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/entire/checkpoints/"}
-	for _, remote := range checkpointReadRemotes(ctx, runner, repoDir, true) {
-		args = append(args, "refs/remotes/"+remote+"/entire/checkpoints/")
-	}
-	return append(args, checkpointRefPrefix)
-}
-
-// checkpointRefsFingerprint returns "" when the refs cannot be read, which
-// makes every recorded checkpoint eligible to be asked again.
-func checkpointRefsFingerprint(ctx context.Context, runner CommandRunner, repoDir string) string {
-	out, _, err := runner.Run(ctx, repoDir, "git", checkpointRefsFingerprintArgs(ctx, runner, repoDir)...)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(out)
-	return hex.EncodeToString(sum[:])
-}
-
-// brainStatusUnreadableCheckpoints is status's view of the record: the
-// checkpoints unattended passes have stopped asking about, and why.
+// Status reports the last known read failures until recovery.
 type brainStatusUnreadableCheckpoints struct {
-	Count          int                               `json:"count"`
-	Checkpoints    []brainStatusUnreadableCheckpoint `json:"checkpoints"`
-	now            time.Time
-	waitingForRefs int
+	Count       int                               `json:"count"`
+	Checkpoints []brainStatusUnreadableCheckpoint `json:"checkpoints"`
 }
 
 type brainStatusUnreadableCheckpoint struct {
 	ID        string    `json:"id"`
 	Reason    string    `json:"reason,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
-	// NotBefore is the earliest an unattended pass asks about it again.
-	NotBefore time.Time `json:"not_before,omitzero"`
 }
 
-func statusUnreadableCheckpoints(brainDir string, now time.Time) *brainStatusUnreadableCheckpoints {
+func statusUnreadableCheckpoints(brainDir string) *brainStatusUnreadableCheckpoints {
 	ledger := loadUnreadableCheckpoints(brainDir)
 	answered := ledger.answered()
 	if len(answered) == 0 {
 		return nil
 	}
-	out := &brainStatusUnreadableCheckpoints{Count: len(answered), now: now}
+	out := &brainStatusUnreadableCheckpoints{Count: len(answered)}
 	for id, record := range answered {
-		if waitsForRefChange(record) {
-			out.waitingForRefs++
-		}
-		out.Checkpoints = append(out.Checkpoints, brainStatusUnreadableCheckpoint{ID: id, Reason: record.Reason, FirstSeen: record.FirstSeen, NotBefore: record.NotBefore})
+		out.Checkpoints = append(out.Checkpoints, brainStatusUnreadableCheckpoint{ID: id, Reason: record.Reason, FirstSeen: record.FirstSeen})
 	}
 	sort.Slice(out.Checkpoints, func(i, j int) bool { return out.Checkpoints[i].ID < out.Checkpoints[j].ID })
 	return out
@@ -577,21 +465,15 @@ func statusUnreadableCheckpoints(brainDir string, now time.Time) *brainStatusUnr
 // "Could not read" rather than "missing": an older host's "not found" also
 // covers a fetch that failed, and a coded fetch failure is no proof either way.
 func (u *brainStatusUnreadableCheckpoints) notice() string {
-	if u == nil || u.Count == 0 || len(u.Checkpoints) == 0 {
+	if u == nil || u.Count == 0 {
 		return ""
 	}
 	const shown = 3
 	ids := make([]string, 0, shown+1)
 	reasons := map[string]bool{}
-	// While every wait is still running, no unattended pass asks before the
-	// earliest of them ends.
-	waitEnds := u.Checkpoints[0].NotBefore
 	for i, checkpoint := range u.Checkpoints {
 		if i < shown {
 			ids = append(ids, checkpoint.ID)
-		}
-		if checkpoint.NotBefore.Before(waitEnds) {
-			waitEnds = checkpoint.NotBefore
 		}
 		if checkpoint.Reason != "" {
 			reasons[checkpoint.Reason] = true
@@ -605,17 +487,7 @@ func (u *brainStatusUnreadableCheckpoints) notice() string {
 		reasonList = append(reasonList, reason)
 	}
 	sort.Strings(reasonList)
-	line := fmt.Sprintf("%d %s Entire could not read, ", u.Count, plural(u.Count, "checkpoint"))
-	switch {
-	case waitEnds.After(u.now):
-		line += "not asked again before " + waitEnds.UTC().Format(time.RFC3339)
-	case u.waitingForRefs == u.Count:
-		line += "skipped while checkpoint refs are unchanged"
-	case u.waitingForRefs > 0:
-		line += fmt.Sprintf("%d skipped while checkpoint refs are unchanged, others retry after their delay", u.waitingForRefs)
-	default:
-		line += "may be asked about again on the next pass"
-	}
+	line := fmt.Sprintf("%d %s Entire could not read", u.Count, plural(u.Count, "checkpoint"))
 	if len(reasonList) > 0 {
 		line += " (" + strings.Join(reasonList, ", ") + ")"
 	}
@@ -645,13 +517,10 @@ func (u *brainStatusUnreadableCheckpoints) remedy(brainCmd string) string {
 	return line + "; once fixed, run `" + brainCmd + " refresh` to retry"
 }
 
-// unreadableCheckpointState is one export's view of the record: what it may
-// leave unasked, and where to write what it learns.
+// A manual export records failures before publishing and clears them only after success.
 type unreadableCheckpointState struct {
-	brainDir    string
-	fingerprint string
-	previous    unreadableCheckpoints
-	skipped     map[string]unreadableCheckpointRecord
+	brainDir string
+	previous unreadableCheckpoints
 	// completeInventory says the export lists the whole catalog, so a
 	// recorded checkpoint missing from its list is gone.
 	completeInventory bool
@@ -661,38 +530,12 @@ type unreadableCheckpointState struct {
 	recorded unreadableCheckpoints
 }
 
-// loadUnreadableCheckpointState reads the fingerprint even when nothing may be
-// skipped, so a manual refresh records its findings against the current refs.
-func loadUnreadableCheckpointState(ctx context.Context, runner CommandRunner, repoDir, brainDir string, skipKnown, completeInventory bool, now time.Time) *unreadableCheckpointState {
-	state := &unreadableCheckpointState{
+func loadUnreadableCheckpointState(brainDir string, completeInventory bool) *unreadableCheckpointState {
+	return &unreadableCheckpointState{
 		brainDir:          brainDir,
-		fingerprint:       checkpointRefsFingerprint(ctx, runner, repoDir),
 		previous:          loadUnreadableCheckpoints(brainDir),
 		completeInventory: completeInventory,
 	}
-	if skipKnown {
-		state.skipped = state.previous.skippable(state.fingerprint, now)
-	}
-	return state
-}
-
-// Limit the skip list to discovered checkpoints that still need a remote
-// read. Local metadata can restore a session during the retry delay.
-func (s *unreadableCheckpointState) withoutSkipped(checkpoints []checkpointListEntry, local *localCheckpointMetadata) []checkpointListEntry {
-	if s == nil || len(s.skipped) == 0 {
-		return checkpoints
-	}
-	listed := make(map[string]unreadableCheckpointRecord, len(s.skipped))
-	kept := make([]checkpointListEntry, 0, len(checkpoints))
-	for _, checkpoint := range checkpoints {
-		if record, skip := s.skipped[checkpoint.CheckpointID]; skip && !local.covers(checkpoint.CheckpointID) {
-			listed[checkpoint.CheckpointID] = record
-			continue
-		}
-		kept = append(kept, checkpoint)
-	}
-	s.skipped = listed
-	return kept
 }
 
 // save records what the pass learned before the export decides whether to
@@ -710,7 +553,7 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 		current := loadUnreadableCheckpoints(s.brainDir)
 		previous := mergeUnreadableLedgers(s.previous, current)
 		published, served := sessionsForFailedCheckpoints(s.brainDir, failures, current)
-		s.recorded = nextUnreadableCheckpoints(previous, s.fingerprint, asked, failures, s.skipped, published, now)
+		s.recorded = nextUnreadableCheckpoints(previous, asked, failures, published, now)
 		s.recorded.RecoveredBy = current.RecoveredBy
 		s.unlisted = make(map[string]bool)
 		for id, record := range current.Checkpoints {
@@ -721,9 +564,9 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 			// sessions. A changed record may also postdate our inventory.
 			loaded, known := s.previous.Checkpoints[id]
 			if !s.completeInventory || (known && reflect.DeepEqual(loaded, record)) {
-				// Omission is not a read. Keep the last answer and retry
-				// time until a complete export publishes successfully.
 				s.unlisted[id] = true
+				// A complete export can retire this record after publication.
+				record.Retry = record.Retry || s.completeInventory
 			}
 			s.recorded.Checkpoints[id] = record
 		}
@@ -771,15 +614,15 @@ func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointS
 	for id, record := range current.Checkpoints {
 		if routed != nil {
 			saved := routed.recorded.Checkpoints[id]
+			if !record.Retry || !saved.Retry {
+				continue
+			}
 			if routed.unlisted[id] {
 				// Another writer may have added a session since discovery.
 				if routed.completeInventory && reflect.DeepEqual(record, saved) {
 					delete(current.Checkpoints, id)
 					changed = true
 				}
-				continue
-			}
-			if !record.Retry || !saved.Retry {
 				continue
 			}
 		} else if !read[id] {
@@ -816,9 +659,7 @@ func (s *unreadableCheckpointState) ids() []string {
 	answered := s.recorded.answered()
 	ids := make([]string, 0, len(answered))
 	for id := range answered {
-		if !s.completeInventory || !s.unlisted[id] {
-			ids = append(ids, id)
-		}
+		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	return ids

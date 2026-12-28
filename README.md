@@ -172,7 +172,10 @@ If some sessions have no readable export, setup permanently skips those sessions
 If all exports are unavailable, setup waits for a retry.
 If the selected export changes or disappears, the import permanently skips that session.
 Use `entire brain setup --backfill` to continue with the remaining original exports.
-The watcher keeps the local indexes current without extracting memories.
+The watcher and memory worker index only checkpoints available on this computer.
+They do not fetch missing checkpoints or extract new memories.
+After you fetch a checkpoint, the watcher can index it on the next pass.
+Run `entire brain refresh` to check remote sources and retry missing checkpoints.
 
 During work, use `entire brain remember` to save a verified lesson locally.
 Save each new lesson and its reason after the final commit and before you push.
