@@ -359,7 +359,7 @@ func buildHistoryShortTermLockedContextWithScanner(ctx context.Context, outputDi
 	}
 	defer inventory.Close()
 	files := inventory.files
-	cache := loadHistoryScanCache(outputDir)
+	cache := loadHistoryScanCacheMetadata(outputDir)
 	failures := map[string]historyScanFailure{}
 	previous := loadHistoryShortTerm(outputDir, source)
 	branchByPath := historyBranchByTranscriptPath(manifest)
@@ -495,8 +495,12 @@ func buildHistoryShortTermLockedContextWithScanner(ctx context.Context, outputDi
 	// Watch reports retained identities, so an overlay write failure cannot
 	// consume the diagnostic when the following delta reuses the cache.
 	if !maps.Equal(cache.Failures, failures) {
-		cache.Failures = failures
-		data, err := encodeHistoryScanCache(cache)
+		// The metadata load dropped records, so rewrite from a fresh full load.
+		// A refresh finalizing after its lock release may have replaced the
+		// cache since; reloading keeps its files instead of writing them back.
+		full := loadHistoryScanCache(outputDir)
+		full.Failures = failures
+		data, err := encodeHistoryScanCache(full)
 		if err != nil {
 			return stats, err
 		}
