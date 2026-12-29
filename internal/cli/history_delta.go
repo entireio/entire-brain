@@ -1073,22 +1073,16 @@ func runRefreshDelta(cmd *cobra.Command, opts Options, export bool) error {
 // the short-term overlay build, returning the stats so watch can escalate to
 // consolidation on a full buffer.
 //
-// skipTranscriptSweep is threaded through to the export so the auto-launched
-// background memory worker (memoryWorkerPrepass) never runs the destructive
-// transcript cache sweep: nobody is watching that process's stderr to learn
-// that files were deleted. User-invoked delta/refresh passes false.
-func runRefreshDeltaStats(cmd *cobra.Command, opts Options, export bool, skipTranscriptSweep bool) (historystore.ShortTermStats, error) {
+// The watcher and memory worker only index local checkpoints and leave cached transcripts in place.
+func runRefreshDeltaStats(cmd *cobra.Command, opts Options, export bool, unattended bool) (historystore.ShortTermStats, error) {
 	ctx := cmd.Context()
 	if export {
 		exportOpts := exportCommandOptions{
-			outputDir:           defaultExportDir,
-			checkpointLimit:     defaultCheckpointLimit,
-			entireBinary:        "entire",
-			scope:               exportScopeAll,
-			skipTranscriptSweep: skipTranscriptSweep,
-			// The same two unattended callers: nobody is there to ask for a
-			// retry, so the refs moving is the only reason to ask again.
-			skipKnownUnreadable: skipTranscriptSweep,
+			outputDir:       defaultExportDir,
+			checkpointLimit: defaultCheckpointLimit,
+			entireBinary:    "entire",
+			scope:           exportScopeAll,
+			unattended:      unattended,
 		}
 		if err := runExport(ctx, cmd, opts, exportOpts); err != nil {
 			return historystore.ShortTermStats{}, fmt.Errorf("delta session export: %w", err)
@@ -1112,7 +1106,7 @@ func runRefreshDeltaStats(cmd *cobra.Command, opts Options, export bool, skipTra
 		stats, buildErr = buildHistoryShortTermLockedContext(ctx, storage.BrainDir, opts.Now().UTC())
 		return buildErr
 	})
-	if err == nil && !skipTranscriptSweep {
+	if err == nil && !unattended {
 		maintainFactsStorage(ctx, cmd.ErrOrStderr(), opts, storage.BrainDir)
 	}
 	return stats, err

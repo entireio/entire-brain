@@ -45,12 +45,8 @@ type refreshCommandOptions struct {
 	bestEffort bool
 	// component observes outcomes without changing failure policy.
 	component func(name string, err error)
-	// skipTranscriptSweep keeps the destructive transcript cache sweep out of
-	// unattended orchestration (the watch daemon's tick, the session-end
-	// hook): nobody is watching those paths' stderr to learn
-	// that files were deleted. User-invoked `entire brain refresh` and `entire
-	// brain path --ensure` leave this false and still sweep.
-	skipTranscriptSweep bool
+	// Only the watcher runs unattended. It indexes local checkpoints without sweeping transcripts.
+	unattended bool
 }
 
 func newRefreshCommand(opts Options) *cobra.Command {
@@ -545,7 +541,7 @@ func runRefresh(ctx context.Context, cmd *cobra.Command, opts Options, refreshOp
 	if refreshOpts.semanticWorktreeSkip {
 		printAroundLiveLine(cmd.OutOrStdout(), "%s\n", refreshWorktreeSemanticSkipNote(base.SetupCommandPrefix(os.LookupEnv)))
 	}
-	if !refreshOpts.skipTranscriptSweep {
+	if !refreshOpts.unattended {
 		maintainFactsStorage(ctx, cmd.ErrOrStderr(), opts, brainDir)
 	}
 	// The refresh completed; anything watching this brain can now re-read it.

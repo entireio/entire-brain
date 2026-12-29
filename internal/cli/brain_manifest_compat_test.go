@@ -141,14 +141,10 @@ func TestWatchTickSkipsTranscriptSweep(t *testing.T) {
 // stale cached transcript alone too.
 func TestWatchConsolidationRefreshSkipsTranscriptSweep(t *testing.T) {
 	opts, repoDir, storage, _ := watchCommandFixture(t)
-	// An empty, successful routed checkpoint catalog: the fixture's local git
-	// refs are unmocked, so every export phase falls through to routed
-	// discovery via the "entire" binary. Without this, the FIRST tick's export
-	// failure is silently papered over as "degraded, fall back to seed" (no
-	// manifest exists yet to make it fatal), while the SECOND direct refresh
-	// call below has a manifest by then and the identical failure turns fatal
-	// -- hiding what this test means to exercise behind an unrelated fixture gap.
-	opts.Runner.(*fakeCommandRunner).responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[]`}
+	// The watcher must establish an empty local inventory without routing.
+	runner := opts.Runner.(*fakeCommandRunner)
+	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{}
+	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
 
 	// Establish the persistent brain the way the real daemon's first-ever tick
 	// does (the first refresh always runs).

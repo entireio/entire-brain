@@ -10,17 +10,17 @@ import (
 )
 
 // UnreadableCheckpointsPath records checkpoints Entire answered for but could
-// not read, so unattended passes stop asking about them.
+// not read, so their memories remain hidden until recovery.
 const UnreadableCheckpointsPath = "export/unreadable-checkpoints.json"
 
 const UnreadableCheckpointsVersion = 1
 
 type UnreadableCheckpoints struct {
-	Version int `json:"version"`
-	// Fingerprint is the checkpoint refs as they stood when these reads
-	// failed. While it is unchanged nothing new can have arrived for them.
-	Fingerprint string                                `json:"fingerprint"`
+	Version     int                                   `json:"version"`
 	Checkpoints map[string]UnreadableCheckpointRecord `json:"checkpoints"`
+	// NoLocalSessions means a local scan found no usable transcripts and
+	// retained the old index. Its entries cannot establish availability.
+	NoLocalSessions bool `json:"no_local_sessions,omitempty"`
 	// RecoveredBy names the last checkpoint that served a session still
 	// associated with a failed checkpoint. A partial export may omit both.
 	RecoveredBy map[string]string `json:"recovered_by,omitempty"`
@@ -33,13 +33,8 @@ type UnreadableCheckpointRecord struct {
 	// Sessions identify sources associated with this checkpoint. A different
 	// checkpoint can serve them while this one remains unreadable.
 	Sessions []UnavailableSession `json:"sessions,omitempty"`
-	// Retry marks a record whose checkpoint the last pass asked about without
-	// getting "unreadable" back (it read, or the read failed for a reason
-	// that clears), or one made for sessions published as unavailable while
-	// their checkpoint still read. No pass skips it and status does not count
-	// it. It keeps its sessions tied to the checkpoint, and every export lists
-	// the ones it does not serve as unavailable, until the published manifest
-	// serves all of them; it is removed then.
+	// Retry keeps a session tied to its checkpoint until publication can
+	// serve it again. It does not schedule work or count as a remote error.
 	Retry bool `json:"retry,omitempty"`
 }
 

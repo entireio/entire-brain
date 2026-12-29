@@ -92,18 +92,9 @@ type exportCommandOptions struct {
 	// Run the refresh mirror before releasing the export lock. No later
 	// export can replace the catalog that confirmed these deletions.
 	onCompleteInventory func(brainDir string, deletedIDs map[string]bool)
-	// skipTranscriptSweep keeps the destructive transcript cache sweep out of
-	// unattended paths. The background memory worker drives this same export
-	// to keep short-term memory warm; nobody is watching its stderr to learn
-	// that files were deleted, so it must never delete them. User-invoked
-	// export/refresh still sweeps.
-	skipTranscriptSweep bool
-	// skipKnownUnreadable lets an unattended pass leave unasked the
-	// checkpoints a previous pass found unreadable, while the checkpoint refs
-	// are unchanged. Each ask is a `checkpoint explain`, often several SSH
-	// connections, against an answer nothing has changed. A refresh the user
-	// runs asks again.
-	skipKnownUnreadable bool
+	// Unattended exports index only local checkpoints. They never wait for
+	// another writer, sweep cached transcripts, or confirm deletions.
+	unattended bool
 }
 
 type exportProgress struct {
@@ -179,7 +170,7 @@ func runExport(ctx context.Context, cmd *cobra.Command, opts Options, exportOpts
 		return err
 	}
 	wait := exportPassLockWait
-	if exportOpts.skipKnownUnreadable {
+	if exportOpts.unattended {
 		wait = 0
 	}
 	return brainstore.WithExportPassLock(ctx, storage.BrainDir, wait, func() {
@@ -208,7 +199,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 	var checkpointsScanned int
 	var snapshot *checkpointSnapshot
 	var deletedIDs map[string]bool
-	if exportOpts.onCompleteInventory != nil {
+	if !exportOpts.unattended && exportOpts.onCompleteInventory != nil {
 		// Snapshot deletion evidence before discovery, while holding the pass lock.
 		deletedIDs = deletedCheckpointIDs(ctx, opts.Runner, repoDir)
 	}
@@ -220,10 +211,11 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 	defaultBranch, defaultBranchWarnings := detectDefaultBranch(ctx, opts.Runner, repoDir)
 	warnings = append(warnings, defaultBranchWarnings...)
 	reportExportStatus(exportOpts.progress, "mapping checkpoint branches")
-	branchDestinations, branchDestinationWarnings := buildCheckpointBranchDestinations(ctx, opts.Runner, repoDir, defaultBranch)
+	localOnly := exportOpts.unattended || clibase.BrainNoEgressMode()
+	branchDestinations, branchDestinationWarnings := buildCheckpointBranchDestinations(ctx, opts.Runner, repoDir, defaultBranch, localOnly)
 	warnings = append(warnings, branchDestinationWarnings...)
 	reportExportStatus(exportOpts.progress, "reading checkpoint authors")
-	authorIndex, authorWarnings := buildCheckpointAuthorIndex(ctx, opts.Runner, repoDir)
+	authorIndex, authorWarnings := buildCheckpointAuthorIndex(ctx, opts.Runner, repoDir, localOnly)
 	warnings = append(warnings, authorWarnings...)
 
 	// The persistent brain caches checkpoint metadata blobs by git object id so
@@ -240,8 +232,18 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		}
 	}
 
+	if exportOpts.unattended && (outputExplicit || exportOpts.scope != exportScopeAll || exportOpts.checkpointLimit != 0) {
+		return errors.New("background indexing requires an unlimited local session export")
+	}
 	if exportOpts.scope == exportScopeAll {
-		loadedSnapshot, snapshotWarnings, snapshotErr := loadConfiguredCheckpointSnapshot(ctx, opts.Runner, repoDir, exportOpts.rawTranscript, exportOpts.checkpointLimit, branchDestinations, exportOpts.progress, metadataCache)
+		var loadedSnapshot *checkpointSnapshot
+		var snapshotWarnings []string
+		var snapshotErr error
+		if exportOpts.unattended {
+			loadedSnapshot, snapshotWarnings, snapshotErr = loadLocalCheckpointSnapshotLocalOnly(ctx, opts.Runner, repoDir, exportOpts.rawTranscript, branchDestinations, metadataCache)
+		} else {
+			loadedSnapshot, snapshotWarnings, snapshotErr = loadConfiguredCheckpointSnapshot(ctx, opts.Runner, repoDir, exportOpts.rawTranscript, exportOpts.checkpointLimit, branchDestinations, exportOpts.progress, metadataCache)
+		}
 		warnings = append(warnings, snapshotWarnings...)
 		if snapshotErr == nil {
 			snapshot = loadedSnapshot
@@ -257,20 +259,22 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 			}
 		} else if errors.Is(snapshotErr, errCheckpointCatalogEmpty) {
 			catalogProvenEmpty = true
+		} else if exportOpts.unattended {
+			// If the local refs list checkpoints but none can be read,
+			// preserve the old index and withhold its memories. A failure
+			// to list refs says nothing about individual sources.
+			if !errors.Is(snapshotErr, errLocalCheckpointsUnreadable) {
+				return snapshotErr
+			}
+			selected = map[string]selectedSession{}
 		} else if !errors.Is(snapshotErr, errCheckpointSnapshotUnavailable) {
 			warnings = append(warnings, "direct checkpoint export unavailable: "+snapshotErr.Error())
 		}
 	}
 
-	// NO-EGRESS ONLY, and the gate is the whole point. In no-egress mode the
-	// local catalog IS the catalog, so a clean empty enumeration of it proves
-	// the inventory empty and routed discovery has nothing to add. With egress
-	// ALLOWED that inference is false: the routed `--search-all` list is the
-	// only complete inventory, and it sees checkpoints the local refs do not
-	// (remote-only, other stores). Short-circuiting there would turn a
-	// locally-empty clone into a false-empty export -- the exact failure the
-	// refusal below this exists to prevent.
-	if selected == nil && catalogProvenEmpty && clibase.BrainNoEgressMode() {
+	// An empty local catalog is sufficient for a local pass. A manual
+	// export with network access still needs to check remote membership.
+	if selected == nil && catalogProvenEmpty && localOnly {
 		// A repository between `entire enable` and its first finished agent
 		// session. Exporting zero sessions is the correct answer here. The
 		// empty-export refusal below still protects a brain that already holds
@@ -290,9 +294,12 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 	routedDiscovery := selected == nil
 	// Only a list of the whole catalog can show that a recorded checkpoint
 	// is gone; a branch-scoped or limited export must leave the record alone.
-	completeInventory := exportOpts.scope == exportScopeAll && exportOpts.checkpointLimit == 0 &&
+	completeInventory := !exportOpts.unattended && exportOpts.scope == exportScopeAll && exportOpts.checkpointLimit == 0 &&
 		(routedDiscovery || !hasCheckpointScopeIncompleteWarning(warnings))
 	if selected == nil {
+		if exportOpts.unattended {
+			return errCheckpointSnapshotUnavailable
+		}
 		if clibase.BrainNoEgressMode() {
 			if exportOpts.scope == exportScopeBranch {
 				return errors.New("no_egress: branch-scoped checkpoint visibility requires routed discovery; refusing a false-empty export — unset " + clibase.NoEgressToggleName() + " to allow it")
@@ -343,19 +350,18 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		// a one-shot --output export neither reads nor writes it.
 		if !outputExplicit {
 			if storage, storageErr := repoStoragePaths(ctx, opts.Runner, opts.Env, repoDir); storageErr == nil {
-				unreadable = loadUnreadableCheckpointState(ctx, opts.Runner, repoDir, storage.BrainDir, exportOpts.skipKnownUnreadable, completeInventory)
+				unreadable = loadUnreadableCheckpointState(storage.BrainDir, completeInventory)
 			}
 		}
-		toAsk := unreadable.withoutSkipped(checkpoints)
 
 		breaker := newCheckpointDetailBreaker()
-		routedSelected, routedWarnings, metadataComplete, failures, selectErr := selectRoutedCheckpointSessionsReporting(ctx, opts.Runner, repoDir, exportOpts.entireBinary, toAsk, branchDestinations, exportOpts.progress, localMetadata, breaker)
+		routedSelected, routedWarnings, metadataComplete, failures, selectErr := selectRoutedCheckpointSessionsReporting(ctx, opts.Runner, repoDir, exportOpts.entireBinary, checkpoints, branchDestinations, exportOpts.progress, localMetadata, breaker)
 		warnings = append(warnings, routedWarnings...)
 		// The record is the only place a skipped checkpoint's published
 		// sessions are kept by checkpoint. Publishing them as unavailable
 		// without it would leave the next export unable to find them, and
 		// their facts would read as deleted.
-		if saveErr := unreadable.save(ctx, toAsk, failures, opts.Now().UTC()); saveErr != nil {
+		if saveErr := unreadable.save(ctx, checkpoints, failures, opts.Now().UTC()); saveErr != nil {
 			return fmt.Errorf("%s: could not record unreadable checkpoints, so the persistent brain is unchanged: %w", checkpointScopeIncompleteCode, saveErr)
 		}
 		// A credential denial stopped the pass, so whatever else it reports
@@ -372,11 +378,8 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		// cleanup would hide retained sessions from the manifest and index.
 		// Explicit one-shot exports may still publish the readable subset.
 		//
-		// Checkpoints Entire answered for but could not read are the exception:
-		// asking again before new checkpoint data arrives gets the same
-		// answer, and refusing kept every unattended pass re-asking about them
-		// forever. The readable rest is published, and the sessions the brain
-		// already held from them stay catalog members below.
+		// Publish the readable subset for known checkpoint failures. Keep
+		// the affected sessions as unavailable until their sources return.
 		if !outputExplicit && (retryable || !metadataComplete) {
 			return routedMetadataRefusal(breaker.opened(), routedWarnings)
 		}
@@ -431,7 +434,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		// empty history index. Refuse instead: a loud failure is recoverable,
 		// a silently emptied brain is not. A repository with no exported
 		// sessions yet has nothing to lose and still proceeds.
-		if len(sessions) == 0 {
+		if !exportOpts.unattended && len(sessions) == 0 {
 			if existing, err := bmanifest.Load(outputDir); err == nil && existing != nil && len(existing.Sessions) > 0 {
 				return errors.New(emptyExportRefusalMessage(len(existing.Sessions)))
 			}
@@ -468,7 +471,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 			// Strict mirror: a dropped session's cached transcript is NOT
 			// retained; the sweep removes it as a stale export. The brain only
 			// serves what the checkpoint refs can back.
-			usable, unavailable, validateErr := partitionLocalTranscriptSessions(ctx, opts.Runner, snapshot, sessions, manifest.TranscriptMode)
+			usable, unavailable, validateErr := partitionExportTranscripts(ctx, opts.Runner, snapshot, sessions, manifest.TranscriptMode, exportOpts.unattended)
 			if validateErr != nil {
 				return validateErr
 			}
@@ -497,7 +500,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 						manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
 					}
 				}
-				if unavailableSessionsAreFatal(len(usable), len(unavailable)) {
+				if !exportOpts.unattended && unavailableSessionsAreFatal(len(usable), len(unavailable)) {
 					// Keep the old index, but do not let that stale snapshot
 					// authorize reads or uploads of the missing transcripts.
 					if err := brainstore.WithBrainWriteLockContext(ctx, outputDir, func() error {
@@ -511,6 +514,18 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 				manifest.Sessions = sessions
 				branchDirs = buildBranchDirectories(sessions, defaultBranch)
 			}
+		}
+		if exportOpts.unattended {
+			// Only validated transcripts can replace a previous source.
+			// A metadata entry alone does not establish local availability.
+			previous, err := bmanifest.Load(outputDir)
+			if err != nil {
+				return err
+			}
+			if len(sessions) == 0 && (len(previous.Sessions) > 0 || len(transcriptUnavailable) > 0) {
+				return holdLocalSessions(ctx, outputDir)
+			}
+			carriedUnavailable = localUnavailableSessions(outputDir, previous, sessions, transcriptUnavailable)
 		}
 		// Store the shared Git directory while this worktree still exists. It
 		// remains usable for local object reads after linked worktree removal.
@@ -529,7 +544,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 			return err
 		}
 		var migration *historySessionInventory
-		if !exportOpts.skipTranscriptSweep {
+		if !exportOpts.unattended {
 			migration, err = planTranscriptCacheSweep(ctx, opts.Runner, outputDir, repoDir)
 			if err != nil {
 				return err
@@ -539,10 +554,11 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 			}
 		}
 		served := servedSessionIDs(sessions)
-		for _, entry := range carriedUnavailable {
-			if !served[entry.SessionID] && !slices.Contains(manifest.UnavailableSessions, entry) {
-				manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
-			}
+		if len(carriedUnavailable) > 0 {
+			carriedUnavailable = slices.DeleteFunc(carriedUnavailable, func(entry bmanifest.UnavailableSession) bool {
+				return served[entry.SessionID]
+			})
+			manifest.UnavailableSessions = mergeUnavailableSessions(manifest.UnavailableSessions, carriedUnavailable)
 		}
 		manifest.TranscriptStorage = transcriptStorageCheckpoint
 		for i := range sessions {
@@ -586,8 +602,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 					return err
 				}
 			}
-			// migration is nil when skipTranscriptSweep suppressed the plan above;
-			// sweepTranscriptCache(ctx, nil) is already a no-op.
+			// The sweep is a no-op without a migration plan.
 			return sweepTranscriptCache(ctx, migration)
 		}); err != nil {
 			return err
@@ -978,7 +993,7 @@ func parseOriginHeadBranch(data []byte) (string, bool) {
 	return branch, branch != ""
 }
 
-func buildCheckpointBranchDestinations(ctx context.Context, runner CommandRunner, repoDir, defaultBranch string) (checkpointBranchDestinations, []string) {
+func buildCheckpointBranchDestinations(ctx context.Context, runner CommandRunner, repoDir, defaultBranch string, localOnly bool) (checkpointBranchDestinations, []string) {
 	destinations := checkpointBranchDestinations{
 		DefaultBranch:        defaultBranch,
 		DefaultCheckpointIDs: make(map[string]struct{}),
@@ -992,7 +1007,7 @@ func buildCheckpointBranchDestinations(ctx context.Context, runner CommandRunner
 		return destinations, []string{"default branch checkpoint reachability unavailable: could not resolve " + defaultBranch}
 	}
 
-	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, clibase.BrainNoEgressMode(), "log", "--format=%B", "--grep", clibase.CheckpointTrailerKey+":", defaultRef)
+	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "log", "--format=%B", "--grep", clibase.CheckpointTrailerKey+":", defaultRef)
 	warnings := warningLines("default branch checkpoint reachability", stderr)
 	if err != nil {
 		warnings = append(warnings, "default branch checkpoint reachability unavailable: "+err.Error())
@@ -1022,8 +1037,8 @@ func checkpointIDsFromCommitMessages(data []byte) map[string]struct{} {
 	return ids
 }
 
-func buildCheckpointAuthorIndex(ctx context.Context, runner CommandRunner, repoDir string) (checkpointAuthorIndex, []string) {
-	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, clibase.BrainNoEgressMode(), "log", "--all", "--format=%H%x00%an%x00%ae%x00%aI%x00%B%x1e", "--grep", clibase.CheckpointTrailerKey+":")
+func buildCheckpointAuthorIndex(ctx context.Context, runner CommandRunner, repoDir string, localOnly bool) (checkpointAuthorIndex, []string) {
+	stdout, stderr, err := runCheckpointGitWithPolicy(ctx, runner, repoDir, localOnly, "log", "--all", "--format=%H%x00%an%x00%ae%x00%aI%x00%B%x1e", "--grep", clibase.CheckpointTrailerKey+":")
 	warnings := warningLines("checkpoint author index", stderr)
 	if err != nil {
 		warnings = append(warnings, "checkpoint author index unavailable: "+err.Error())
@@ -1771,6 +1786,7 @@ func validateGitHubRepoSlug(repo string) error {
 }
 
 var errCheckpointSnapshotUnavailable = errors.New("checkpoint snapshot unavailable")
+var errLocalCheckpointsUnreadable = errors.New("none of the local checkpoints were readable")
 
 // errCheckpointCatalogEmpty separates the two states that reaching zero
 // checkpoints collapses into one.
@@ -2093,7 +2109,7 @@ func loadLocalCheckpointUnionSnapshot(ctx context.Context, runner CommandRunner,
 	}
 	if len(loaded) == 0 {
 		if len(unreadable) > 0 {
-			return nil, warnings, fmt.Errorf("%w: %s: none of %d requested local checkpoints were readable", errCheckpointSnapshotUnavailable, checkpointScopeIncompleteCode, len(unreadable))
+			return nil, warnings, fmt.Errorf("%w: %s: %w (%d requested)", errCheckpointSnapshotUnavailable, checkpointScopeIncompleteCode, errLocalCheckpointsUnreadable, len(unreadable))
 		}
 		return nil, warnings, fmt.Errorf("%w: local checkpoint stores contained no readable sessions", errCheckpointSnapshotUnavailable)
 	}

@@ -153,7 +153,7 @@ func TestIncompleteDiscoveryCannotConfirmDeletion(t *testing.T) {
 }
 
 func TestAllUnreadableHidesMemoryUntilRecovery(t *testing.T) {
-	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	opts, _, storage, runner := publishBothThenLoseOne(t)
 	dir := storage.BrainDir
 	rec := storedSessionMemory(t, opts, dir)
 	checkSessionMemory(t, dir, rec, true)
@@ -178,7 +178,7 @@ func TestAllUnreadableHidesMemoryUntilRecovery(t *testing.T) {
 	checkSessionMemory(t, dir, rec, false)
 	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{stdout: v1MainRef + "\n"}
 	setLocalCheckpoints(runner, map[string]string{unreadableRemoteID: "session-two"})
-	setUnreadableFingerprint(runner, repo, "tip-3")
+
 	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}]`}
 	if err := refresh(); err != nil {
 		t.Fatal(err)
@@ -438,9 +438,7 @@ func TestBranchExportBeforeCheckpointFailure(t *testing.T) {
 			}
 			checkHeldSessionMemory(t, opts, repo, dir, rec)
 
-			// A ref change permits another read. A partial pass that never
-			// makes that read cannot establish recovery.
-			setUnreadableFingerprint(runner, repo, "tip-3")
+			// A partial pass that omits the checkpoint cannot establish recovery.
 			runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{stdout: v1MainRef + "\n"}
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
 			runner.responses[branch] = fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
@@ -540,7 +538,7 @@ func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
 				checkHeldSessionMemory(t, opts, repo, dir, rec)
 			}
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", readableRemoteID: "session-two"})
-			setUnreadableFingerprint(runner, repo, "tip-3")
+
 			all := fakeRoutedCheckpointListKey("entire", true)
 			if tc.publishAlternateFirst {
 				runner.responses[all] = fakeCommandResponse{stdout: `[
@@ -572,13 +570,13 @@ func TestAlternateRecoverySurvivesPartialExports(t *testing.T) {
 					t.Fatal("omitted session should be absent from both lists")
 				}
 				checkSessionMemory(t, dir, rec, true)
-				if _, ok := loadUnreadableCheckpoints(dir).skippable(checkpointRefsFingerprint(t.Context(), runner, repo))[unreadableRemoteID]; !ok {
-					t.Fatal("the old checkpoint must remain skippable")
+				if _, ok := loadUnreadableCheckpoints(dir).answered()[unreadableRemoteID]; !ok {
+					t.Fatal("the old checkpoint must remain recorded as unreadable")
 				}
 			}
 			// The alternate checkpoint can itself become unreadable after omission.
 			setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
-			setUnreadableFingerprint(runner, repo, "tip-4")
+
 			runner.responses[fakeCommandKey("entire", "checkpoint", "explain", "--json", readableRemoteID)] = checkpointNotFound
 			runner.responses[fakeRoutedCheckpointListKey("entire", false)] = fakeCommandResponse{stdout: `[
 				{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
@@ -624,7 +622,7 @@ func TestRetryAfterBranchMergeSurvivesPartialExport(t *testing.T) {
 
 	// After the merge the same checkpoint serves the session on main.
 	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
-	setUnreadableFingerprint(runner, repo, "tip-3")
+
 	runner.responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[
 		{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
 		{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}

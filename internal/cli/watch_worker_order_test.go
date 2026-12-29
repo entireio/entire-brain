@@ -11,13 +11,18 @@ import (
 
 func TestWatchRefreshDefersWorkerToTickReconciliation(t *testing.T) {
 	opts, repoDir, _, launches := watchCommandFixture(t)
-	opts.Runner.(*fakeCommandRunner).responses[fakeRoutedCheckpointListKey("entire", true)] = fakeCommandResponse{stdout: `[]`}
+	runner := opts.Runner.(*fakeCommandRunner)
+	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", v1MainRef, v1OriginRef)] = fakeCommandResponse{}
+	runner.responses[fakeCommandKey("git", "for-each-ref", "--format=%(refname)", checkpointRefPrefix)] = fakeCommandResponse{}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	steps := watchStepsForRepo(cmd, opts, watch.DefaultFlags(), repoDir, opts.Now)
 	if err := steps.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if countCalls(runner, fakeRoutedCheckpointListKey("entire", true)) != 0 {
+		t.Fatal("watch consolidation tried remote checkpoint discovery")
 	}
 	if len(*launches) != 0 {
 		t.Fatalf("refresh launched a worker before the tick's gated writers finished: %v", *launches)
@@ -59,6 +64,9 @@ func TestStandaloneRefreshStillLaunchesMemoryWorker(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if countCalls(opts.Runner.(*fakeCommandRunner), fakeRoutedCheckpointListKey("entire", true)) == 0 {
+				t.Fatal("foreground refresh omitted remote checkpoint discovery")
 			}
 			assertMemoryWorkerLaunches(t, *launches, repoDir, 1)
 		})

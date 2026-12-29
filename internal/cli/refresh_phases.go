@@ -19,13 +19,16 @@ func runRefreshExportPhase(ctx context.Context, opts Options, refresh refreshCom
 	cmd := &cobra.Command{Use: "export"}
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
-	exportOpts := exportCommandOptions{outputDir: defaultExportDir, outputExplicit: outputExplicit, checkpointLimit: refresh.checkpointLimit, entireBinary: refresh.entireBinary, rawTranscript: refresh.rawTranscript, scope: refresh.scope, progress: progress, skipTranscriptSweep: refresh.skipTranscriptSweep,
-		// Unattended exactly when the sweep is skipped: the watch tick.
-		skipKnownUnreadable: refresh.skipTranscriptSweep}
+	exportOpts := exportCommandOptions{
+		outputDir: defaultExportDir, outputExplicit: outputExplicit,
+		checkpointLimit: refresh.checkpointLimit, entireBinary: refresh.entireBinary,
+		rawTranscript: refresh.rawTranscript, scope: refresh.scope,
+		progress: progress, unattended: refresh.unattended,
+	}
 	var mirror *mirrorResult
 	if outputExplicit {
 		exportOpts.outputDir = refresh.outputDir
-	} else if refresh.scope == exportScopeAll && refresh.checkpointLimit == 0 {
+	} else if !refresh.unattended && refresh.scope == exportScopeAll && refresh.checkpointLimit == 0 {
 		exportOpts.onCompleteInventory = func(brainDir string, ids map[string]bool) {
 			counts, err := mirrorBrainToCheckpointCatalog(ctx, brainDir, ids, opts.Now().UTC())
 			mirror = &mirrorResult{counts: counts, err: err}

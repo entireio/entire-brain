@@ -1926,7 +1926,7 @@ func TestBuildCheckpointBranchDestinationsRoutesCanonicalULIDToDefaultBranch(t *
 		},
 	}}
 
-	destinations, warnings := buildCheckpointBranchDestinations(context.Background(), runner, repoDir, "main")
+	destinations, warnings := buildCheckpointBranchDestinations(context.Background(), runner, repoDir, "main", false)
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v, want none", warnings)
 	}
