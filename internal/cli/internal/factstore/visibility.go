@@ -68,6 +68,11 @@ func loadSessionAvailability(brainDir string, m *bmanifest.Manifest) sessionAvai
 	// served by checkpoints we just failed to read. A retry mark alone
 	// does not prove recovery. Publication clears recovered identities.
 	ledger := bmanifest.LoadUnreadableCheckpoints(brainDir)
+	if ledger.NoLocalSessions {
+		// The retained index can be stale or partial. A completed local
+		// scan established that none of its sources can currently serve.
+		return sessionAvailability{full: true}
+	}
 	known := make(map[string]bool)
 	for _, record := range ledger.Checkpoints {
 		for _, session := range record.Sessions {

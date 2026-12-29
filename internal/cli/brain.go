@@ -190,15 +190,19 @@ func servedSessionIDs(sessions []exportSession) map[string]bool {
 // an earlier hold just by omitting it. A full catalog can also hide a
 // source by absence alone, without an unreadable checkpoint record.
 func retainUnavailableSources(brainDir string, previous, next *exportManifest) error {
-	if previous.Sources == nil || previous.Sources.Sessions == nil {
-		return nil
+	// An empty local scan invalidates every earlier source, including
+	// sessions omitted by a partial index. Only this pass can restore them.
+	empty := bmanifest.LoadUnreadableCheckpoints(brainDir).NoLocalSessions
+	var prior []bmanifest.UnavailableSession
+	var previouslyServed map[string]bool
+	if previous.Sources != nil && previous.Sources.Sessions != nil {
+		source := previous.Sources.Sessions
+		prior = source.UnavailableSessions
+		if !empty {
+			previouslyServed = servedSessionIDs(source.Sessions)
+		}
 	}
-	source := previous.Sources.Sessions
-	prior := source.UnavailableSessions
-	// The same session can be unavailable on one branch and served on
-	// another. Carry only sessions that had no usable source.
-	previouslyServed := servedSessionIDs(source.Sessions)
-	if factstore.HasFullSessionCatalog(previous) {
+	if empty || factstore.HasFullSessionCatalog(previous) {
 		records, err := factstore.Load(brainDir)
 		if err != nil {
 			return err

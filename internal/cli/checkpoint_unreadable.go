@@ -167,6 +167,10 @@ func loadUnreadableCheckpoints(brainDir string) unreadableCheckpoints {
 	return unreadableCheckpoints(bmanifest.LoadUnreadableCheckpoints(brainDir))
 }
 
+func (l unreadableCheckpoints) empty() bool {
+	return len(l.Checkpoints) == 0 && !l.NoLocalSessions
+}
+
 // answered is the records whose checkpoint last answered "unreadable".
 func (l unreadableCheckpoints) answered() map[string]unreadableCheckpointRecord {
 	out := make(map[string]unreadableCheckpointRecord, len(l.Checkpoints))
@@ -261,6 +265,21 @@ func localUnavailableSessions(brainDir string, previous *exportManifest, session
 		missing = append(missing, entry)
 	}
 	return missing
+}
+
+// holdLocalSessions keeps the last good index when no local transcript
+// can be served. The index may omit sources from earlier branch exports,
+// so enumerating its entries cannot identify every affected memory.
+func holdLocalSessions(ctx context.Context, brainDir string) error {
+	return brainstore.WithBrainWriteLockContext(ctx, brainDir, func() error {
+		ledger := loadUnreadableCheckpoints(brainDir)
+		if ledger.NoLocalSessions {
+			return nil
+		}
+		ledger.NoLocalSessions = true
+		ledger.RecoveredBy = nil
+		return saveUnreadableCheckpointsLocked(brainDir, ledger)
+	})
 }
 
 // recordTranscriptUnavailableLocked ties sessions published as unavailable
@@ -418,7 +437,7 @@ func saveUnreadableCheckpoints(ctx context.Context, brainDir string, ledger unre
 // saveUnreadableCheckpointsLocked needs the brain write lock held.
 func saveUnreadableCheckpointsLocked(brainDir string, ledger unreadableCheckpoints) error {
 	path := unreadableCheckpointsFile(brainDir)
-	if len(ledger.Checkpoints) == 0 {
+	if ledger.empty() {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -555,6 +574,7 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 		published, served := sessionsForFailedCheckpoints(s.brainDir, failures, current)
 		s.recorded = nextUnreadableCheckpoints(previous, asked, failures, published, now)
 		s.recorded.RecoveredBy = current.RecoveredBy
+		s.recorded.NoLocalSessions = current.NoLocalSessions
 		s.unlisted = make(map[string]bool)
 		for id, record := range current.Checkpoints {
 			if _, listed := s.recorded.Checkpoints[id]; listed {
@@ -572,7 +592,7 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 		}
 		// The last successful catalog may already serve the failed
 		// checkpoint's sessions through a different checkpoint.
-		if len(served) > 0 {
+		if len(served) > 0 && !current.NoLocalSessions {
 			updateRecoveredSources(&s.recorded, served, false)
 		}
 		if len(s.recorded.Checkpoints) == 0 && len(current.Checkpoints) == 0 {
@@ -586,7 +606,7 @@ func (s *unreadableCheckpointState) save(ctx context.Context, asked []checkpoint
 // a refusal, and to keep the sessions of a checkpoint that reads again until
 // the brain serves them.
 func (s *unreadableCheckpointState) commit(ctx context.Context) error {
-	if s == nil || len(s.recorded.Checkpoints) == 0 {
+	if s == nil || s.recorded.empty() {
 		return nil
 	}
 	return brainstore.WithBrainWriteLockContext(ctx, s.brainDir, func() error {
@@ -598,7 +618,7 @@ func (s *unreadableCheckpointState) commit(ctx context.Context) error {
 // has no routed answers, but the checkpoints it published now read.
 func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointState, direct []exportSession) error {
 	current := loadUnreadableCheckpoints(brainDir)
-	if len(current.Checkpoints) == 0 {
+	if current.empty() {
 		return nil
 	}
 	read := make(map[string]bool, len(direct))
@@ -610,7 +630,10 @@ func clearPublishedFailuresLocked(brainDir string, routed *unreadableCheckpointS
 		return err
 	}
 	served := servedSessionIDs(manifest.Sessions)
-	changed := false
+	// Only a published replacement can lift the hold. Partial exports
+	// already carried omitted sources into their unavailable list.
+	changed := current.NoLocalSessions
+	current.NoLocalSessions = false
 	for id, record := range current.Checkpoints {
 		if routed != nil {
 			saved := routed.recorded.Checkpoints[id]

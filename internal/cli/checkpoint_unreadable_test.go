@@ -299,6 +299,116 @@ func TestBackgroundExportSkipsUnfetchedTranscriptInPartialClone(t *testing.T) {
 	checkLocalCheckpointReads(t, runner)
 }
 
+func TestBackgroundExportHoldsMissingReplacementUntilReadable(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	dir := storage.BrainDir
+	rec := storedSessionMemory(t, opts, dir)
+	// Only the replacement's metadata is local. The old checkpoint is gone.
+	setLocalCheckpoints(runner, map[string]string{readableRemoteID: "session-two"})
+	// The fake tree reuses object IDs when its first checkpoint changes.
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(checkpointMetadataCachePath))); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	runner.responses[fakeCommandKey("git", "config", "--get-regexp", `\.promisor$`)] = fakeCommandResponse{stdout: "remote.origin.promisor true\n"}
+	spec := v1MainRef + ":" + checkpointPath(readableRemoteID) + "/0/transcript.jsonl"
+	probe := fakeCommandKey("git", "cat-file", "-t", spec)
+	runner.responses[probe] = fakeCommandResponse{err: stubExitError{code: 128}}
+	runner.responses[fakeCommandKey("git", "cat-file", "-e", spec)] = fakeCommandResponse{err: stubExitError{code: 1}}
+	runner.calls = nil
+	background := watchDeterministicRefreshOptions(false)
+	background.unattended = true
+	for range 2 {
+		if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !manifestSessionIDs(t, dir)["session-one"] {
+			t.Fatal("a missing replacement erased the last good index")
+		}
+		checkHeldSessionMemory(t, opts, repo, dir, rec)
+	}
+	runner.responses[probe] = fakeCommandResponse{stdout: "blob\n"}
+	if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkSessionMemory(t, dir, rec, true)
+	checkLocalCheckpointReads(t, runner)
+}
+
+func TestEmptyLocalScanAfterPartialExportHoldsOmittedMemory(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	dir := storage.BrainDir
+	rec := storedSessionMemory(t, opts, dir)
+	branch := fakeRoutedCheckpointListKey("entire", false)
+	runner.responses[branch] = fakeCommandResponse{stdout: `[{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]}]`}
+	partial := func() {
+		t.Helper()
+		if out, err := execute(t, NewRootCommand(opts), "refresh", "sessions", "--scope", "branch"); err != nil {
+			t.Fatalf("branch refresh: %v, %s", err, out)
+		}
+	}
+	partial()
+	if manifestSessionIDs(t, dir)["session-two"] {
+		t.Fatal("branch refresh should omit session-two")
+	}
+	checkSessionMemory(t, dir, rec, true)
+	setLocalCheckpoints(runner, nil)
+	runner.calls = nil
+	background := watchDeterministicRefreshOptions(false)
+	background.unattended = true
+	if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !manifestSessionIDs(t, dir)["session-one"] {
+		t.Fatal("empty scan erased the branch index")
+	}
+	checkLocalCheckpointReads(t, runner)
+	checkHeldSessionMemory(t, opts, repo, dir, rec)
+
+	// There is no checkpoint error in the ledger. The partial refresh
+	// must carry the hold for the omitted session on its own.
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one"})
+	partial()
+	if loadUnreadableCheckpoints(dir).NoLocalSessions || !unavailableSessionIDs(t, dir)["session-two"] {
+		t.Fatal("partial recovery must replace the global hold with a session hold")
+	}
+	checkHeldSessionMemory(t, opts, repo, dir, rec)
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
+	runner.responses[branch] = fakeCommandResponse{stdout: `[
+		{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+		{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}
+	]`}
+	partial()
+	checkSessionMemory(t, dir, rec, true)
+}
+
+func TestFailedRefreshKeepsEmptyLocalScanHold(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	dir := storage.BrainDir
+	rec := storedSessionMemory(t, opts, dir)
+	setLocalCheckpoints(runner, nil)
+	background := watchDeterministicRefreshOptions(false)
+	background.unattended = true
+	if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A failed read of an unrelated checkpoint must not reinstate the
+	// old manifest as evidence for session-two.
+	all := fakeRoutedCheckpointListKey("entire", true)
+	runner.responses[all] = fakeCommandResponse{stdout: `[{"checkpoint_id":"ccc333ccc333","is_logs_only":true}]`}
+	runner.responses[fakeCommandKey("entire", "checkpoint", "explain", "--json", readableRemoteID)] = checkpointNotFound
+	if _, err := execute(t, NewRootCommand(opts), "refresh", "sessions"); !errors.Is(err, errCheckpointsUnreadable) {
+		t.Fatalf("expected the unreadable checkpoint to prevent publication, got %v", err)
+	}
+	checkHeldSessionMemory(t, opts, repo, dir, rec)
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
+	runner.responses[all] = fakeCommandResponse{stdout: `[
+		{"checkpoint_id":"aaa111aaa111","is_logs_only":true,"session_ids":["session-one"]},
+		{"checkpoint_id":"bbb222bbb222","is_logs_only":true,"session_ids":["session-two"]}
+	]`}
+	manualSessionRefresh(t, opts)
+	checkSessionMemory(t, dir, rec, true)
+}
+
 func TestLocalReadErrorNeverFallsBackToRemoteDiscovery(t *testing.T) {
 	opts, repo, _, runner := unreadableCheckpointFixture(t, checkpointNotFound)
 	runner.responses[fakeCommandKey("git", "ls-tree", "-r", v1MainRef)] = fakeCommandResponse{err: errors.New("unreadable local tree")}

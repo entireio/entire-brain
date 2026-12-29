@@ -18,6 +18,9 @@ const UnreadableCheckpointsVersion = 1
 type UnreadableCheckpoints struct {
 	Version     int                                   `json:"version"`
 	Checkpoints map[string]UnreadableCheckpointRecord `json:"checkpoints"`
+	// NoLocalSessions means a local scan found no usable transcripts and
+	// retained the old index. Its entries cannot establish availability.
+	NoLocalSessions bool `json:"no_local_sessions,omitempty"`
 	// RecoveredBy names the last checkpoint that served a session still
 	// associated with a failed checkpoint. A partial export may omit both.
 	RecoveredBy map[string]string `json:"recovered_by,omitempty"`

@@ -425,24 +425,6 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 		outputDir = storage.BrainDir
 		cursorFile = storage.HeadPath
 
-		if exportOpts.unattended {
-			// The local inventory establishes which sessions we can serve,
-			// never which checkpoints were deleted. Keep missing identities
-			// even if a previous partial export omitted them.
-			previous, err := bmanifest.Load(outputDir)
-			if err != nil {
-				return err
-			}
-			carriedUnavailable = localUnavailableSessions(outputDir, previous, sessions, transcriptUnavailable)
-			if len(sessions) == 0 && len(previous.Sessions) > 0 {
-				// Retain the last index, but hold memories until a local read
-				// or an explicit refresh confirms their sources again.
-				return brainstore.WithBrainWriteLockContext(ctx, outputDir, func() error {
-					return recordTranscriptUnavailableLocked(outputDir, transcriptUnavailable, false, opts.Now().UTC())
-				})
-			}
-		}
-
 		// An export that discovers nothing is ambiguous: the repository may
 		// genuinely have no checkpoints yet, or the source may have become
 		// unreachable (ref not fetched into a fresh clone, checkpoint remote
@@ -518,7 +500,7 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 						manifest.UnavailableSessions = append(manifest.UnavailableSessions, entry)
 					}
 				}
-				if unavailableSessionsAreFatal(len(usable), len(unavailable)) {
+				if !exportOpts.unattended && unavailableSessionsAreFatal(len(usable), len(unavailable)) {
 					// Keep the old index, but do not let that stale snapshot
 					// authorize reads or uploads of the missing transcripts.
 					if err := brainstore.WithBrainWriteLockContext(ctx, outputDir, func() error {
@@ -526,15 +508,24 @@ func runExportPass(ctx context.Context, cmd *cobra.Command, opts Options, export
 					}); err != nil {
 						return errors.Join(unavailable[0], err)
 					}
-					if exportOpts.unattended {
-						return nil
-					}
 					return unavailable[0]
 				}
 				sessions = usable
 				manifest.Sessions = sessions
 				branchDirs = buildBranchDirectories(sessions, defaultBranch)
 			}
+		}
+		if exportOpts.unattended {
+			// Only validated transcripts can replace a previous source.
+			// A metadata entry alone does not establish local availability.
+			previous, err := bmanifest.Load(outputDir)
+			if err != nil {
+				return err
+			}
+			if len(sessions) == 0 && (len(previous.Sessions) > 0 || len(transcriptUnavailable) > 0) {
+				return holdLocalSessions(ctx, outputDir)
+			}
+			carriedUnavailable = localUnavailableSessions(outputDir, previous, sessions, transcriptUnavailable)
 		}
 		// Store the shared Git directory while this worktree still exists. It
 		// remains usable for local object reads after linked worktree removal.
