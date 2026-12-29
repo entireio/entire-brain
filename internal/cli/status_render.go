@@ -369,12 +369,16 @@ func retrievalFreshnessOf(report brainStatusReport) *staleReport {
 
 // Total is how many distinct problems the verdict is reporting.
 func (h statusHealth) Total() int {
-	return h.Issues + h.Warnings + len(h.Failed) + h.unreadableCount()
+	return h.Issues + h.Warnings + len(h.Failed) + h.checkpointIssueCount()
 }
 
-func (h statusHealth) unreadableCount() int {
+func (h statusHealth) checkpointIssueCount() int {
 	if h.Unreadable == nil {
 		return 0
+	}
+	// A scan can find no usable transcripts without a single failed checkpoint read.
+	if h.Unreadable.NoLocalSessions {
+		return h.Unreadable.Count + 1
 	}
 	return h.Unreadable.Count
 }
@@ -441,7 +445,7 @@ func (h statusHealth) nextStepMessage(brainCmd string) string {
 		// ONE remedy a failed session export invalidates is the one whose first
 		// stage IS that export.
 		return setupNoSessionsHint(brainCmd)
-	case h.unreadableCount() > 0 && h.Total() == h.unreadableCount() && (h.Severity == "" || h.Severity == "ok"):
+	case h.checkpointIssueCount() > 0 && h.Total() == h.checkpointIssueCount() && (h.Severity == "" || h.Severity == "ok"):
 		// The only problem, and the generic repair would not touch it: a
 		// refresh run before the cause is fixed reads the same checkpoints
 		// and fails the same way.
@@ -483,8 +487,13 @@ func (h statusHealth) Line(render *tui.Renderer, brainCmd string) string {
 	if h.Warnings > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s", h.Warnings, plural(h.Warnings, "warning")))
 	}
-	if n := h.unreadableCount(); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d unreadable %s", n, plural(n, "checkpoint")))
+	if h.Unreadable != nil {
+		if h.Unreadable.NoLocalSessions {
+			parts = append(parts, "no readable local transcripts")
+		}
+		if n := h.Unreadable.Count; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d unreadable %s", n, plural(n, "checkpoint")))
+		}
 	}
 	if h.Severity != "" && h.Severity != "ok" {
 		parts = append(parts, "freshness "+h.Severity)

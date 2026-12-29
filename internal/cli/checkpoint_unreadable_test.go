@@ -399,6 +399,10 @@ func TestFailedRefreshKeepsEmptyLocalScanHold(t *testing.T) {
 	if _, err := execute(t, NewRootCommand(opts), "refresh", "sessions"); !errors.Is(err, errCheckpointsUnreadable) {
 		t.Fatalf("expected the unreadable checkpoint to prevent publication, got %v", err)
 	}
+	status := statusUnreadableCheckpoints(dir)
+	if !strings.Contains(status.notice(), "search and uploads") || !strings.Contains(status.notice(), readableRemoteID) || !strings.Contains(status.remedy("entire brain"), "checkpoint explain") {
+		t.Fatalf("expected both the local hold and the failed checkpoint in status: %+v", status)
+	}
 	checkHeldSessionMemory(t, opts, repo, dir, rec)
 	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
 	runner.responses[all] = fakeCommandResponse{stdout: `[
@@ -744,6 +748,40 @@ func TestClassifyCheckpointReadFailure(t *testing.T) {
 
 // The notice lives where status already reports problems, once, with what to
 // do — not as a log line repeated every tick.
+func TestStatusExplainsEmptyLocalScanUntilRecovery(t *testing.T) {
+	opts, repo, storage, runner := publishBothThenLoseOne(t)
+	setLocalCheckpoints(runner, nil)
+	background := watchDeterministicRefreshOptions(false)
+	background.unattended = true
+	if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	report, err := buildAvailableBrainStatusReport(t.Context(), opts, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(report.UnreadableCheckpoints)
+	if err != nil || !strings.Contains(string(data), `"no_local_sessions":true`) || !strings.Contains(string(data), `"count":0`) {
+		t.Fatalf("expected a local hold without checkpoint failures, got %s, %v", data, err)
+	}
+	if (statusHealth{Unreadable: report.UnreadableCheckpoints}).Healthy() {
+		t.Fatal("a local hold alone must affect the health verdict")
+	}
+	text := renderStatusShortPlain(t, report)
+	for _, want := range []string{"no readable local transcripts", "search and uploads", "fetch the missing checkpoints", " refresh`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status text missing %q:\n%s", want, text)
+		}
+	}
+	setLocalCheckpoints(runner, map[string]string{unreadableLocalID: "session-one", unreadableRemoteID: "session-two"})
+	if _, err := runRefreshExportPhase(t.Context(), opts, background, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if notice := statusUnreadableCheckpoints(storage.BrainDir); notice != nil {
+		t.Fatalf("unexpected warning after recovery: %+v", notice)
+	}
+}
+
 func TestStatusNamesUnreadableCheckpointsAndTheRemedy(t *testing.T) {
 	opts, repoDir, _, _ := unreadableCheckpointFixture(t, checkpointNotFound)
 	captureWorkerRelaunches(t)

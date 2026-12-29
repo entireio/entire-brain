@@ -455,8 +455,9 @@ func saveUnreadableCheckpointsLocked(brainDir string, ledger unreadableCheckpoin
 
 // Status reports the last known read failures until recovery.
 type brainStatusUnreadableCheckpoints struct {
-	Count       int                               `json:"count"`
-	Checkpoints []brainStatusUnreadableCheckpoint `json:"checkpoints"`
+	Count           int                               `json:"count"`
+	Checkpoints     []brainStatusUnreadableCheckpoint `json:"checkpoints"`
+	NoLocalSessions bool                              `json:"no_local_sessions,omitempty"`
 }
 
 type brainStatusUnreadableCheckpoint struct {
@@ -468,10 +469,14 @@ type brainStatusUnreadableCheckpoint struct {
 func statusUnreadableCheckpoints(brainDir string) *brainStatusUnreadableCheckpoints {
 	ledger := loadUnreadableCheckpoints(brainDir)
 	answered := ledger.answered()
-	if len(answered) == 0 {
+	if len(answered) == 0 && !ledger.NoLocalSessions {
 		return nil
 	}
-	out := &brainStatusUnreadableCheckpoints{Count: len(answered)}
+	out := &brainStatusUnreadableCheckpoints{
+		Count:           len(answered),
+		Checkpoints:     make([]brainStatusUnreadableCheckpoint, 0, len(answered)),
+		NoLocalSessions: ledger.NoLocalSessions,
+	}
 	for id, record := range answered {
 		out.Checkpoints = append(out.Checkpoints, brainStatusUnreadableCheckpoint{ID: id, Reason: record.Reason, FirstSeen: record.FirstSeen})
 	}
@@ -484,8 +489,15 @@ func statusUnreadableCheckpoints(brainDir string) *brainStatusUnreadableCheckpoi
 // "Could not read" rather than "missing": an older host's "not found" also
 // covers a fetch that failed, and a coded fetch failure is no proof either way.
 func (u *brainStatusUnreadableCheckpoints) notice() string {
-	if u == nil || u.Count == 0 {
+	if u == nil {
 		return ""
+	}
+	prefix := ""
+	if u.NoLocalSessions {
+		prefix = "Brain excludes local session memories from search and uploads."
+	}
+	if u.Count == 0 {
+		return prefix
 	}
 	const shown = 3
 	ids := make([]string, 0, shown+1)
@@ -510,11 +522,17 @@ func (u *brainStatusUnreadableCheckpoints) notice() string {
 	if len(reasonList) > 0 {
 		line += " (" + strings.Join(reasonList, ", ") + ")"
 	}
-	return line + ": " + strings.Join(ids, ", ")
+	return strings.TrimSpace(prefix + " " + line + ": " + strings.Join(ids, ", "))
 }
 
 func (u *brainStatusUnreadableCheckpoints) remedy(brainCmd string) string {
-	if u == nil || len(u.Checkpoints) == 0 {
+	if u == nil {
+		return ""
+	}
+	if len(u.Checkpoints) == 0 {
+		if u.NoLocalSessions {
+			return "fetch the missing checkpoints or run `" + brainCmd + " refresh`"
+		}
 		return ""
 	}
 	var notFound, unreachable bool

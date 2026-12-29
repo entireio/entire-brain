@@ -97,7 +97,7 @@ type brainStatusReport struct {
 	Onboarding *brainStatusOnboarding `json:"onboarding,omitempty"`
 	Memory     map[string]any         `json:"memory,omitempty"`
 	Live       brainLiveState         `json:"live"`
-	// UnreadableCheckpoints are checkpoints Entire listed but could not read.
+	// UnreadableCheckpoints reports failed reads and a lack of usable local transcripts.
 	// Background indexing can restore local sources. Manual refresh retries remote reads.
 	UnreadableCheckpoints *brainStatusUnreadableCheckpoints `json:"unreadable_checkpoints,omitempty"`
 	Issues                []memoryHealthIssue               `json:"issues,omitempty"`
