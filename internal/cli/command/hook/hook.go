@@ -67,7 +67,7 @@ func New(cfg Config) *cobra.Command {
 }
 
 // NewSessionEnd accepts old host invocations without doing any work. The
-// processing path has been removed; checkpoint and distillation events sync.
+// processing path has been removed; only push notifications start an automatic upload.
 func NewSessionEnd(cfg Config) *cobra.Command {
 	var (
 		sessionID string

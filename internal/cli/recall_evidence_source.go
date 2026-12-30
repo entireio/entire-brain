@@ -253,7 +253,7 @@ func collectEvidence(ctx context.Context, brainDir, branch, query string, limit,
 	}
 	// Facts are retrieval handles only. Never substitute distilled claims for bytes.
 	anchored := map[string]bool{}
-	facts, err := factstore.Load(brainDir)
+	facts, err := factstore.LoadVisible(brainDir)
 	if err != nil {
 		c.Warnings = append(c.Warnings, "fact store unavailable; searching canonical sessions only")
 	} else {

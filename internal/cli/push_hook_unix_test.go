@@ -21,7 +21,12 @@ func TestPushHookForwardsRefListAndChains(t *testing.T) {
 	dir := t.TempDir()
 	self := filepath.Join(dir, "self")
 	argsFile := filepath.Join(dir, "self-args")
-	if err := os.WriteFile(self, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\n"), 0o755); err != nil {
+	// Publish the complete argument list atomically. The parent can read
+	// an empty file between the shell's redirection and printf otherwise.
+	child := `#!/bin/sh
+printf '%s\n' "$@" > "$0.tmp" && mv "$0.tmp" "$0-args"
+`
+	if err := os.WriteFile(self, []byte(child), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hook := filepath.Join(dir, "pre-push")
@@ -76,9 +81,7 @@ func TestPushHookForwardsRefListAndChains(t *testing.T) {
 	}
 }
 
-// A push the chained hook rejects never happened: notify must not fire, or the
-// --pushed shortcut would upload anchors for commits the remote never received
-// (trail 3106 finding).
+// A local rejection must not start a worker waiting for a push that cannot run.
 func TestPushHookRejectedChainSkipsNotify(t *testing.T) {
 	dir := t.TempDir()
 	self := filepath.Join(dir, "self")

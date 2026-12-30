@@ -198,7 +198,10 @@ func writeSchema1Fixture(t *testing.T, root string) {
 // older caches, other privacy findings, and repeated failures remain fatal.
 func (f *releasedMemoryFixture) purge(binary, brainDir, session string) {
 	f.t.Helper()
-	for attempt := 0; attempt < 5; attempt++ {
+	// A fixed delay can put each retry at the same point in a filesystem
+	// clock tick. Vary the delay, with less than 200 ms of sleep in total.
+	const maxAttempts = 20
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		_, err := f.call(binary, "privacy", "purge", session, "--json")
 		if err == nil {
 			return
@@ -206,11 +209,11 @@ func (f *releasedMemoryFixture) purge(binary, brainDir, session string) {
 		cache, cacheErr := os.Stat(filepath.Join(brainDir, "history", "scan-cache.json.gz"))
 		stone, stoneErr := os.Stat(filepath.Join(brainDir, "history", "tombstones.json"))
 		collision := cacheErr == nil && stoneErr == nil && cache.ModTime().Equal(stone.ModTime())
-		if !strings.Contains(err.Error(), "verification found 1 violations (first: derived_store history/scan-cache.json.gz does not postdate the newest tombstone;") || !collision || attempt == 4 {
+		if !strings.Contains(err.Error(), "verification found 1 violations (first: derived_store history/scan-cache.json.gz does not postdate the newest tombstone;") || !collision || attempt == maxAttempts {
 			f.t.Fatalf("privacy purge failed (equal filesystem timestamps=%v): %v", collision, err)
 		}
 		f.t.Logf("retrying purge after equal cache/tombstone timestamps: %s", cache.ModTime())
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Duration(attempt) * time.Millisecond)
 	}
 }
 

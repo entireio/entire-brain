@@ -54,23 +54,23 @@ Enforced:
   overlays, and facts; never transcripts, history records, or conversation
   text (verified by construction: the bundle collector enumerates its
   artifact kinds).
-- Deletion originates at the capture layer: `entire checkpoint delete`
-  removes a checkpoint from the v1 tip (locally and on checkpoint remotes),
-  and the brain mirrors the refs — the next `entire brain refresh` drops the
-  session's transcript, history records, conversation exchanges, pattern
-  episodes, caches and FTS entries, and the provenance anchors of its
-  distilled facts (a distilled fact with no provenance left is deleted;
-  authored memories are never touched). "Stop serving now" is
-  `entire checkpoint delete <checkpoint> && entire brain refresh`; the watch
-  daemon converges projections on its next tick (legacy cached transcript
-  files are swept by a full refresh, which the daemon's tick skips). The mirror canary test plants a secret
-  in one checkpoint session, deletes it from the tip, refreshes, and asserts
-  the secret is absent from the sessions tree, history index, FTS,
-  conversation retrieval, and facts while other sessions survive.
+- Run `entire checkpoint delete <checkpoint> && entire brain refresh` to update local results.
+  A full refresh removes obsolete transcripts and rebuilds the session projections.
+  Brain hides locally distilled memories when a full catalog lacks a usable source session.
+  Any checkpoint that serves the same session can restore those memories.
+- Brain removes a local transcript reference only when the CLI recorded that checkpoint ID as deleted in this clone.
+  The session must also be absent from the full catalog, including unavailable sessions.
+  An unreadable checkpoint prevents removal of its own references.
+  Brain deletes an active distilled memory when no references remain.
+  The mirror test checks that a secret from a confirmed deletion disappears while unrelated records remain.
 - Serve receipts and diagnostics do not log query or conversation bodies.
 
 Residual (tracked):
 
+- **Local retention**. A missing deletion record or checkpoint ID leaves hidden memory text on disk indefinitely.
+  This includes deletions in another clone. Anyone with file access can still read that text.
+  A branch or limited export preserves known missing sources. Omission from a partial catalog alone cannot establish absence.
+  If a refresh fails, recorded checkpoint failures still apply to the previous catalog.
 - **Convergence window**: deletion takes effect at the next refresh, not at
   the next response. A response assembled between the checkpoint deletion and
   the refresh can still carry the deleted session's content (the
@@ -106,9 +106,8 @@ hostile content cannot exfiltrate via the embedder channel.
    index only, with canonical-path validation and symlink-component rejection.
 3. Publish/bundle output never contains transcripts, history records, or
    conversation text.
-4. The brain mirrors the checkpoint refs: a deleted checkpoint's content is
-   gone from every projection after the next refresh, held by the mirror
-   canary test.
+4. A full refresh removes active distilled memories whose only sources have confirmed local deletions.
+   Unconfirmed absence hides the memories and preserves the records for recovery.
 5. Deterministic paths make zero network calls; embedder calls are
    loopback-pinned.
 

@@ -42,7 +42,7 @@ func newMemoryPushWorkCommand(opts Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "push-work",
 		Hidden: true,
-		Short:  "Sync pending memories for a commit or push event (internal)",
+		Short:  "Sync pending memories for a push event (internal)",
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// One repo resolution: resolveSessionsBrain would run the same
@@ -58,9 +58,7 @@ func newMemoryPushWorkCommand(opts Options) *cobra.Command {
 			}
 			tips := splitPushedTips(pushed)
 			if len(tips) > 0 && !pushRemoteIsPrimary(cmd.Context(), opts, repoDir, remote) {
-				// A push to a fork delivers commits the hosted mirror never
-				// sees: its SHAs must not qualify anchors. The plain
-				// refs/remotes rule still applies.
+				// A push to a fork will not advance origin's tracking refs.
 				tips = nil
 			}
 			syncHostedMemoriesOnEvent(cmd.Context(), cmd.ErrOrStderr(), opts, repoDir, storage, strings.TrimSpace(branch), tips...)
@@ -100,8 +98,7 @@ func pushRemoteIsPrimary(ctx context.Context, opts Options, repoDir, remote stri
 	return false
 }
 
-// splitPushedTips splits the hook's comma list. Values are data; containment
-// hex-validates each before any reaches git argv.
+// splitPushedTips splits the hook's comma list for the tracking-ref wait.
 func splitPushedTips(pushed string) []string {
 	var tips []string
 	for _, tip := range strings.Split(pushed, ",") {

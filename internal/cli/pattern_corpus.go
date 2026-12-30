@@ -172,7 +172,7 @@ func buildPatternCorpusLocked(brainDir string, now time.Time, graph ...patternCo
 	// Optional enrichment source: durable facts, grouped by their branch
 	// metadata (episodes link to facts recorded for their session's branch).
 	// Missing is empty, but corrupt/unsafe state fails closed.
-	stored, err := factstore.Load(brainDir)
+	stored, err := factstore.LoadVisible(brainDir)
 	if err != nil {
 		return err
 	}

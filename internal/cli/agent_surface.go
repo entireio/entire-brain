@@ -97,8 +97,11 @@ type brainStatusReport struct {
 	Onboarding *brainStatusOnboarding `json:"onboarding,omitempty"`
 	Memory     map[string]any         `json:"memory,omitempty"`
 	Live       brainLiveState         `json:"live"`
-	Issues     []memoryHealthIssue    `json:"issues,omitempty"`
-	Warnings   []string               `json:"warnings,omitempty"`
+	// UnreadableCheckpoints reports failed reads and a lack of usable local transcripts.
+	// Background indexing can restore local sources. Manual refresh retries remote reads.
+	UnreadableCheckpoints *brainStatusUnreadableCheckpoints `json:"unreadable_checkpoints,omitempty"`
+	Issues                []memoryHealthIssue               `json:"issues,omitempty"`
+	Warnings              []string                          `json:"warnings,omitempty"`
 	// Manifest is for in-process consumers (brief, overview, regressions). It is
 	// deliberately not part of the JSON contract: it duplicates the structured
 	// sections above and its session list scales with brain size.
@@ -4543,10 +4546,11 @@ func buildBrainStatusReportWithAvailability(ctx context.Context, opts Options, t
 			SupportedSchema: bmanifest.SchemaVersion,
 			ManifestState:   manifestState,
 		},
-		Manifest:         manifest,
-		Issues:           healthIssues,
-		graphStoreErr:    graphStoreErr,
-		graphStoreDetail: graphStoreDetail,
+		Manifest:              manifest,
+		UnreadableCheckpoints: statusUnreadableCheckpoints(storage.BrainDir),
+		Issues:                healthIssues,
+		graphStoreErr:         graphStoreErr,
+		graphStoreDetail:      graphStoreDetail,
 	}
 	if graphStatusWarning != "" {
 		report.Warnings = append(report.Warnings, graphStatusWarning)

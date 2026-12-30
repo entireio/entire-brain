@@ -56,19 +56,18 @@ func TestWatchTickDoesNotRaceItsOwnWorker(t *testing.T) {
 		},
 		Refresh: writer("refresh"),
 		Seed:    writer("seed"),
-		Distill: writer("distill"),
 	}
 	flags := DefaultFlags()
-	flags.SeedAgent, flags.Distill = "codex", true
+	flags.SeedAgent = "codex"
 	var output bytes.Buffer
 	calls := 0
 	cursorPath := filepath.Join(t.TempDir(), "watch.json")
 	Tick(context.Background(), &output, flags, cursorPath, steps, &calls)
-	if want := []string{"refresh", "seed", "distill", "worker"}; !reflect.DeepEqual(completed, want) {
+	if want := []string{"refresh", "seed", "worker"}; !reflect.DeepEqual(completed, want) {
 		t.Fatalf("completed writers = %v, want %v; output: %s", completed, want, output.String())
 	}
 	cursor := LoadCursor(cursorPath)
-	if calls != 1 || cursor.LastRefreshAt.IsZero() || cursor.PendingSeed || cursor.PendingDistill {
+	if calls != 1 || cursor.LastRefreshAt.IsZero() || cursor.PendingSeed {
 		t.Fatalf("worker race lost the refresh or agent work: calls=%d cursor=%+v", calls, cursor)
 	}
 }
@@ -88,13 +87,12 @@ func TestWatchTickReconcilesAfterForegroundWorkOnEveryExit(t *testing.T) {
 		refreshErr     error
 		deltaErr       error
 		seedErr        error
-		distillErr     error
 		reconcileErr   error
 		want           []string
 		wantSpend      int
 	}{
-		{name: "success", want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
-		{name: "refresh without delta changes", noDeltaChanges: true, want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
+		{name: "success", want: []string{"refresh", "seed", "reconcile"}, wantSpend: 1},
+		{name: "refresh without delta changes", noDeltaChanges: true, want: []string{"refresh", "seed", "reconcile"}, wantSpend: 1},
 		{name: "agent work disabled", noAgents: true, want: []string{"refresh", "reconcile"}},
 		{name: "unchanged fingerprint", unchanged: true, want: []string{"reconcile"}},
 		{name: "healthy unchanged tick", unchanged: true, noDeltaChanges: true},
@@ -103,12 +101,11 @@ func TestWatchTickReconcilesAfterForegroundWorkOnEveryExit(t *testing.T) {
 		{name: "paused", paused: true},
 		{name: "budget used", budgetUsed: true, want: []string{"refresh", "reconcile"}, wantSpend: 1},
 		{name: "refresh failed", refreshErr: errors.New("refresh failed"), want: []string{"refresh", "reconcile"}},
-		{name: "dirty refresh", refreshErr: errors.New(brainstore.DirtyWorktreeCode + ": edits"), want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
+		{name: "dirty refresh", refreshErr: errors.New(brainstore.DirtyWorktreeCode + ": edits"), want: []string{"refresh", "seed", "reconcile"}, wantSpend: 1},
 		{name: "cursor error", cursorError: true, want: []string{"refresh", "reconcile"}},
 		{name: "cancel during refresh", cancelRefresh: true, want: []string{"refresh", "reconcile"}},
-		{name: "seed failed", seedErr: errors.New("seed failed"), want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
-		{name: "distill failed", distillErr: errors.New("distill failed"), want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
-		{name: "reconcile failed", reconcileErr: errors.New("queue unavailable"), want: []string{"refresh", "seed", "distill", "reconcile"}, wantSpend: 1},
+		{name: "seed failed", seedErr: errors.New("seed failed"), want: []string{"refresh", "seed", "reconcile"}, wantSpend: 1},
+		{name: "reconcile failed", reconcileErr: errors.New("queue unavailable"), want: []string{"refresh", "seed", "reconcile"}, wantSpend: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "watch.json")
@@ -149,8 +146,7 @@ func TestWatchTickReconcilesAfterForegroundWorkOnEveryExit(t *testing.T) {
 					}
 					return tc.refreshErr
 				},
-				Seed:    func(context.Context) error { events = append(events, "seed"); return tc.seedErr },
-				Distill: func(context.Context) error { events = append(events, "distill"); return tc.distillErr },
+				Seed: func(context.Context) error { events = append(events, "seed"); return tc.seedErr },
 				Reconcile: func(c context.Context) error {
 					events = append(events, "reconcile")
 					if c.Err() != nil || c.Value(contextKey{}) != "retained" {
@@ -160,9 +156,9 @@ func TestWatchTickReconcilesAfterForegroundWorkOnEveryExit(t *testing.T) {
 				},
 			}
 			flags := DefaultFlags()
-			flags.SeedAgent, flags.Distill = "codex", true
+			flags.SeedAgent = "codex"
 			if tc.noAgents {
-				flags.SeedAgent, flags.Distill = "none", false
+				flags.SeedAgent = "none"
 			}
 			calls := 0
 			if tc.budgetUsed {
@@ -183,7 +179,7 @@ func TestWatchTickReconcilesAfterForegroundWorkOnEveryExit(t *testing.T) {
 func TestWatchTickFailedRefreshDoesNotAuthorizePendingAgentWork(t *testing.T) {
 	now := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "watch.json")
-	prior := Cursor{LastFingerprint: "old", LastRefreshAt: now.Add(-time.Hour), PendingSeed: true, PendingDistill: true}
+	prior := Cursor{LastFingerprint: "old", LastRefreshAt: now.Add(-time.Hour), PendingSeed: true}
 	if err := SaveCursor(path, prior); err != nil {
 		t.Fatal(err)
 	}
@@ -195,10 +191,9 @@ func TestWatchTickFailedRefreshDoesNotAuthorizePendingAgentWork(t *testing.T) {
 		Refresh:   func(context.Context) error { return errors.New("brain_locked: unrelated writer") },
 		Reconcile: func(context.Context) error { return nil },
 		Seed:      func(context.Context) error { t.Fatal("failed refresh authorized seed spend"); return nil },
-		Distill:   func(context.Context) error { t.Fatal("failed refresh authorized distill spend"); return nil },
 	}
 	flags := DefaultFlags()
-	flags.SeedAgent, flags.Distill = "codex", true
+	flags.SeedAgent = "codex"
 	calls := 0
 	Tick(context.Background(), io.Discard, flags, path, steps, &calls)
 	if got := LoadCursor(path); !reflect.DeepEqual(got, prior) || calls != 0 {

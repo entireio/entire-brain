@@ -2,10 +2,8 @@
 // package cli (COR-2268): the command constructor, the flag set shared with
 // `workspace watch`, the tick's gating/cursor logic, the binary-staleness
 // probe, and the attributed log writer. The per-repo side effects — the
-// deterministic refresh, gated seed/distill, fingerprint, and hosted fact
-// sync — are the refresh/seed/distill engine, which stays in cli and is
-// injected whole through Deps; the daemon registration/re-registration arm
-// stays in cli with `setup`.
+// deterministic refresh, optional seed synthesis, and fingerprint — stay
+// in cli. The daemon registration code stays with setup.
 package watch
 
 import (
@@ -23,7 +21,7 @@ type Deps struct {
 	// repo's storage key (the identity the daemon's log lines carry).
 	Storage func(ctx context.Context, opts base.Options, repoDir string) (cursorPath, repoKey string, err error)
 	// StepsForRepo builds the per-repo side effects of one tick, bound to the
-	// cli-side refresh/seed/distill engine.
+	// cli-side refresh and seed operations.
 	StepsForRepo func(cmd *cobra.Command, opts base.Options, w Flags, repoDir string, now func() time.Time) Steps
 }
 

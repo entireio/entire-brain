@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/entireio/entire-brain/internal/cli/command/dash"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 	"io"
 	"os"
@@ -231,14 +232,23 @@ func TestFilelessRefreshRejectsMissingTranscriptObjects(t *testing.T) {
 						}
 					}
 				}
+				limit := 0
 				run := func() error {
 					cmd := &cobra.Command{}
 					cmd.SetOut(io.Discard)
-					return runExport(context.Background(), cmd, opts, exportCommandOptions{scope: exportScope, entireBinary: "entire-test", rawTranscript: variant != "compact"})
+					return runExport(context.Background(), cmd, opts, exportCommandOptions{scope: exportScope, checkpointLimit: limit, entireBinary: "entire-test", rawTranscript: variant != "compact"})
 				}
 				if err := run(); err != nil {
 					t.Fatalf("initial refresh: %v", err)
 				}
+				rec := hostedSyncAnchoredFact("missing transcript", opts.Now(), factAnchor{
+					SessionID: "session-one", CheckpointID: "aaa111aaa111", Transcript: "sessions/main/one.jsonl",
+				})
+				rec.Origin = factstore.OriginDistilled
+				if err := factstore.Write(brain, []factRecord{rec}); err != nil {
+					t.Fatal(err)
+				}
+				checkSessionMemory(t, brain, rec, true)
 				before, err := os.ReadFile(filepath.Join(brain, bmanifest.FileName))
 				if err != nil {
 					t.Fatal(err)
@@ -262,12 +272,17 @@ func TestFilelessRefreshRejectsMissingTranscriptObjects(t *testing.T) {
 				if string(after) != string(before) {
 					t.Fatal("failed validation replaced the session catalog")
 				}
+				checkSessionMemory(t, brain, rec, false)
 				if err := os.WriteFile(objectPath, blob, 0444); err != nil {
 					t.Fatal(err)
+				}
+				if scope == "direct" && variant == "raw" {
+					limit = 1 // A partial refresh can prove recovery, too.
 				}
 				if err := run(); err != nil {
 					t.Fatalf("restored blob did not heal refresh: %v", err)
 				}
+				checkSessionMemory(t, brain, rec, true)
 			})
 		}
 	}

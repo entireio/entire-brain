@@ -92,7 +92,7 @@ func TestWatchRootCommandOnceRefreshesThenRepeatsAsNoop(t *testing.T) {
 	opts, repoDir, storage, launches := watchCommandFixture(t)
 	cursorPath := filepath.Join(filepath.Dir(storage.HeadPath), "watch.json")
 
-	out, err := execute(t, NewRootCommand(opts), "watch", repoDir, "--once")
+	out, err := execute(t, NewRootCommand(opts), "watch", repoDir, "--once", "--jobs", "0")
 	if err != nil {
 		t.Fatalf("root watch once: %v\n%s", err, out)
 	}
@@ -125,7 +125,7 @@ func TestWorkspaceWatchCommandOnceUsesMemberCursorWithoutAgent(t *testing.T) {
 	}
 	cursorPath := filepath.Join(filepath.Dir(storage.HeadPath), "watch.json")
 
-	out, err := execute(t, NewRootCommand(opts), "workspace", "watch", manifest.Name, "--once")
+	out, err := execute(t, NewRootCommand(opts), "workspace", "watch", manifest.Name, "--once", "--jobs", "-1")
 	if err != nil {
 		t.Fatalf("workspace watch once: %v\n%s", err, out)
 	}
@@ -151,7 +151,7 @@ func TestSupervisedWorkspaceWatchOnceReadsPlanAndRefreshes(t *testing.T) {
 	}
 	cursorPath := filepath.Join(filepath.Dir(storage.HeadPath), "watch.json")
 
-	out, err := execute(t, NewRootCommand(opts), "workspace", "watch", "--once")
+	out, err := execute(t, NewRootCommand(opts), "workspace", "watch", "--once", "--jobs", "0")
 	if err != nil {
 		t.Fatalf("supervised workspace watch once: %v\n%s", err, out)
 	}

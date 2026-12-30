@@ -17,7 +17,7 @@ import (
 
 // watchConfig binds the watch command at the assembly boundary: the command
 // package owns the loop, flags, and cursor gating; the per-repo
-// refresh/seed/distill engine and the storage-path resolution stay here.
+// refresh/seed engine and the storage-path resolution stay here.
 func watchConfig(opts Options) watch.Config {
 	return watch.Config{Options: opts, Deps: watch.Deps{
 		Storage: func(ctx context.Context, opts base.Options, repoDir string) (string, string, error) {
@@ -32,7 +32,7 @@ func watchConfig(opts Options) watch.Config {
 }
 
 // watchStepsForRepo builds the per-repo side effects the watch loop drives. refresh is ALWAYS the free
-// (seed-agent none) deterministic refresh; seed and distill are the gated token steps. Shared by the
+// (seed-agent none) deterministic refresh; only optional seed synthesis uses agent tokens. Shared by the
 // single-repo `watch` and the workspace fan-out so both stay token-frugal the same way.
 func watchStepsForRepo(cmd *cobra.Command, opts base.Options, w watch.Flags, repoDir string, now func() time.Time) watch.Steps {
 	return watch.Steps{
@@ -59,13 +59,12 @@ func watchStepsForRepo(cmd *cobra.Command, opts base.Options, w watch.Flags, rep
 		// The daemon's own tick is unattended: nobody watches its stderr, so it
 		// must not run the destructive transcript sweep.
 		// Tick owns reconciliation after every foreground writer. Do not
-		// launch a worker here ahead of its gated seed/distill steps.
+		// launch a worker here ahead of optional seed synthesis.
 		Refresh: func(c context.Context) error {
 			return watchRefreshComponents(c, cmd, opts, repoDir, watchTickBuildsHistoryProjection, false, nil, true)
 		},
-		Seed:    func(c context.Context) error { return watchSeed(c, cmd, opts, w, repoDir) },
-		Distill: func(c context.Context) error { return watchDistill(c, cmd, opts, w, repoDir) },
-		Paused:  func() bool { return base.BackgroundPaused(opts.Env) },
+		Seed:   func(c context.Context) error { return watchSeed(c, cmd, opts, w, repoDir) },
+		Paused: func() bool { return base.BackgroundPaused(opts.Env) },
 	}
 }
 
@@ -111,13 +110,10 @@ func watchFingerprint(ctx context.Context, runner CommandRunner, repoDir string)
 // The coordinator owns projection publication, retries, and crash recovery;
 // watch only nudges it. Agent seed synthesis remains a separate gated step.
 //
-// skipTranscriptSweep is the caller's own: this function is shared by the
-// watch daemon's unattended per-tick consolidation (skip) and
-// `workspace refresh --full`'s user-invoked per-member refresh (sweep), so the
-// decision cannot live inside this shared body -- see
-// watchDeterministicRefreshComponents.
-func watchDeterministicRefresh(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, skipTranscriptSweep bool) error {
-	return watchDeterministicRefreshComponents(ctx, cmd, opts, repoDir, watchTickBuildsHistoryProjection, false, nil, skipTranscriptSweep, true)
+// Only daemon ticks are unattended. Manual workspace refreshes can fetch
+// checkpoints and sweep stale transcripts.
+func watchDeterministicRefresh(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, unattended bool) error {
+	return watchDeterministicRefreshComponents(ctx, cmd, opts, repoDir, watchTickBuildsHistoryProjection, false, nil, unattended, true)
 }
 
 // historyIndex separates the two callers that were previously identical. A
@@ -162,19 +158,15 @@ func watchDeterministicRefreshOptions(historyIndex bool) refreshCommandOptions {
 // watchRefreshComponents refreshes foreground state without launching the
 // coordinator. The watch tick defers that launch until its gated writers finish.
 //
-// skipTranscriptSweep classifies by INVOKER, not by this function: the watch
-// daemon's tick is unattended and passes true; `setup` and
-// `workspace refresh --full` are user-invoked and pass false, same as
-// `refresh`/`path --ensure`/`export`. Hardcoding a value here once silently
-// disabled the sweep for setup.go:1925 and workspace.go's runWorkspaceRefresh
-// too, neither of which is unattended.
-func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), skipTranscriptSweep bool) error {
+// Setup and workspace refresh share this code with the watcher. Only the
+// watcher requests a local-only export.
+func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), unattended bool) error {
 	perRepo := opts
 	perRepo.Env.RepoRoot = repoDir
 	refreshOpts := watchDeterministicRefreshOptions(historyIndex)
 	refreshOpts.component = component
 	refreshOpts.bestEffort = bestEffort
-	refreshOpts.skipTranscriptSweep = skipTranscriptSweep
+	refreshOpts.unattended = unattended
 	sub := &cobra.Command{}
 	sub.SetContext(ctx)
 	sub.SetOut(cmd.OutOrStdout())
@@ -214,8 +206,8 @@ func watchRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Option
 // Setup chooses best effort and supplies a component outcome observer.
 // launchWorker=false (`setup --no-daemon`) still reconciles the durable queue
 // but leaves no detached worker running after the command exits.
-func watchDeterministicRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), skipTranscriptSweep, launchWorker bool) error {
-	if err := watchRefreshComponents(ctx, cmd, opts, repoDir, historyIndex, bestEffort, component, skipTranscriptSweep); err != nil {
+func watchDeterministicRefreshComponents(ctx context.Context, cmd *cobra.Command, opts Options, repoDir string, historyIndex, bestEffort bool, component func(name string, err error), unattended, launchWorker bool) error {
+	if err := watchRefreshComponents(ctx, cmd, opts, repoDir, historyIndex, bestEffort, component, unattended); err != nil {
 		return err
 	}
 	var memoryTask *refreshProgressTask
@@ -261,59 +253,4 @@ func watchSeed(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Fl
 	sub.SetOut(cmd.OutOrStdout())
 	sub.SetErr(cmd.ErrOrStderr())
 	return runSeed(ctx, sub, opts, seedOpts, repoDir)
-}
-
-func watchDistill(ctx context.Context, cmd *cobra.Command, opts Options, w watch.Flags, repoDir string) error {
-	distillOpts := watchDistillOptions(w)
-	busy := false
-	deferred := false
-	distillOpts.onDeferredSessions = func(n int) { deferred = n > 0 }
-	distillOpts.onPassSkipped = func() { busy = true }
-	sub := &cobra.Command{}
-	sub.SetContext(ctx)
-	sub.SetOut(cmd.OutOrStdout())
-	sub.SetErr(cmd.ErrOrStderr())
-	if err := runDistill(ctx, sub, opts, distillOpts, repoDir); err != nil {
-		return err
-	}
-	if busy {
-		return watch.ErrDistillPassBusy
-	}
-	if deferred {
-		return watch.ErrDistillDeferred
-	}
-	return nil
-}
-
-func watchDistillOptions(w watch.Flags) distillCommandOptions {
-	jobs := w.DistillJobs
-	if jobs <= 0 {
-		jobs = 1
-	}
-	// A negative cap is a typo, not "unlimited". Only an explicit 0 means that.
-	maxSessions := w.DistillMaxSessions
-	if maxSessions < 0 {
-		maxSessions = 0
-	}
-	return distillCommandOptions{
-		agent:         w.DistillAgent,
-		model:         w.Model,
-		effort:        w.Effort,
-		timeout:       defaultDistillTimeout,
-		maxChunkBytes: defaultDistillChunkSize,
-		// The per-pass VOLUME cap. A capped pass is ordered newest-first,
-		// matching what `setup` says it did and what a reader wants first; the
-		// deferred remainder stays UNCACHED, so the next window picks it up
-		// rather than it being skipped forever. Ordering is left alone when
-		// there is no cap, so an uncapped `watch --distill` is unchanged.
-		maxSessions: maxSessions,
-		newestFirst: maxSessions > 0,
-		// concurrency is what the distill pipeline (and runDistill's guard)
-		// actually reads. Leaving it at the zero value made every gated distill
-		// the watcher ever attempted fail with "--concurrency must be greater
-		// than 0" before making a single agent call. There used to be a second
-		// `jobs` field to keep in step with it; `--jobs` is now a spelling of
-		// --concurrency rather than a field, so there is only one value to set.
-		concurrency: jobs,
-	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
 	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
+	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	bmanifest "github.com/entireio/entire-brain/internal/cli/internal/manifest"
 )
 
@@ -157,6 +158,11 @@ func writeBrainSessionSourceLocked(outputDir, repoKey string, sessionManifest ex
 	if existing.Sources == nil {
 		existing.Sources = &brainSources{}
 	}
+	if sessionManifest.CheckpointLimit != 0 || sessionManifest.Scope == exportScopeBranch {
+		if err := retainUnavailableSources(outputDir, existing, &sessionManifest); err != nil {
+			return err
+		}
+	}
 	sessionManifest.SchemaVersion = bmanifest.SchemaVersion
 	sessionManifest.RepoKey = repoKey
 	sessionManifest.Sources = existing.Sources
@@ -168,6 +174,62 @@ func writeBrainSessionSourceLocked(outputDir, repoKey string, sessionManifest ex
 		sessionManifest.Sources.Semantic = existing.Sources.Semantic
 	}
 	return writeBrainManifestAndReadme(outputDir, sessionManifest)
+}
+
+// A merge can move a session to the default branch. Recovery follows
+// the session ID even when the published branch has changed.
+func servedSessionIDs(sessions []exportSession) map[string]bool {
+	ids := make(map[string]bool, len(sessions))
+	for _, session := range sessions {
+		ids[session.SessionID] = true
+	}
+	return ids
+}
+
+// A partial export can prove a session has returned, but cannot clear
+// an earlier hold just by omitting it. A full catalog can also hide a
+// source by absence alone, without an unreadable checkpoint record.
+func retainUnavailableSources(brainDir string, previous, next *exportManifest) error {
+	// An empty local scan invalidates every earlier source, including
+	// sessions omitted by a partial index. Only this pass can restore them.
+	empty := bmanifest.LoadUnreadableCheckpoints(brainDir).NoLocalSessions
+	var prior []bmanifest.UnavailableSession
+	var previouslyServed map[string]bool
+	if previous.Sources != nil && previous.Sources.Sessions != nil {
+		source := previous.Sources.Sessions
+		prior = source.UnavailableSessions
+		if !empty {
+			previouslyServed = servedSessionIDs(source.Sessions)
+		}
+	}
+	if empty || factstore.HasFullSessionCatalog(previous) {
+		records, err := factstore.Load(brainDir)
+		if err != nil {
+			return err
+		}
+		for _, rec := range records {
+			if rec.Origin != factstore.OriginDistilled || factstore.HasExplicitAnchor(rec) {
+				continue
+			}
+			for _, anchor := range rec.Provenance {
+				id := strings.TrimSpace(anchor.SessionID)
+				if anchor.Transcript != "" && id != "" && !previouslyServed[id] {
+					prior = append(prior, bmanifest.UnavailableSession{SessionID: id, Branch: rec.Branch})
+				}
+			}
+		}
+	}
+	served := servedSessionIDs(next.Sessions)
+	for _, entry := range next.UnavailableSessions {
+		served[entry.SessionID] = true
+	}
+	for _, entry := range prior {
+		if !previouslyServed[entry.SessionID] && !served[entry.SessionID] {
+			next.UnavailableSessions = append(next.UnavailableSessions, entry)
+			served[entry.SessionID] = true
+		}
+	}
+	return nil
 }
 
 func writeBrainSeedSource(outputDir, repoKey string, seed *seedSourceManifest) error {

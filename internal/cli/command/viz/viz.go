@@ -576,7 +576,7 @@ func (s *Server) HandleFacts(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	all := []factmerge.Record{}
 	var warnings []string
-	fs, err := factstore.Load(s.BrainDir)
+	fs, err := factstore.LoadVisible(s.BrainDir)
 	if err != nil {
 		warnings = append(warnings, "facts: "+err.Error())
 	}

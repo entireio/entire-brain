@@ -191,7 +191,7 @@ func TestHostedUploadPartialFailureRetriesOnlyUnacknowledgedChunk(t *testing.T) 
 	}
 }
 
-func TestDistillationCompletionSyncsAfterPersistence(t *testing.T) {
+func TestDistillationCompletionWaitsForPush(t *testing.T) {
 	f := newSetupTestFixture(t, "one", "two")
 	var output bytes.Buffer
 	cmd := setupTestCommand(t, &output, defaultSetupOptions())
@@ -200,10 +200,6 @@ func TestDistillationCompletionSyncsAfterPersistence(t *testing.T) {
 	calls := 0
 	notifyHostedFactsSync = func(_ context.Context, _ io.Writer, _ Options, _ string, storage repoStorage, _ ...string) (hostedSyncOutcome, error) {
 		calls++
-		facts, err := factstore.Load(storage.BrainDir)
-		if err != nil || len(facts) == 0 {
-			t.Errorf("sync preceded persistence: %d %v", len(facts), err)
-		}
 		return hostedSyncOutcome{Attempted: true}, nil
 	}
 	opts := distillCommandOptions{agent: "command", agentCommand: []string{"fake"}, maxSessions: 1, concurrency: 1, maxChunkBytes: defaultDistillChunkSize, timeout: time.Minute,
@@ -213,8 +209,12 @@ func TestDistillationCompletionSyncsAfterPersistence(t *testing.T) {
 	if err := runDistill(context.Background(), cmd, f.opts, opts, f.repoDir); err != nil {
 		t.Fatal(err)
 	}
-	if calls == 0 {
-		t.Fatal("completion did not sync capped results")
+	facts, err := factstore.Load(f.storage.BrainDir)
+	if err != nil || len(facts) == 0 {
+		t.Fatalf("missing local memories: %d %v", len(facts), err)
+	}
+	if calls != 0 {
+		t.Fatal("distillation uploaded before push")
 	}
 	calls = 0
 	opts.dryRun = true

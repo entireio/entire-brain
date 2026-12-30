@@ -273,7 +273,7 @@ func matchFactsToTask(facts []factRecord, label string, cmdFreq map[string]int) 
 
 // loadAllActiveFacts returns the store's active facts, deduped by id.
 func loadAllActiveFacts(brainDir string) []factRecord {
-	stored, err := factstore.Load(brainDir)
+	stored, err := factstore.LoadVisible(brainDir)
 	if err != nil {
 		return nil
 	}
