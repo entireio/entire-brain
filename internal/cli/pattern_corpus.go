@@ -234,6 +234,7 @@ func buildPatternCorpusLocked(brainDir string, now time.Time, graph ...patternCo
 		return patterncore.CorpusMeta(db, patternCorpusFactsMetaKey(branch)) == fingerprint, nil
 	}
 	present := map[string]bool{}
+	factLinksByBranch := map[string]*factLinkIndex{}
 	for _, s := range sessions {
 		rel := strings.TrimSpace(s.TranscriptPath)
 		if rel == "" {
@@ -259,7 +260,12 @@ func buildPatternCorpusLocked(brainDir string, now time.Time, graph ...patternCo
 		if factsFresh && corpusSessionUnchanged(db, id, size, mtime, sha, s.LatestCheckpoint) {
 			continue
 		}
-		if err := indexSessionIntoCorpus(db, repoKey, s, id, rel, content, size, mtime, sha, factsByBranch); err != nil {
+		factLinks := factLinksByBranch[s.Branch]
+		if factLinks == nil {
+			factLinks = newFactLinkIndex(factsByBranch[s.Branch])
+			factLinksByBranch[s.Branch] = factLinks
+		}
+		if err := indexSessionIntoCorpus(db, repoKey, s, id, rel, content, size, mtime, sha, factLinks); err != nil {
 			return err
 		}
 		onPatternCorpusSessionIndexed(id)
@@ -380,7 +386,7 @@ func corpusSessionUnchanged(db *sql.DB, id string, size, mtime int64, sha, check
 	return gotSize == size && gotMtime == mtime && gotSha == sha && parser == patterncore.IndexerVersion && checkpoint == checkpointID
 }
 
-func indexSessionIntoCorpus(db *sql.DB, repoKey string, s exportSession, id, rel string, content []byte, size, mtime int64, sha string, factsByBranch map[string][]factRecord) error {
+func indexSessionIntoCorpus(db *sql.DB, repoKey string, s exportSession, id, rel string, content []byte, size, mtime int64, sha string, factLinks *factLinkIndex) error {
 	segments := transcriptEpisodeSegments(string(content))
 
 	tx, err := db.Begin()
@@ -489,7 +495,7 @@ func indexSessionIntoCorpus(db *sql.DB, repoKey string, s exportSession, id, rel
 				return err
 			}
 		}
-		for _, fl := range linkEpisodeFacts(factsByBranch[s.Branch], seg.Request.Text, files) {
+		for _, fl := range linkEpisodeFacts(factLinks, seg.Request.Text, files) {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO episode_facts (episode_id, fact_id, branch, kind, paths, weight) VALUES (?,?,?,?,?,?)`,
 				epID, fl.factID, fl.branch, fl.kind, fl.paths, fl.weight); err != nil {
 				return err

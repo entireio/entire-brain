@@ -593,11 +593,41 @@ type corpusFactLink struct {
 	weight float64
 }
 
+// factLinkIndex maps each word of a branch's active facts to the facts that
+// hold it, so linking an episode costs its own terms and not every fact's text.
+type factLinkIndex struct {
+	facts    []factRecord
+	postings map[string][]factPosting
+}
+
+type factPosting struct{ fact, weight int }
+
+func newFactLinkIndex(facts []factRecord) *factLinkIndex {
+	index := &factLinkIndex{facts: facts, postings: map[string][]factPosting{}}
+	for i, f := range facts {
+		if f.Status != "active" {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, w := range brainBriefTaskWordPattern.FindAllString(strings.ToLower(f.Text), -1) {
+			if !seen[w] {
+				seen[w] = true
+				index.postings[w] = append(index.postings[w], factPosting{fact: i, weight: 1})
+			}
+		}
+		for _, l := range f.Locus {
+			l = strings.ToLower(l)
+			index.postings[l] = append(index.postings[l], factPosting{fact: i, weight: 2}) // locus match is stronger evidence
+		}
+	}
+	return index
+}
+
 // linkEpisodeFacts links an episode to active durable facts on its branch whose
 // text/locus overlaps the episode's intent terms and file basenames. Capped;
 // branch-scoped so facts never leak across branches.
-func linkEpisodeFacts(facts []factRecord, intent string, files []corpusFileRef) []corpusFactLink {
-	if len(facts) == 0 {
+func linkEpisodeFacts(index *factLinkIndex, intent string, files []corpusFileRef) []corpusFactLink {
+	if len(index.postings) == 0 {
 		return nil
 	}
 	terms := map[string]bool{}
@@ -611,42 +641,26 @@ func linkEpisodeFacts(facts []factRecord, intent string, files []corpusFileRef) 
 			terms[base] = true
 		}
 	}
-	if len(terms) == 0 {
-		return nil
-	}
-	type scored struct {
-		f       factRecord
-		overlap int
-	}
-	var matched []scored
-	for _, f := range facts {
-		if f.Status != "active" {
-			continue
-		}
-		overlap := 0
-		seen := map[string]bool{}
-		for _, w := range brainBriefTaskWordPattern.FindAllString(strings.ToLower(f.Text), -1) {
-			if terms[w] && !seen[w] {
-				seen[w] = true
-				overlap++
-			}
-		}
-		for _, l := range f.Locus {
-			if terms[strings.ToLower(l)] {
-				overlap += 2 // locus match is stronger evidence
-			}
-		}
-		if overlap > 0 {
-			matched = append(matched, scored{f, overlap})
+	overlap := map[int]int{}
+	for t := range terms {
+		for _, p := range index.postings[t] {
+			overlap[p.fact] += p.weight
 		}
 	}
-	sort.SliceStable(matched, func(i, j int) bool { return matched[i].overlap > matched[j].overlap })
+	matched := make([]int, 0, len(overlap))
+	for i := range overlap {
+		matched = append(matched, i)
+	}
+	sort.Slice(matched, func(a, b int) bool {
+		if overlap[matched[a]] != overlap[matched[b]] {
+			return overlap[matched[a]] > overlap[matched[b]]
+		}
+		return matched[a] < matched[b]
+	})
 	var out []corpusFactLink
-	for _, m := range matched {
-		if len(out) >= 5 {
-			break
-		}
-		out = append(out, corpusFactLink{factID: m.f.ID, branch: m.f.Branch, kind: factstore.KindOrInferred(m.f), paths: strings.Join(m.f.Paths, ","), weight: float64(m.overlap)})
+	for _, i := range matched[:min(len(matched), 5)] {
+		f := index.facts[i]
+		out = append(out, corpusFactLink{factID: f.ID, branch: f.Branch, kind: factstore.KindOrInferred(f), paths: strings.Join(f.Paths, ","), weight: float64(overlap[i])})
 	}
 	return out
 }
