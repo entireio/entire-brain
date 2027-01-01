@@ -60,6 +60,11 @@ func TestPlanBrainWatchDaemonDarwinGolden(t *testing.T) {
 		t.Fatalf("unexpected plist path %q", plan.UnitPath)
 	}
 	assertGolden(t, "setup_daemon_launchd.plist.golden", plan.Contents)
+	// Children inherit the background class, and Graph then overruns the limits
+	// a refresh gives it.
+	if strings.Contains(plan.Contents, "ProcessType") {
+		t.Fatal("the watcher must not run in a throttled process class")
+	}
 }
 
 func TestPlanBrainWatchDaemonLinuxGolden(t *testing.T) {
