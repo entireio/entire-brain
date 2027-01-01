@@ -138,7 +138,7 @@ By default, `setup` indexes the repository, extracts facts from up to 25 past se
 The agent instructions live in these files, created or updated by `setup`:
 
 - `.entire/agent-guide.md`: the agent instructions. Rerunning setup replaces this file.
-- `AGENTS.md` and `CLAUDE.md`: references to the guide inside managed blocks. Your text outside those blocks is preserved.
+- `AGENTS.md` and `CLAUDE.md`: references to the guide inside managed blocks. Your text outside those blocks is preserved. A `CLAUDE.md` that imports `AGENTS.md` gets no block.
 
 The guide is assembled from whichever products have been **activated**, and each
 product activates itself. `entire brain setup` on its own writes a

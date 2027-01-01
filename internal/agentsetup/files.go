@@ -142,14 +142,14 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 	}
 
 	sharedInstructions := agentsInfo != nil && claudeInfo != nil && os.SameFile(agentsInfo, claudeInfo)
-	agentsSource, agentsBegin, agentsEnd, err := readAndValidateInstructionFile(repoRoot, agentsName, agentsPath)
+	agentsRaw, agentsSource, agentsBegin, agentsEnd, err := readAndValidateInstructionFile(repoRoot, agentsName, agentsPath)
 	if err != nil {
 		return fmt.Errorf("agent instructions: %w", err)
 	}
-	var claudeSource []byte
+	var claudeRaw, claudeSource []byte
 	claudeBegin, claudeEnd := -1, -1
 	if !sharedInstructions {
-		claudeSource, claudeBegin, claudeEnd, err = readAndValidateInstructionFile(repoRoot, claudeName, claudePath)
+		claudeRaw, claudeSource, claudeBegin, claudeEnd, err = readAndValidateInstructionFile(repoRoot, claudeName, claudePath)
 		if err != nil {
 			return fmt.Errorf("agent instructions: %w", err)
 		}
@@ -167,14 +167,15 @@ func Install(root string, render func() (string, error), out io.Writer) error {
 	// Compute every byte that depends on instruction-file reads before creating or
 	// modifying anything. In particular, Claude import detection must see the same
 	// validated snapshot that is rendered below.
-	agentsContent := renderPointerBlock(agentsSource, agentsBegin, agentsEnd, pointer)
-	claudeBlock := pointer
-	if !sharedInstructions && claudeDirectlyImportsAgents(claudeSource, claudePath, agentsPath) {
-		claudeBlock = agentPointerBegin + "\n<!-- Entire agent instructions are inherited through AGENTS.md. -->\n" + agentPointerEnd + "\n"
-	}
+	agentsContent := keepFormatted(agentsRaw, renderPointerBlock(agentsSource, agentsBegin, agentsEnd, pointer))
+	// A CLAUDE.md that imports AGENTS.md already reaches the pointer, so it needs no block.
+	claudeInherits := !sharedInstructions && claudeDirectlyImportsAgents(claudeSource, claudePath, agentsPath)
 	var claudeContent []byte
-	if !sharedInstructions {
-		claudeContent = renderPointerBlock(claudeSource, claudeBegin, claudeEnd, claudeBlock)
+	switch {
+	case claudeInherits:
+		claudeContent = removePointerBlock(claudeSource, claudeBegin, claudeEnd)
+	case !sharedInstructions:
+		claudeContent = keepFormatted(claudeRaw, renderPointerBlock(claudeSource, claudeBegin, claudeEnd, pointer))
 	}
 
 	// The read bound accepts a file sitting exactly on the limit, but the managed
@@ -1915,39 +1916,39 @@ func fileTypeName(mode os.FileMode) string {
 	}
 }
 
-func readAndValidateInstructionFile(root *os.Root, name, path string) ([]byte, int, int, error) {
-	content, err := readContainedFile(root, name, maxInstructionFileBytes)
+func readAndValidateInstructionFile(root *os.Root, name, path string) (raw, content []byte, begin, end int, err error) {
+	raw, err = readContainedFile(root, name, maxInstructionFileBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, -1, -1, nil
+			return nil, nil, -1, -1, nil
 		}
 		if errors.Is(err, errContainedFileTooLarge) {
-			return nil, -1, -1, fmt.Errorf(
+			return nil, nil, -1, -1, fmt.Errorf(
 				"%s: file is larger than the %d-byte limit setup will read; "+
 					"an instruction file this size is not one this command can safely rewrite, "+
 					"so reduce it (or move its bulk into a file it imports) and rerun setup",
 				path, maxInstructionFileBytes,
 			)
 		}
-		return nil, -1, -1, fmt.Errorf("%s: read file: %w", path, err)
+		return nil, nil, -1, -1, fmt.Errorf("%s: read file: %w", path, err)
 	}
-	content, err = migrateMarkers(content)
+	content, err = migrateMarkers(raw)
 	if err != nil {
-		return nil, -1, -1, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, -1, -1, fmt.Errorf("%s: %w", path, err)
 	}
-	begin, end, err := validatePointerMarkers(path, content)
+	begin, end, err = validatePointerMarkers(path, content)
 	if err != nil {
-		return nil, -1, -1, err
+		return nil, nil, -1, -1, err
 	}
 	// Remove only our own prior reminder before rendering the new pointer.
 	// This also handles a switch to Claude inheritance through AGENTS.md.
 	start, stop, err := validateManagedMarkers(path, content, rememberBegin, rememberEnd)
 	if err != nil {
-		return nil, -1, -1, err
+		return nil, nil, -1, -1, err
 	}
 	if start >= 0 {
 		if begin >= 0 && start < end && stop > begin {
-			return nil, -1, -1, fmt.Errorf("%s: overlapping agent instruction blocks", path)
+			return nil, nil, -1, -1, fmt.Errorf("%s: overlapping agent instruction blocks", path)
 		}
 		// The separator belongs to the reminder. Leave the original trailing
 		// bytes (including a missing final newline or a CRLF footer) untouched.
@@ -1960,10 +1961,10 @@ func readAndValidateInstructionFile(root *os.Root, name, path string) ([]byte, i
 				}
 			}
 		}
-		content = append(content[:start], content[stop+len(rememberEnd):]...)
+		content = slices.Concat(content[:start], content[stop+len(rememberEnd):])
 		begin, end, err = validatePointerMarkers(path, content)
 	}
-	return content, begin, end, err
+	return raw, content, begin, end, err
 }
 
 // ensureRenderedInstructionFits keeps setup from writing an instruction file
@@ -2082,11 +2083,28 @@ func claudeDirectlyImportsAgents(content []byte, claudePath, agentsPath string) 
 		if !filepath.IsAbs(candidate) {
 			candidate = filepath.Join(filepath.Dir(claudePath), candidate)
 		}
-		if filepath.Clean(candidate) == filepath.Clean(agentsPath) {
+		if namesAgentsFile(filepath.Clean(candidate), filepath.Clean(agentsPath)) {
 			found = true
 		}
 	}
 	return found && until == "" && !fence
+}
+
+// namesAgentsFile reports whether an import path reaches AGENTS.md. A spelling that differs
+// only in case, such as @agents.md, counts when the filesystem opens the same file for both.
+func namesAgentsFile(candidate, agentsPath string) bool {
+	if candidate == agentsPath {
+		return true
+	}
+	if !strings.EqualFold(candidate, agentsPath) {
+		return false
+	}
+	imported, err := os.Stat(candidate)
+	if err != nil {
+		return false
+	}
+	agents, err := os.Stat(agentsPath)
+	return err == nil && os.SameFile(imported, agents)
 }
 
 func markdownIndent(line string) int {
@@ -2119,6 +2137,47 @@ func nextCodeSpanWidth(line string, open int) int {
 		cursor += width
 	}
 	return open
+}
+
+// keepFormatted returns the file as it is when rendering would only undo what a Markdown
+// formatter did: blank lines at the edges of a managed block, or other line endings.
+// Rewriting those would fight the formatter on every run.
+func keepFormatted(raw, rendered []byte) []byte {
+	if withoutBlockPadding(raw) == withoutBlockPadding(rendered) {
+		return raw
+	}
+	return rendered
+}
+
+func withoutBlockPadding(content []byte) string {
+	text := strings.ReplaceAll(string(content), "\r\n", "\n")
+	for _, block := range [][2]string{{agentPointerBegin, agentPointerEnd}, {rememberBegin, rememberEnd}} {
+		before, rest, found := strings.Cut(text, block[0])
+		inner, after, closed := strings.Cut(rest, block[1])
+		if found && closed {
+			text = before + block[0] + "\n" + strings.Trim(inner, "\n") + "\n" + block[1] + after
+		}
+	}
+	return text
+}
+
+// removePointerBlock drops the lines of an already validated managed block, and the blank line
+// setup put before it unless that line now separates the user's own text.
+func removePointerBlock(existing []byte, begin, end int) []byte {
+	if begin < 0 || end <= begin {
+		return existing
+	}
+	before, after := string(existing[:begin]), string(existing[end+len(agentPointerEnd):])
+	after = strings.TrimPrefix(strings.TrimPrefix(after, "\r"), "\n")
+	if after == "" || after[0] == '\r' || after[0] == '\n' {
+		for _, newline := range []string{"\r\n", "\n"} {
+			if strings.HasSuffix(before, newline+newline) {
+				before = strings.TrimSuffix(before, newline)
+				break
+			}
+		}
+	}
+	return []byte(before + after)
 }
 
 // renderPointerBlock appends the block to an empty/unmanaged snapshot, or replaces its already
