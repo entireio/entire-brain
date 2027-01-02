@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/entireio/entire-brain/internal/cli/internal/base"
+	"github.com/entireio/entire-brain/internal/cli/internal/brainstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/factstore"
 	"github.com/entireio/entire-brain/internal/cli/internal/retrieval"
 )
@@ -153,6 +154,33 @@ func collapseRelatedFacts(scored []scoredFact) []scoredFact {
 		}
 	}
 	return append(kept, demoted...)
+}
+
+// factContentTokenSet is the stopword-free token set used by the brief
+// consumer to detect an opposing-branch fact competing with an in-scope one.
+// It is not used by ranking.
+func factContentTokenSet(text string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, t := range factPlainTokens(text) {
+		if brainstore.QueryStopword(t) {
+			continue
+		}
+		set[t] = struct{}{}
+	}
+	return set
+}
+
+func tokenSetJaccard(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for t := range a {
+		if _, ok := b[t]; ok {
+			inter++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
 }
 
 // factQueryScore scores a fact against a query, reusing the history index's
